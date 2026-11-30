@@ -1,6 +1,7 @@
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Host.Models.SceneMemory;
 using AgctorSDK.Host.Services;
+using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AgctorSDK.Host.Controllers.SceneMemory;
@@ -20,7 +21,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [ProducesResponseType(typeof(SceneMemoryCapabilitiesResponse), StatusCodes.Status200OK)]
     public ActionResult<SceneMemoryCapabilitiesResponse> Capabilities() => new SceneMemoryCapabilitiesResponse("1",
         ["Character", "Object", "Location"], false, 20,
-        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations"]);
+        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis"]);
 
     /// <summary>List connected stories in one external application/project namespace. The caller must authorize that namespace.</summary>
     [HttpGet("workspaces")]
@@ -159,6 +160,243 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [HttpDelete("workspaces/{workspaceId}/shots/{shotId}/events/{eventId}")]
     public Task<ActionResult<SceneTimelineResponse>> DeleteEvent(string workspaceId, string shotId, string eventId, PrepareSceneVideoRequest body, CancellationToken ct) => Run(async () =>
         SceneMemoryApiProjection.Timeline(await store.DeleteTimedEventAsync(workspaceId, shotId, eventId, body.ExpectedRevision, ct)));
+
+    /// <summary>Inspects timestamped clip frames and optional measured speech to persist timed dialogue and SFX events in Scene Memory.</summary>
+    [HttpPost("workspaces/{workspaceId}/shots/{shotId}/analyze-cues")]
+    public Task<ActionResult<AnalyzeShotCuesResponse>> AnalyzeCues(
+        string workspaceId,
+        string shotId,
+        AnalyzeShotCuesRequest body,
+        [FromServices] ISceneVideoCritic? critic = null,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var workspace = await store.GetAsync(workspaceId, ct);
+        if (ScenePromptReducer.Revision(workspace) != body.ExpectedRevision)
+            throw new InvalidOperationException("Scene Memory changed. Refresh and review before analyzing cues.");
+        var shot = workspace.Prompts?.SingleOrDefault(p => p.Id == shotId)
+            ?? throw new KeyNotFoundException("Shot not found in this story.");
+
+        var audioHints = body.CueFrames.AudioEvents?
+            .Where(h => double.IsFinite(h.StartSeconds) && double.IsFinite(h.EndSeconds) && h.EndSeconds > h.StartSeconds && h.StartSeconds >= 0)
+            .Select(h => new SceneCueTimeHint(h.StartSeconds, h.EndSeconds, double.IsFinite(h.Strength) ? Math.Clamp(h.Strength, 0.1, 1.0) : 0.8))
+            .OrderBy(h => h.StartSeconds)
+            .ToArray();
+        var motionHints = body.CueFrames.VisualMotionWindows?
+            .Where(h => double.IsFinite(h.StartSeconds) && double.IsFinite(h.EndSeconds) && h.EndSeconds > h.StartSeconds && h.StartSeconds >= 0)
+            .Select(h => new SceneCueTimeHint(h.StartSeconds, h.EndSeconds, double.IsFinite(h.Strength) ? Math.Clamp(h.Strength, 0.1, 1.0) : 0.7))
+            .OrderBy(h => h.StartSeconds)
+            .ToArray();
+        var cueFrames = new SceneCueFrames(body.CueFrames.Frames, body.CueFrames.Seconds, body.CueFrames.DurationSeconds, audioHints, motionHints);
+        if (cueFrames.Frames.Count < 2 || cueFrames.Seconds.Count != cueFrames.Frames.Count)
+            throw new ArgumentException("At least two timestamped frames are required to analyze clip timing.");
+
+        var sfxHint = body.ExpectedSfx is { Count: > 0 }
+            ? "\nSound / action cues to locate timestamps for: " + string.Join("; ", body.ExpectedSfx.Where(s => !string.IsNullOrWhiteSpace(s)).Take(6))
+            : "";
+        var expectedDialogue = string.IsNullOrWhiteSpace(body.ExpectedDialogue)
+            ? string.Join(" ", SceneNativeSpeech.Lines(shot.Prompt))
+            : body.ExpectedDialogue.Trim();
+        var promptContext = shot.Prompt + sfxHint;
+
+        var report = critic != null
+            ? await critic.InspectCuesAsync(promptContext, cueFrames, string.IsNullOrWhiteSpace(expectedDialogue) ? null : expectedDialogue, ct)
+            : new SceneVisualCueReport([], "Visual critic unavailable.");
+
+        var takeId = string.IsNullOrWhiteSpace(body.TakeId) ? null : body.TakeId.Trim();
+        var status = takeId != null ? "confirmed" : "planned";
+        var maxSec = status == "planned"
+            ? (double)(SceneShotDuration.Resolve(shot.DurationSeconds, shot.Prompt) ?? cueFrames.DurationSeconds)
+            : cueFrames.DurationSeconds;
+        var scopeKey = takeId ?? "plan";
+
+        var knownIds = (shot.DesignSnapshots?.Select(e => e.Id) ?? shot.KnownEntityIds
+            ?? workspace.Entities.Where(e => e.CreatedAtSequence == null || e.CreatedAtSequence <= shot.LastSequence).Select(e => e.Id)).ToHashSet();
+        var characters = workspace.Entities
+            .Where(e => knownIds.Contains(e.Id) && string.Equals(e.Kind, "Character", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        string[] MatchEntities(string? textHint, bool preferCharacter)
+        {
+            var matched = new List<string>();
+            var pool = preferCharacter ? characters : workspace.Entities.Where(e => knownIds.Contains(e.Id)).ToArray();
+            if (!string.IsNullOrWhiteSpace(textHint))
+            {
+                foreach (var ent in pool)
+                {
+                    if (textHint.Contains(ent.Name, StringComparison.OrdinalIgnoreCase))
+                        matched.Add(ent.Id);
+                }
+                if (matched.Count == 0 && preferCharacter)
+                {
+                    foreach (var ent in characters)
+                    {
+                        var tokens = ent.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Where(t => t.Length >= 3 && t is not ("the" or "little" or "young" or "old"));
+                        if (tokens.Any(t => textHint.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                            matched.Add(ent.Id);
+                    }
+                }
+            }
+            if (matched.Count == 0 && preferCharacter && characters.Length == 1)
+                matched.Add(characters[0].Id);
+            return matched.Distinct().Take(4).ToArray();
+        }
+
+        SceneTimeRange ClampRange(double startSec, double endSec)
+        {
+            var safeMax = Math.Max(0.5, maxSec);
+            var s = Math.Clamp(startSec, 0, safeMax - 0.25);
+            var e = Math.Clamp(Math.Max(s + 0.25, endSec), s + 0.25, safeMax);
+            return new SceneTimeRange((long)Math.Round(s * 1000.0), (long)Math.Round(e * 1000.0));
+        }
+
+        var savedDialogue = 0;
+        var savedSfx = 0;
+
+        // 1. Save dialogue timing (prefer matching measured Whisper speech when verbatim, else Vision lip-sync, else measured Whisper onset).
+        if (!string.IsNullOrWhiteSpace(expectedDialogue))
+        {
+            var lipCues = report.Cues.Where(c => c.Kind == "lip-sync").OrderBy(c => c.StartSeconds).ToArray();
+            var hasWhisper = body.MeasuredSpeechStartSeconds is { } ws && body.MeasuredSpeechEndSeconds is { } we && we > ws;
+            var whisperMatches = hasWhisper && !string.IsNullOrWhiteSpace(body.MeasuredSpeechTranscript)
+                && SceneNativeSpeech.Matches(expectedDialogue, body.MeasuredSpeechTranscript);
+
+            SceneTimeRange? chosenTiming = null;
+            string? subjectHint = null;
+            string desc = "Observed lip-sync dialogue window";
+            if (whisperMatches)
+            {
+                chosenTiming = ClampRange(body.MeasuredSpeechStartSeconds!.Value, body.MeasuredSpeechEndSeconds!.Value);
+                desc = "Verified spoken line timing";
+            }
+            else if (lipCues.Length > 0)
+            {
+                var first = lipCues[0];
+                var last = lipCues[^1];
+                chosenTiming = ClampRange(first.StartSeconds, last.EndSeconds);
+                subjectHint = $"{first.Subject} {first.Description}";
+                desc = string.IsNullOrWhiteSpace(first.Description) ? "Observed lip-sync dialogue window" : first.Description;
+            }
+            else if (hasWhisper)
+            {
+                chosenTiming = ClampRange(body.MeasuredSpeechStartSeconds!.Value, body.MeasuredSpeechEndSeconds!.Value);
+                desc = "Measured speech window";
+            }
+
+            if (chosenTiming != null)
+            {
+                var entityIds = MatchEntities($"{subjectHint} {shot.Prompt}", preferCharacter: true);
+                var ev = new SceneTimedEvent(
+                    Id: $"cue-auto-dlg-{scopeKey}",
+                    Kind: "dialogue",
+                    Description: desc.Length > 400 ? desc[..400] : desc,
+                    Timing: chosenTiming,
+                    EntityIds: entityIds,
+                    Status: status,
+                    TakeId: takeId,
+                    Dialogue: expectedDialogue.Length > 4000 ? expectedDialogue[..4000] : expectedDialogue);
+                workspace = await store.SaveTimedEventAsync(workspaceId, shotId, ScenePromptReducer.Revision(workspace), ev, ct);
+                savedDialogue++;
+            }
+        }
+
+        // 2. Remove stale auto-detected SFX events for this scope, then save refined discrete SFX / action-hit cues.
+        var staleAutoSfxIds = (shot.TimedEvents ?? [])
+            .Where(e => string.Equals(e.Kind, "sound", StringComparison.OrdinalIgnoreCase)
+                && e.Id.StartsWith($"cue-auto-sfx-{scopeKey}-", StringComparison.Ordinal))
+            .Select(e => e.Id)
+            .ToArray();
+        foreach (var oldId in staleAutoSfxIds)
+            workspace = await store.DeleteTimedEventAsync(workspaceId, shotId, oldId, ScenePromptReducer.Revision(workspace), ct);
+
+        bool IsSpanningAmbience(double startSec, double endSec) =>
+            maxSec > 2.0 && startSec <= 0.6 && (endSec - startSec) >= maxSec * 0.72;
+
+        static bool OverlapsOrNear(double s1, double e1, double s2, double e2, double tolSec) =>
+            Math.Min(e1 + tolSec, e2 + tolSec) > Math.Max(s1 - tolSec, s2 - tolSec);
+
+        var candidateBursts = (audioHints ?? [])
+            .Select(a => (a.StartSeconds, a.EndSeconds, Weight: a.Strength + 0.25))
+            .Concat((motionHints ?? []).Select(m => (m.StartSeconds, m.EndSeconds, Weight: m.Strength)))
+            .Where(b => !IsSpanningAmbience(b.StartSeconds, b.EndSeconds))
+            .ToArray();
+
+        var resolvedSfx = new List<(double StartSec, double EndSec, string Description, string Subject)>();
+        var rawVisualSfx = report.Cues
+            .Where(c => c.Kind == "action-hit" || (c.Kind == "ambient-shift" && !IsSpanningAmbience(c.StartSeconds, c.EndSeconds)))
+            .OrderBy(c => c.StartSeconds)
+            .Take(4)
+            .ToArray();
+
+        foreach (var hit in rawVisualSfx)
+        {
+            var s = hit.StartSeconds;
+            var e = hit.EndSeconds;
+
+            // Snap Vision frame-level hits to overlapping or nearby acoustic bursts when present.
+            var matchingAudio = (audioHints ?? [])
+                .Where(a => OverlapsOrNear(s, e, a.StartSeconds, a.EndSeconds, 1.25))
+                .OrderByDescending(a => a.Strength)
+                .FirstOrDefault();
+            if (matchingAudio != null)
+            {
+                s = matchingAudio.StartSeconds;
+                e = Math.Max(s + 0.35, Math.Max(e, matchingAudio.EndSeconds));
+            }
+            else if (s <= 0.35 && candidateBursts.Length > 0 && !candidateBursts.Any(b => b.StartSeconds <= 0.8))
+            {
+                // Avoid accidental 0.0s default when objective bursts occurred later in the clip.
+                var bestLater = candidateBursts.OrderByDescending(b => b.Weight).First();
+                s = bestLater.StartSeconds;
+                e = Math.Max(s + 0.35, bestLater.EndSeconds);
+            }
+
+            resolvedSfx.Add((s, e, hit.Description, hit.Subject));
+        }
+
+        if (resolvedSfx.Count == 0 && body.ExpectedSfx is { Count: > 0 } && candidateBursts.Length > 0)
+        {
+            var discreteExpected = body.ExpectedSfx
+                .Where(s => !string.IsNullOrWhiteSpace(s) && !s.Trim().EndsWith("ambience", StringComparison.OrdinalIgnoreCase))
+                .Take(3)
+                .ToArray();
+            var rankedBursts = candidateBursts
+                .OrderByDescending(b => b.Weight)
+                .ToList();
+            var usedBursts = new List<(double StartSeconds, double EndSeconds)>();
+            foreach (var expectedLabel in discreteExpected)
+            {
+                var pick = rankedBursts.FirstOrDefault(b => !usedBursts.Any(u => OverlapsOrNear(b.StartSeconds, b.EndSeconds, u.StartSeconds, u.EndSeconds, 0.35)));
+                if (pick.EndSeconds <= pick.StartSeconds) break;
+                usedBursts.Add((pick.StartSeconds, pick.EndSeconds));
+                resolvedSfx.Add((pick.StartSeconds, pick.EndSeconds, expectedLabel.Trim(), ""));
+            }
+        }
+
+        var orderedSfx = resolvedSfx.OrderBy(h => h.StartSec).Take(4).ToArray();
+        for (var i = 0; i < orderedSfx.Length; i++)
+        {
+            var hit = orderedSfx[i];
+            var timing = ClampRange(hit.StartSec, hit.EndSec);
+            var entityIds = MatchEntities($"{hit.Subject} {hit.Description}", preferCharacter: false);
+            var ev = new SceneTimedEvent(
+                Id: $"cue-auto-sfx-{scopeKey}-{i + 1}",
+                Kind: "sound",
+                Description: hit.Description.Length > 400 ? hit.Description[..400] : hit.Description,
+                Timing: timing,
+                EntityIds: entityIds,
+                Status: status,
+                TakeId: takeId);
+            workspace = await store.SaveTimedEventAsync(workspaceId, shotId, ScenePromptReducer.Revision(workspace), ev, ct);
+            savedSfx++;
+        }
+
+        return new AnalyzeShotCuesResponse(
+            SceneMemoryApiProjection.Timeline(workspace),
+            savedDialogue,
+            savedSfx,
+            report.Summary);
+    });
 
     /// <summary>Read current or historical facts for an entity, including reverse possession relationships.</summary>
     [HttpPost("workspaces/{workspaceId}/query")]

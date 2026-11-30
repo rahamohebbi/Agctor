@@ -108,6 +108,13 @@ public sealed class OllamaSceneVideoCritic(IHttpClientFactory clients) : ISceneV
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(OllamaRuntimeConfiguration.GetVisionTimeoutSeconds(), 10, 300)));
             using var http = clients.CreateClient("SceneVideoPlanner");
+            var frameMap = string.Join(", ", cueFrames.Seconds.Select((s, idx) => $"Image #{idx + 1} = {s:F2}s"));
+            var audioHintText = cueFrames.AudioEvents is { Count: > 0 }
+                ? "\nMeasured non-speech audio bursts in clip (seconds): " + string.Join(", ", cueFrames.AudioEvents.Select(a => $"{a.StartSeconds:F2}s-{a.EndSeconds:F2}s (strength {a.Strength:F2})"))
+                : "";
+            var motionHintText = cueFrames.VisualMotionWindows is { Count: > 0 }
+                ? "\nMeasured visual motion bursts in clip (seconds): " + string.Join(", ", cueFrames.VisualMotionWindows.Select(m => $"{m.StartSeconds:F2}s-{m.EndSeconds:F2}s (strength {m.Strength:F2})"))
+                : "";
             using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat", new {
                 model, stream = false, think = false,
                 format = new {
@@ -132,8 +139,8 @@ public sealed class OllamaSceneVideoCritic(IHttpClientFactory clients) : ISceneV
                     }
                 },
                 messages = new object[] {
-                    new { role = "system", content = "You are the Visual Critic collaborating with the Director and Audio Engineer to locate precise timestamps for sound and lip-sync placement. Inspect the ordered timestamped frames of a single clip. Identify: (1) kind='lip-sync' when a character's mouth opens or speaking pose begins/ends so speech starts accurately on screen, (2) kind='action-hit' for discrete physical impacts/gestures that warrant SFX (footsteps, drops, door closes, blooms), and (3) kind='ambient-shift' for mood/lighting/camera transitions that cue background music. All timestamps must be within [0, durationSeconds] with endSeconds > startSeconds. Report only visually supported moments; return an empty cues list if none are clear. Return JSON matching the schema." },
-                    new { role = "user", content = $"Clip duration: {cueFrames.DurationSeconds:F2}s.\nFrame timestamps (seconds): {JsonSerializer.Serialize(cueFrames.Seconds)}.\nClip description:\n{prompt}\nExpected dialogue (if any):\n{expectedDialogue ?? "(none)"}", images = cueFrames.Frames.ToArray() }
+                    new { role = "system", content = "You are the Visual Critic collaborating with the Director and Audio Engineer to locate precise timestamps for sound and lip-sync placement. Inspect EVERY ordered attached image (`Image #1` .. `Image #N`) with its exact timestamp `t`. Identify: (1) kind='lip-sync' ONLY during the exact time window when the speaking character is visibly positioned to speak and begins/continues speaking (mouth open, head raised/turned toward listener, speaking pose) — NEVER default startSeconds to 0.0 if early images show an establishing shot, camera glide, or entry before speaking; (2) kind='action-hit' for discrete physical impacts/gestures/audible actions that warrant SFX (footsteps, kneeling/stepping, drops, door closes, flower blooming/glowing, chimes, gusts) — match each action to the EXACT Image #k timestamp and matching audio/motion burst window where that motion visibly begins and completes, NEVER defaulting startSeconds to 0.0 unless Image #1 (0.00s) already shows that discrete impact/action occurring; (3) kind='ambient-shift' ONLY for a sudden mid-clip environmental change — NEVER emit a clip-long 0..duration ambient-shift in place of discrete action-hit cues. All timestamps must be within [0, durationSeconds] with endSeconds > startSeconds. Return JSON matching the schema." },
+                    new { role = "user", content = $"Clip duration: {cueFrames.DurationSeconds:F2}s.\nAttached frame index -> timestamp map: {frameMap}.{audioHintText}{motionHintText}\nClip description:\n{prompt}\nExpected dialogue (if any):\n{expectedDialogue ?? "(none)"}", images = cueFrames.Frames.ToArray() }
                 },
                 options = new { temperature = 0, num_predict = 1200 }
             }, deadline.Token);

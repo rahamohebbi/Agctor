@@ -36,6 +36,8 @@ public sealed class SceneVideoState
     public ScenePlanProblem? PlanProblem { get; set; }
     public IReadOnlyList<SceneEntity> PlannedEntities { get; set; } = [];
     public bool AudioEnabled { get; set; }
+    public bool SilenceAllAudio { get; set; }
+    public ScenePendingAudioInstruction? PendingAudioInstruction { get; set; }
     public bool? PreviousContinuousMusic { get; set; }
     public SceneAudioPlan? AudioPlan { get; set; }
     public SceneAudioDraft? AudioDraft { get; set; }
@@ -104,6 +106,10 @@ public sealed class SceneVideoClip
     public string? SpeechDiagnosis { get; set; }
     /// <summary>True when Voice Actor strips unintended hallucinated vocals via RoFormer while preserving the background bed.</summary>
     public bool StripOriginalVocals { get; set; }
+    /// <summary>True when creator requested removing all audio (both speech and background) for this clip.</summary>
+    public bool MuteAllAudio { get; set; }
+    /// <summary>True when creator requested removing background music/SFX while preserving speech for this clip.</summary>
+    public bool RemoveBackgroundAudio { get; set; }
     public bool AudioReviewRequired { get; set; }
     // Explicit human disposition; a planned replacement is not evidence of verified speech.
     public string? AudioDecision { get; set; }
@@ -219,18 +225,30 @@ public interface ISceneVideoProduction
     Task<SceneCueFrames?> CueFramesAsync(string key, CancellationToken ct) => Task.FromResult<SceneCueFrames?>(null);
     Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) => Task.CompletedTask;
 }
-public sealed record SceneCueFrames(IReadOnlyList<string> Frames, IReadOnlyList<double> Seconds, double DurationSeconds);
+public sealed record SceneCueTimeHint(double StartSeconds, double EndSeconds, double Strength = 0.8);
+public sealed record SceneCueFrames(
+    IReadOnlyList<string> Frames,
+    IReadOnlyList<double> Seconds,
+    double DurationSeconds,
+    IReadOnlyList<SceneCueTimeHint>? AudioEvents = null,
+    IReadOnlyList<SceneCueTimeHint>? VisualMotionWindows = null);
 public sealed record SceneVisualCue(double StartSeconds, double EndSeconds, string Kind, string Subject, string Description, double Confidence = 0.8);
 public sealed record SceneVisualCueReport(IReadOnlyList<SceneVisualCue> Cues, string Summary, string? Model = null);
 public sealed record SceneTimelineSyncAnchor(string Mode, long ObservedMs, double Confidence, string? Description = null, string? VerifiedBy = null);
 public sealed record SceneTimelineCue(string TrackKind, int TrackIndex, long StartMs, long DurationMs, string Label, string Kind,
     string? Prompt = null, string? Speaker = null, string? Voice = null, string? Model = null, double GainDb = 0, int? ClipSlot = null, SceneTimelineSyncAnchor? SyncAnchor = null);
 public sealed record SceneClipTimelinePlan(IReadOnlyList<SceneTimelineCue> Cues, string Summary, string? VisualSyncNotes = null);
-public sealed record SceneTimelineSyncRequest(string ProjectId, int? ClipSlot, IReadOnlyList<SceneTimelineCue> Cues, bool ReplaceClipCues = true, bool RenderMix = false);
+public sealed record SceneTimelineSyncRequest(string ProjectId, int? ClipSlot, IReadOnlyList<SceneTimelineCue> Cues, bool ReplaceClipCues = true, bool RenderMix = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? RemoveTrackKinds = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ClearAllClips = false);
 public sealed record SceneAudioPlan(bool ContinuousMusic, string Summary, string? Separator = null, SceneNarrationPlan? Narration = null, IReadOnlyList<SceneAudioApproval>? Approved = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? BackgroundMusic = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneAudioMix? Mix = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? MusicProfile = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? MusicProfile = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool SilenceAll = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ClipAudioModes = null);
+public sealed record SceneAudioInstructionPlan(string Action, string Scope, string Summary);
+public sealed record ScenePendingAudioInstruction(string Action, string Scope, string Summary, string ReturnKind);
 public sealed record SceneAudioMix(double SpeechDb = 0, double MusicDb = 0);
 public sealed record SceneAudioApproval(int ClipNumber, string Version);
 public sealed record SceneNarrationPlan(string Model, string Voice, string Language, IReadOnlyList<string> Scripts,
@@ -264,6 +282,9 @@ public interface ISceneAudioEngineer
         SceneVisualCueReport? visualCues, SceneSpeechReport? measuredSpeech, string model, CancellationToken ct,
         string? expectedSpeechText = null, string? previousMusicDescription = null, bool continuousMusic = false) =>
         Task.FromResult<SceneClipTimelinePlan?>(null);
+    Task<SceneAudioInstructionPlan> InterpretInstructionAsync(string instruction, string questionKind, string storyPrompt,
+        int clipNumber, int clipCount, string model, CancellationToken ct) =>
+        Task.FromResult(new SceneAudioInstructionPlan("none", "current-clip", "No audio track edit requested."));
 }
 public interface ISceneVideoCritic
 {

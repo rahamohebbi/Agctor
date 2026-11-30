@@ -7,7 +7,7 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 public static partial class SceneNativeSpeech
 {
     // Existing H3 blocks are opaque: do not rewrite their spoken text or nested quotation marks.
-    [GeneratedRegex(@"<d>\s*\[(?<language>[^\]\r\n]+)\]\s*(?<words>.*?)</d>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<d>\s*(?:\[(?<language>[^\]\r\n]+)\]\s*)?(?<words>.*?)</d>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex Dialogue();
     [GeneratedRegex("(?<cue>(?<!sign )(?<!label )(?<!banner )(?<!caption )(?<!subtitle )(?<!screen )\\b(?:says|say|asks|replies|whispers|shouts|narration|voiceover|dialogue|narrator)(?: in an? off-screen voiceover)?\\s*:?\\s*)[\"“](?<words>[^\"”\\r\\n]+)[\"”]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex QuotedSpeech();
@@ -68,7 +68,8 @@ public static partial class SceneNativeSpeech
     public static string? PlanConcern(string original, string clarifications, IReadOnlyList<string> clips, IReadOnlyList<int> durations, string language)
     {
         if (language is not ("none" or "auto" or "unknown") && clips.Any(p => Dialogue().Matches(p).Any(m =>
-            !string.Equals(m.Groups["language"].Value, LanguageName(language), StringComparison.OrdinalIgnoreCase))))
+            m.Groups["language"].Success
+            && !string.Equals(m.Groups["language"].Value, LanguageName(language), StringComparison.OrdinalIgnoreCase))))
             return "The planned dialogue uses a different language from the requested speech. Clarify the intended language before rendering.";
         var approved = Lines(clarifications); if (approved.Count == 0) approved = Lines(original);
         var planned = clips.SelectMany(Lines).ToArray();

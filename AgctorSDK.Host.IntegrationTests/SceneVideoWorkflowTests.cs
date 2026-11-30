@@ -1764,6 +1764,681 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("Stay close to the lantern.", updated.Clips[0].NarrationText);
         Assert.Equal("repaired-adr", updated.Clips[0].SpeechDiagnosis);
     }
+
+    private async Task<AgentRun> NativeAudioSpeechRun(string expected = "none", int seconds = 15, int? replaceClipIndex = null)
+    {
+        var run = await Create(review: false, seconds: seconds);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.ProductionEnabled = true;
+        state.AudioEnabled = true;
+        state.SpeechReviewEnabled = true;
+        state.ExpectedSpeechLanguage = expected;
+        state.StoryId = "story";
+        state.StoryName = "Traveller";
+        state.Input = state.Input with { StoryMode = "continue", NarrationMode = "native", ReplaceClipIndex = replaceClipIndex };
+        lease.Run.Phase = "project";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Native speech + audio enabled");
+        return (await runs.GetAsync(run.Id))!;
+    }
+
+    [Fact]
+    public async Task Vocal_strip_clip_audio_approval_advances_to_final_audio_and_finishes_without_retry_loop()
+    {
+        audio.Understood = false;
+        production.Speech = new("detected", "es", .92, "a que nukmeado los panerios", "Speech detected",
+            Words: [new("a", 0.0, 0.2), new("panerios", 1.2, 2.0)]);
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15, replaceClipIndex: 3);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("speech-review", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "strip-vocals");
+
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "strip-vocals", null));
+        run = (await runs.GetAsync(run.Id))!;
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "approve");
+
+        // Approving the vocal-stripped clip must advance cleanly without hitting the retry loop.
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+            Assert.DoesNotContain("could not be completed safely", run.Summary);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+        var afterClipApprove = SceneVideoLoop.State(run);
+        Assert.True(afterClipApprove.Clips[0].Accepted);
+        Assert.Equal("strip-vocals", afterClipApprove.Clips[0].AudioDecision);
+        Assert.Equal("version-1", afterClipApprove.Clips[0].ApprovedAudioVersion);
+        Assert.NotNull(production.AudioPlan?.Narration);
+        Assert.Equal([""], production.AudioPlan!.Narration!.Scripts);
+        Assert.Contains(production.AudioPlan.Approved!, a => a.ClipNumber == 1 && a.Version == "version-1");
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+        Assert.Equal("improved", production.AudioChoice);
+    }
+
+    [Fact]
+    public async Task Stuck_vocal_strip_clip_audio_decision_recovers_after_retry_without_looping()
+    {
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15, replaceClipIndex: 3);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.ProjectId = "project";
+        state.Clips = [new SceneVideoClip {
+            ShotId = run.Id + "-1", Prompt = "Zoom smoothly into the moon.", DurationSeconds = 5,
+            Status = "completed", VideoUrl = "https://cynelo.test/clip3.mp4",
+            VisualAccepted = true, SpeechAccepted = true,
+            AudioReviewRequired = true, StripOriginalVocals = true,
+            AudioDecision = "strip-vocals", SpeechDiagnosis = "repaired-vocal-strip",
+            SpeechVerified = false, KeepOriginalAudio = false, NarrationText = "",
+            ApprovedAudioVersion = "version-1",
+            AudioPreview = new(true, "Clip audio prepared", JsonSerializer.SerializeToElement(new { }), "version-1"),
+            AudioPreviewReview = new("uncertain", "Compare the versions", [])
+        }];
+        lease.Run.Phase = "clip-audio-decision";
+        lease.Run.Status = "waiting";
+        lease.Run.Failures = 3;
+        lease.Run.Question = new(Guid.NewGuid().ToString("N"), "retry",
+            "The current step could not be completed safely (Attempt 3/3.) Your saved work is preserved. Retry this step when ready.",
+            [new("retry", "Retry this step"), new("cancel", "Stop here")]);
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "waiting", lease.Run.Question.Prompt);
+
+        run = await runs.ReplyAsync(run.Id, (await runs.GetAsync(run.Id))!.Revision, new(lease.Run.Question.Id, "retry", null));
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        Assert.Equal("waiting", run.Status);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+            Assert.DoesNotContain("could not be completed safely", run.Summary);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+    }
+
+    [Fact]
+    public async Task Multi_clip_vocal_strip_on_first_clip_advances_to_second_clip_and_finishes()
+    {
+        audio.Understood = false;
+        production.Speech = new("detected", "en", .95, "Unintended hallucinated words", "Speech detected",
+            Words: [new("Unintended", 0.5, 1.1)]);
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 30);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("speech-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "strip-vocals", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        // Clip 2 has clean silence (no speech).
+        production.Speech = new("no-speech", null, 0, "", "No speech detected.");
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        Assert.Equal("prepare", run.Phase);
+        Assert.Equal(1, SceneVideoLoop.State(run).Current);
+        Assert.True(SceneVideoLoop.State(run).Clips[0].Accepted);
+        Assert.Equal("strip-vocals", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+
+        // Clip 2 renders, passes speech check (no-speech), then awaits clip-audio-review.
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+        var finalState = SceneVideoLoop.State(run);
+        Assert.All(finalState.Clips, c => Assert.True(c.Accepted));
+        Assert.Equal("strip-vocals", finalState.Clips[0].AudioDecision);
+        Assert.Equal("keep-original", finalState.Clips[1].AudioDecision);
+        Assert.Equal(2, production.AudioPlan!.Approved!.Count);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+    }
+
+    [Fact]
+    public async Task Mismatched_dialogue_adr_repair_completes_through_clip_audio_approval_and_finish()
+    {
+        planner.Spoken = "The traveller says: \"Stay close to the lantern.\"";
+        production.Speech = new("detected", "en", .96, "Fits in a collage sometimes.", "Speech detected");
+        var run = await NativeAudioSpeechRun(expected: "en", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("speech-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "adr-repair", null));
+        for (var i = 0; i < 10 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("narration-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        Assert.Equal("narration-background", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "preserve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("replace-with-narration", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question!.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+    }
+
+    [Fact]
+    public async Task Vocal_strip_clip_audio_retry_only_then_approve_completes_without_error()
+    {
+        audio.Understood = false;
+        production.Speech = new("detected", "en", .94, "Hallucinated words", "Speech detected");
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("speech-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "strip-vocals", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        Assert.Equal(1, production.PreviewCalls);
+
+        // Retry audio only regenerates the clip preview and returns cleanly to clip-audio-review.
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "retry", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        Assert.Equal(2, production.PreviewCalls);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question!.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+    }
+
+    [Fact]
+    public async Task Vocal_strip_clip_audio_failure_keep_original_recovery_clears_strip_flag_and_finishes()
+    {
+        audio.Understood = false;
+        production.Speech = new("detected", "en", .94, "Hallucinated words", "Speech detected");
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("speech-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "strip-vocals", null));
+
+        // Fail clip-audio-process so recovery choices are offered.
+        production.ClipAudioError = new HttpRequestException("Separator offline");
+        for (var i = 0; i < 20 && run.Status != "waiting"; i++)
+        {
+            MakeDue(run.Id);
+            run = await ActorTick(run.Id);
+        }
+        Assert.Equal("clip-audio-process", run.Phase);
+        Assert.Equal("retry", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "keep-original");
+
+        production.ClipAudioError = null;
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "keep-original", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+        var finalState = SceneVideoLoop.State(run);
+        Assert.True(finalState.Clips[0].KeepOriginalAudio);
+        Assert.False(finalState.Clips[0].StripOriginalVocals);
+        Assert.Equal("keep-original", finalState.Clips[0].AudioDecision);
+        Assert.Equal("original", production.AudioChoice);
+    }
+
+    [Fact]
+    public async Task Regenerating_clip_after_vocal_strip_failure_clears_strip_flag_and_diagnosis()
+    {
+        audio.Understood = false;
+        production.Speech = new("detected", "en", .94, "Hallucinated words", "Speech detected");
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("speech-review", run.Question!.Kind);
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "strip-vocals", null));
+
+        production.ClipAudioError = new HttpRequestException("Separator offline");
+        for (var i = 0; i < 20 && run.Status != "waiting"; i++)
+        {
+            MakeDue(run.Id);
+            run = await ActorTick(run.Id);
+        }
+        Assert.Equal("clip-audio-process", run.Phase);
+        Assert.Contains(run.Question!.Choices, c => c.Id == "regenerate");
+
+        production.ClipAudioError = null;
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "regenerate", null));
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        Assert.Equal("submit", run.Phase);
+        var regenerated = SceneVideoLoop.State(run).Clips[0];
+        Assert.Equal(2, regenerated.RenderAttempt);
+        Assert.False(regenerated.StripOriginalVocals);
+        Assert.Null(regenerated.SpeechDiagnosis);
+        Assert.Null(regenerated.AudioDecision);
+        Assert.False(regenerated.KeepOriginalAudio);
+    }
+
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("skip-timing")]
+    public async Task Native_speech_review_accept_and_skip_timing_advance_through_clip_audio_review_and_finish(string speechChoice)
+    {
+        audio.Understood = true;
+        production.Speech = new("detected", "en", .70, "Hello my friend", "Low confidence speech",
+            TimingStatus: speechChoice == "skip-timing" ? "untimed" : "measured");
+        planner.Spoken = "The traveller says: \"Hello my friend.\"";
+        var run = await NativeAudioSpeechRun(expected: "en", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("speech-review", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == speechChoice);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, speechChoice, null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("keep-original", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question!.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+    }
+
+    [Fact]
+    public async Task AdvanceClip_still_rejects_unrecognized_audio_decision_when_review_is_required()
+    {
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.MaxAttempts = 1;
+        state.ProjectId = "project";
+        state.Clips = [new SceneVideoClip {
+            ShotId = run.Id + "-1", Prompt = "Moon zoom.", DurationSeconds = 5,
+            Status = "completed", VideoUrl = "https://cynelo.test/clip.mp4",
+            VisualAccepted = true, SpeechAccepted = true,
+            Speech = production.Speech,
+            AudioReviewRequired = true, KeepOriginalAudio = false,
+            AudioDecision = "unexpected-decision",
+            ApprovedAudioVersion = "version-1",
+            AudioPreview = new(true, "Prepared", JsonSerializer.SerializeToElement(new { }), "version-1")
+        }];
+        lease.Run.Phase = "review-wait";
+        lease.Run.Status = "running";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "running", "Unrecognized audio decision");
+
+        // ReviewChecks does not recognize "unexpected-decision", so it asks speech-review rather than advancing.
+        run = await ActorTick(run.Id);
+        Assert.Equal("waiting", run.Status);
+        Assert.Equal("speech-review", run.Question!.Kind);
+        Assert.False(SceneVideoLoop.State(run).Clips[0].Accepted);
+    }
+
+    [Theory]
+    [InlineData("improved")]
+    [InlineData(null)]
+    public async Task Audio_review_natural_language_no_audio_scopes_to_current_clip_and_preserves_earlier_clips(string? selectedChoice)
+    {
+        audio.InstructionInterpreter = (text, kind) =>
+            text.Contains("don't need any audio", StringComparison.OrdinalIgnoreCase)
+                ? new("remove-all-audio", "current-clip", "Remove speech and background audio tracks for this clip.")
+                : new("none", "current-clip", "No audio edit.");
+
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15, replaceClipIndex: 3);
+        production.Speech = new("no-speech", null, 0, "", "No speech detected.");
+        run = await ReachFinalAudioReview(run);
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+
+        // User types "we don't need any audio for now" while working on Clip 3 (with or without selecting a radio option).
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, selectedChoice, "we don't need any audio for now"));
+        run = await ActorTick(run.Id);
+        Assert.Equal(0, run.Failures);
+        Assert.Equal("audio-edit", run.Phase);
+        Assert.Equal(SceneVideoRoles.AudioEngineer, SceneVideoRoles.Owner(run));
+
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+        Assert.Contains("while preserving earlier clips", run.Question.Prompt);
+        Assert.Empty(production.Deliveries);
+
+        // Verify the Audio Engineer ONLY removed Clip 3's tracks — never cleared Clips 1 & 2 globally!
+        var removal = Assert.Single(production.TimelineSyncs, s => s.RemoveTrackKinds is { Count: > 0 });
+        Assert.False(removal.ClearAllClips);
+        Assert.Equal(3, removal.ClipSlot);
+        Assert.Contains("audio", removal.RemoveTrackKinds!);
+        Assert.Contains("speech", removal.RemoveTrackKinds!);
+
+        // Verify the regenerated audio plan silences ONLY Clip 3 while preserving continuousMusic for earlier clips.
+        Assert.NotNull(production.AudioPlan);
+        Assert.False(production.AudioPlan!.SilenceAll);
+        Assert.True(production.AudioPlan.ContinuousMusic);
+        Assert.Equal(["silent"], production.AudioPlan.ClipAudioModes);
+
+        var updated = SceneVideoLoop.State(run);
+        Assert.False(updated.SilenceAllAudio);
+        Assert.True(updated.Clips[0].MuteAllAudio);
+        Assert.Equal("silent", updated.Clips[0].AudioDecision);
+
+        // Now user approves the updated audio and finishes cleanly.
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "improved", null));
+        for (var i = 0; i < 10 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+        Assert.Equal("improved", production.AudioChoice);
+        Assert.Single(production.Deliveries);
+    }
+
+    [Fact]
+    public async Task Audio_review_explicit_all_clips_request_silences_entire_film()
+    {
+        audio.InstructionInterpreter = (_, _) =>
+            new("remove-all-audio", "all-clips", "Remove all speech and background audio tracks across the entire film.");
+
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15, replaceClipIndex: 3);
+        production.Speech = new("no-speech", null, 0, "", "No speech detected.");
+        run = await ReachFinalAudioReview(run);
+        Assert.Equal("audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, null, "remove audio from the entire film"));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Contains("All audio tracks were removed", run.Question!.Prompt);
+        var removal = Assert.Single(production.TimelineSyncs, s => s.RemoveTrackKinds is { Count: > 0 });
+        Assert.True(removal.ClearAllClips);
+        Assert.True(production.AudioPlan!.SilenceAll);
+        Assert.Equal("none", production.AudioPlan.BackgroundMusic);
+        Assert.False(production.AudioPlan.ContinuousMusic);
+    }
+
+    [Fact]
+    public async Task Clip_audio_review_natural_language_no_audio_silences_current_clip_and_advances_cleanly()
+    {
+        audio.InstructionInterpreter = (text, kind) =>
+            new("remove-all-audio", "current-clip", "Remove speech and background tracks for this clip.");
+
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15, replaceClipIndex: 3);
+        production.Speech = new("no-speech", null, 0, "", "No speech detected.");
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, null, "we don't need any audio for this clip"));
+        run = await ActorTick(run.Id);
+        Assert.Equal("audio-edit", run.Phase);
+        Assert.Equal(SceneVideoRoles.AudioEngineer, SceneVideoRoles.Owner(run));
+
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        var removal = Assert.Single(production.TimelineSyncs, s => s.RemoveTrackKinds is { Count: > 0 });
+        Assert.False(removal.ClearAllClips);
+        Assert.Equal(3, removal.ClipSlot);
+        Assert.Contains("audio", removal.RemoveTrackKinds!);
+        Assert.Contains("speech", removal.RemoveTrackKinds!);
+        Assert.Equal(["silent"], production.AudioPlan!.ClipAudioModes);
+
+        // Approving the silent clip preview advances cleanly with AudioDecision == "silent".
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("silent", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+        Assert.True(SceneVideoLoop.State(run).Clips[0].Accepted);
+    }
+
+    [Theory]
+    [InlineData("remove-speech", "speech", "strip-vocals")]
+    [InlineData("remove-background", "audio", "remove-background")]
+    public async Task Audio_review_remove_speech_and_remove_background_invoke_matching_timeline_tools(
+        string action, string expectedRemovedKind, string expectedClipMode)
+    {
+        audio.InstructionInterpreter = (_, _) => new(action, "all-clips", $"Apply {action}.");
+        var run = await NativeAudioSpeechRun(expected: "en", seconds: 15);
+        planner.Spoken = "The traveller says: \"Hello my friend.\"";
+        production.Speech = new("detected", "en", .98, "Hello my friend", "English speech");
+        run = await ReachFinalAudioReview(run);
+        Assert.Equal("audio-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, null, $"Please {action}"));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("audio-decision", run.Phase);
+        Assert.Equal("audio-review", run.Question!.Kind);
+
+        var removal = Assert.Single(production.TimelineSyncs, s => s.RemoveTrackKinds is { Count: > 0 });
+        Assert.Equal([expectedRemovedKind], removal.RemoveTrackKinds!);
+        Assert.Equal([expectedClipMode], production.AudioPlan!.ClipAudioModes);
+        if (action == "remove-background")
+        {
+            Assert.Equal("none", production.AudioPlan.BackgroundMusic);
+            Assert.False(production.AudioPlan.ContinuousMusic);
+        }
+        else
+        {
+            Assert.True(SceneVideoLoop.State(run).Clips[0].StripOriginalVocals);
+            Assert.Equal("strip-vocals", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+        }
+    }
+
+    [Fact]
+    public async Task Speech_review_natural_language_no_audio_removes_all_tracks_and_advances()
+    {
+        audio.Understood = false;
+        audio.InstructionInterpreter = (_, _) => new("remove-all-audio", "current-clip", "Remove all audio tracks for this clip.");
+        production.Speech = new("detected", "es", .91, "garbled words", "Speech detected");
+        var run = await NativeAudioSpeechRun(expected: "none", seconds: 15);
+
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("speech-review", run.Question!.Kind);
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, null, "we don't need any audio for now"));
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("clip-audio-decision", run.Phase);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        Assert.True(SceneVideoLoop.State(run).Clips[0].MuteAllAudio);
+        var removal = Assert.Single(production.TimelineSyncs, s => s.RemoveTrackKinds is { Count: > 0 });
+        Assert.Contains("audio", removal.RemoveTrackKinds!);
+        Assert.Contains("speech", removal.RemoveTrackKinds!);
+    }
+
+    [Fact]
+    public async Task Ollama_audio_engineer_interpret_instruction_parses_structured_actions_and_falls_back_safely()
+    {
+        var validClient = new TracedClientFactory(_ => new(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    message = new
+                    {
+                        content = JsonSerializer.Serialize(new
+                        {
+                            action = "remove-all-audio",
+                            scope = "all-clips",
+                            summary = "Remove all speech and background audio tracks."
+                        })
+                    }
+                }),
+                System.Text.Encoding.UTF8, "application/json")
+        });
+        var engineer = new OllamaSceneAudioEngineer(validClient);
+        // Even if the model returns "all-clips" for "we don't need any audio for now", scope stays clamped to "current-clip".
+        var plan = await engineer.InterpretInstructionAsync("we don't need any audio for now", "audio-review", "Moon zoom", 1, 1, "gemma4:latest", default);
+        Assert.Equal("remove-all-audio", plan.Action);
+        Assert.Equal("current-clip", plan.Scope);
+        Assert.Contains("Remove all", plan.Summary);
+
+        // Explicit global phrasing ("entire film") allows "all-clips".
+        var globalPlan = await engineer.InterpretInstructionAsync("remove audio from the entire film", "audio-review", "Moon zoom", 1, 1, "gemma4:latest", default);
+        Assert.Equal("remove-all-audio", globalPlan.Action);
+        Assert.Equal("all-clips", globalPlan.Scope);
+
+        // Unknown action or broken transport safely falls back to "none" without throwing.
+        var badClient = new TracedClientFactory(_ => new(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    message = new { content = "{\"action\":\"delete-video\",\"scope\":\"bogus\",\"summary\":\"\"}" }
+                }),
+                System.Text.Encoding.UTF8, "application/json")
+        });
+        var fallback = await new OllamaSceneAudioEngineer(badClient)
+            .InterpretInstructionAsync("something invalid", "clip-audio-review", "Moon zoom", 1, 1, "gemma4:latest", default);
+        Assert.Equal("none", fallback.Action);
+        Assert.Equal("current-clip", fallback.Scope);
+
+        var offlineClient = new TracedClientFactory(_ => throw new HttpRequestException("Ollama offline"));
+        var offline = await new OllamaSceneAudioEngineer(offlineClient)
+            .InterpretInstructionAsync("we don't need any audio", "audio-review", "Moon zoom", 1, 1, "gemma4:latest", default);
+        Assert.Equal("none", offline.Action);
+        Assert.Equal("current-clip", offline.Scope);
+    }
+
     private sealed class Audio : ISceneAudioEngineer {
         public Task<IReadOnlyList<string>> NarrationAsync(string prompt,string model,IReadOnlyList<SceneVideoClip> clips,CancellationToken ct)=>Task.FromResult<IReadOnlyList<string>>(clips.Select(_=>"A journey begins.").ToArray());
         public string Language="unknown";
@@ -1772,9 +2447,14 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         public Task<bool> SpeechUnderstoodAsync(string prompt,string model,SceneSpeechReport speech,CancellationToken ct)=>Task.FromResult(Understood);
         public Task<SceneAudioPlan> PlanAsync(string prompt, string model, CancellationToken ct) => Task.FromResult(new SceneAudioPlan(true, "Continuous music"));
         public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) => Task.FromResult(new SceneContinuityReport("uncertain", "Compare the versions", []));
+        public Func<string, string, SceneAudioInstructionPlan>? InstructionInterpreter;
+        public Task<SceneAudioInstructionPlan> InterpretInstructionAsync(string instruction, string questionKind, string storyPrompt, int clipNumber, int clipCount, string model, CancellationToken ct) =>
+            Task.FromResult(InstructionInterpreter?.Invoke(instruction, questionKind) ?? new SceneAudioInstructionPlan("none", questionKind == "audio-review" ? "all-clips" : "current-clip", "No audio track edit requested."));
     }
     private sealed class Production : ISceneVideoProduction
     {
+        public List<SceneTimelineSyncRequest> TimelineSyncs = [];
+        public Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) { TimelineSyncs.Add(request); return Task.CompletedTask; }
         public bool CloudNarration;
         public Exception? NarrationModelsError;
         public Task<bool> MatchingMusicAvailableAsync(CancellationToken ct) => Task.FromResult(CloudNarration);

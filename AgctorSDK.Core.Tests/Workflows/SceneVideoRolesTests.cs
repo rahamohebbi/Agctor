@@ -44,6 +44,7 @@ public sealed class SceneVideoRolesTests
     }
 
     [Theory]
+    [InlineData("audio-edit", SceneVideoRoles.AudioEngineer)]
     [InlineData("audio-plan", SceneVideoRoles.AudioEngineer)]
     [InlineData("clip-audio-plan", SceneVideoRoles.AudioEngineer)]
     [InlineData("speech-intent", SceneVideoRoles.DialogueSupervisor)]

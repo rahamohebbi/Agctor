@@ -5,6 +5,7 @@ using AgctorSDK.Core.Tools.Implementations;
 using AgctorSDK.Core.Tools.Models;
 using AgctorSDK.Host.Models.SceneMemory;
 using AgctorSDK.Host.Services;
+using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -161,5 +162,108 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         Assert.Single(results.Matches);
         var deleted = await Read<SceneTimelineResponse>(await client.SendAsync(new(HttpMethod.Delete, path + "/shots/shot/events/sound") { Content = JsonContent.Create(new PrepareSceneVideoRequest(timeline.Revision)) }));
         Assert.Empty(deleted.Shots[0].TimedEvents!);
+    }
+
+    private sealed class FakeCueCritic : ISceneVideoCritic
+    {
+        public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) =>
+            Task.FromResult(new SceneContinuityReport("passed", "ok", []));
+
+        public Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct) =>
+            Task.FromResult(new SceneVisualCueReport(
+                [
+                    new(8.2, 11.4, "lip-sync", "little fox", "Little fox speaks softly"),
+                    new(6.0, 7.5, "action-hit", "moonflower", "Soft piano three notes"),
+                ],
+                "Observed fox speaking near 8.2s after soft piano notes."));
+    }
+
+    [Fact]
+    public async Task AnalyzeCues_persists_observed_dialogue_and_action_sfx_into_scene_memory_and_checks_revision()
+    {
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.AddSingleton<ISceneVideoCritic>(new FakeCueCritic())));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("CueTiming", "cynelo", Guid.NewGuid().ToString("N"), "story-cues")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var workspace = await store.GetAsync(w.Id);
+        workspace = await store.AddEntityAsync(w.Id, "little fox", "Character");
+        var foxId = workspace.Entities.Single().Id;
+        workspace = await store.ApplyPromptAsync(w.Id, new(
+            "shot-1",
+            ScenePromptReducer.Revision(workspace),
+            "The fox enters the rooftop garden and whispers, <d>Are you waiting for the moon, too?</d>",
+            "Clip 1",
+            "test",
+            new([], [], [], []),
+            DurationSeconds: 15));
+
+        var initialRevision = ScenePromptReducer.Revision(workspace);
+        var frames = new AnalyzeShotCueFramesInput(["f1", "f2", "f3"], [0.5, 7.5, 11.5], 15.0);
+        var path = $"/api/scene-memory/v1/workspaces/{w.Id}/shots/shot-1/analyze-cues";
+
+        var response = await Read<AnalyzeShotCuesResponse>(await client.PostAsJsonAsync(
+            path,
+            new AnalyzeShotCuesRequest(initialRevision, frames, TakeId: "rk-take-1")));
+
+        Assert.Equal(1, response.SavedDialogueCount);
+        Assert.Equal(1, response.SavedSfxCount);
+
+        var events = response.Timeline.Shots.Single(s => s.Id == "shot-1").TimedEvents!;
+        var dlg = Assert.Single(events, e => e.Kind == "dialogue");
+        Assert.Equal("confirmed", dlg.Status);
+        Assert.Equal("rk-take-1", dlg.TakeId);
+        Assert.Equal(8200, dlg.Timing.Start);
+        Assert.Equal(11400, dlg.Timing.End);
+        Assert.Equal("Are you waiting for the moon, too?", dlg.Dialogue);
+        Assert.Contains(foxId, dlg.EntityIds!);
+
+        var sfx = Assert.Single(events, e => e.Kind == "sound");
+        Assert.Equal("confirmed", sfx.Status);
+        Assert.Equal("rk-take-1", sfx.TakeId);
+        Assert.Equal(6000, sfx.Timing.Start);
+        Assert.Equal(7500, sfx.Timing.End);
+        Assert.Equal("Soft piano three notes", sfx.Description);
+
+        // Stale revision is rejected with 409 Conflict
+        var stale = await client.PostAsJsonAsync(
+            path,
+            new AnalyzeShotCuesRequest(initialRevision, frames, TakeId: "rk-take-1"));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+        // Null TakeId stores planned fallback events using updated revision
+        var plannedResponse = await Read<AnalyzeShotCuesResponse>(await client.PostAsJsonAsync(
+            path,
+            new AnalyzeShotCuesRequest(response.Timeline.Revision, frames, TakeId: null)));
+        Assert.Equal(1, plannedResponse.SavedDialogueCount);
+        Assert.Contains(
+            plannedResponse.Timeline.Shots.Single(s => s.Id == "shot-1").TimedEvents!,
+            e => e.Kind == "dialogue" && e.Status == "planned" && e.TakeId == null);
+
+        // Acoustic + motion refinement snaps Vision timing to measured audio onset, strips spanning ambience, and replaces stale auto SFX
+        var hintedFrames = new AnalyzeShotCueFramesInput(
+            ["f1", "f2", "f3"],
+            [0.5, 7.5, 11.5],
+            15.0,
+            AudioEvents: [new(6.45, 7.8, 0.95)],
+            VisualMotionWindows: [new(6.3, 8.0, 0.85)]);
+        var hintedResponse = await Read<AnalyzeShotCuesResponse>(await client.PostAsJsonAsync(
+            path,
+            new AnalyzeShotCuesRequest(plannedResponse.Timeline.Revision, hintedFrames, TakeId: "rk-take-1", ExpectedSfx: ["Soft piano three notes"])));
+        var hintedSfx = Assert.Single(
+            hintedResponse.Timeline.Shots.Single(s => s.Id == "shot-1").TimedEvents!,
+            e => e.Kind == "sound" && e.Id.StartsWith("cue-auto-sfx-rk-take-1-", StringComparison.Ordinal));
+        Assert.Equal(6450, hintedSfx.Timing.Start);
+        Assert.Equal(7800, hintedSfx.Timing.End);
     }
 }

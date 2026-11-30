@@ -74,3 +74,28 @@ public sealed record SceneVideoPromptSimulationResponse(SceneVideoPromptResponse
     string Workflow, string[] ReferenceLabels, string ContinuationPrompt, string ModelPrompt, string[] Warnings);
 
 public sealed record SaveSceneTimedEventRequest([Required, StringLength(128)] string ExpectedRevision, [Required] SceneTimedEvent Event);
+
+public sealed record AnalyzeShotCueHintInput(double StartSeconds, double EndSeconds, double Strength = 0.8);
+
+public sealed record AnalyzeShotCueFramesInput(
+    [Required] IReadOnlyList<string> Frames,
+    [Required] IReadOnlyList<double> Seconds,
+    [Range(0.2, 3600)] double DurationSeconds,
+    IReadOnlyList<AnalyzeShotCueHintInput>? AudioEvents = null,
+    IReadOnlyList<AnalyzeShotCueHintInput>? VisualMotionWindows = null);
+
+public sealed record AnalyzeShotCuesRequest(
+    [Required, StringLength(128)] string ExpectedRevision,
+    [Required] AnalyzeShotCueFramesInput CueFrames,
+    [StringLength(200)] string? TakeId = null,
+    [StringLength(4000)] string? ExpectedDialogue = null,
+    IReadOnlyList<string>? ExpectedSfx = null,
+    double? MeasuredSpeechStartSeconds = null,
+    double? MeasuredSpeechEndSeconds = null,
+    [StringLength(4000)] string? MeasuredSpeechTranscript = null);
+
+public sealed record AnalyzeShotCuesResponse(
+    SceneTimelineResponse Timeline,
+    int SavedDialogueCount,
+    int SavedSfxCount,
+    string Summary);

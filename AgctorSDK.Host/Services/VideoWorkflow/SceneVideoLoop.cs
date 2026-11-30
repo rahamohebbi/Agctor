@@ -28,6 +28,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         "clip-audio-process" => "Prepare this clip’s improved audio.",
         "clip-audio-check" => "Check the prepared clip audio.",
         "clip-audio-decision" => "Request approval of this clip’s improved audio.",
+        "audio-edit" => "Apply your audio instruction to the timeline and tracks.",
         "audio-plan" => "Plan the story soundtrack.", "audio-process" => "Prepare the audio tracks.",
         "audio-review" => "Review the sound and speech evidence.", "audio-decision" => "Request an audio choice.",
         "finish" => "Assemble the approved film.", _ => "Continue the current step."
@@ -40,6 +41,14 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     /// <summary>Film slot for this run clip when replace-at-slot was requested; otherwise null (append).</summary>
     public static int? FilmSlot(SceneVideoState state) =>
         state.Input.ReplaceClipIndex is { } slot ? slot + state.Current : null;
+    private static int ActiveClipIndex(SceneVideoState state) =>
+        state.Clips.Count == 0 ? 0 : Math.Clamp(state.Current, 0, state.Clips.Count - 1);
+    private static int? ClipFilmSlot(SceneVideoState state, int clipIndex) =>
+        state.Input.ReplaceClipIndex is { } slot
+            ? slot + clipIndex
+            : string.Equals(state.Input.StoryMode, "continue", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : clipIndex + 1;
     public async Task StepAsync(AgentRunLease lease, CancellationToken ct)
     {
         var run = lease.Run; var state = State(run); var role = Role(run);
@@ -144,35 +153,171 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 ? $"Visual critic identified {cueClip.VisualCues.Cues.Count} timestamped cue(s) for Audio Engineer alignment."
                 : "Visual cue timing check completed. Handing off to Audio Engineer.";
         }
+        if (run.Phase == "audio-edit")
+        {
+            var pending = state.PendingAudioInstruction;
+            state.PendingAudioInstruction = null;
+            if (pending == null)
+            {
+                run.Phase = "audio-plan";
+                return "Continuing audio preparation.";
+            }
+            var isAllClips = pending.Scope == "all-clips";
+            string[] removeTrackKinds = pending.Action switch
+            {
+                "remove-all-audio" => ["audio", "speech"],
+                "remove-speech" => ["speech"],
+                "remove-background" => ["audio"],
+                _ => []
+            };
+            var activeIdx = ActiveClipIndex(state);
+            var targetSlot = isAllClips ? null : ClipFilmSlot(state, activeIdx);
+            if (removeTrackKinds.Length > 0 && !string.IsNullOrWhiteSpace(state.ProjectId))
+            {
+                await production!.SyncTimelineAsync(run.Id,
+                    new(state.ProjectId!, targetSlot, [], ReplaceClipCues: true, RenderMix: false,
+                        RemoveTrackKinds: removeTrackKinds, ClearAllClips: isAllClips), ct);
+            }
+            var targetClips = isAllClips
+                ? state.Clips
+                : (state.Clips.Count > 0 ? [state.Clips[activeIdx]] : new List<SceneVideoClip>());
+            foreach (var editClip in targetClips)
+            {
+                if (pending.Action == "remove-all-audio")
+                {
+                    editClip.MuteAllAudio = true;
+                    editClip.StripOriginalVocals = true;
+                    editClip.RemoveBackgroundAudio = true;
+                    editClip.NarrationText = "";
+                    editClip.AudioDecision = "silent";
+                    editClip.SpeechAccepted = true;
+                    editClip.KeepOriginalAudio = false;
+                    editClip.ApprovedAudioVersion = null;
+                    editClip.AudioPreview = null;
+                    editClip.AudioPreviewReview = null;
+                    editClip.TimelineCues = null;
+                }
+                else if (pending.Action == "remove-speech")
+                {
+                    editClip.StripOriginalVocals = true;
+                    editClip.NarrationText = "";
+                    if (editClip.RemoveBackgroundAudio || state.BackgroundMusic == "none")
+                        editClip.MuteAllAudio = true;
+                    editClip.AudioDecision = editClip.MuteAllAudio ? "silent" : "strip-vocals";
+                    editClip.SpeechDiagnosis = "repaired-vocal-strip";
+                    editClip.SpeechAccepted = true;
+                    editClip.KeepOriginalAudio = false;
+                    editClip.ApprovedAudioVersion = null;
+                    editClip.AudioPreview = null;
+                    editClip.AudioPreviewReview = null;
+                    if (editClip.TimelineCues != null)
+                        editClip.TimelineCues = editClip.TimelineCues with
+                        {
+                            Cues = editClip.TimelineCues.Cues.Where(c => !string.Equals(c.TrackKind, "speech", StringComparison.OrdinalIgnoreCase)).ToArray()
+                        };
+                }
+                else if (pending.Action == "remove-background")
+                {
+                    editClip.RemoveBackgroundAudio = true;
+                    if (editClip.StripOriginalVocals)
+                    {
+                        editClip.MuteAllAudio = true;
+                        editClip.AudioDecision = "silent";
+                    }
+                    else if (!Dedicated(state))
+                    {
+                        editClip.AudioDecision = "remove-background";
+                        editClip.SpeechAccepted = true;
+                    }
+                    editClip.KeepOriginalAudio = false;
+                    editClip.ApprovedAudioVersion = null;
+                    editClip.AudioPreview = null;
+                    editClip.AudioPreviewReview = null;
+                    if (editClip.TimelineCues != null)
+                        editClip.TimelineCues = editClip.TimelineCues with
+                        {
+                            Cues = editClip.TimelineCues.Cues.Where(c => !string.Equals(c.TrackKind, "audio", StringComparison.OrdinalIgnoreCase)).ToArray()
+                        };
+                }
+            }
+            if (pending.Action == "remove-all-audio" && isAllClips)
+            {
+                state.SilenceAllAudio = true;
+                state.BackgroundMusic = "none";
+                state.MusicContinuity = false;
+            }
+            else if (pending.Action == "remove-background" && isAllClips)
+            {
+                state.BackgroundMusic = "none";
+                state.MusicContinuity = false;
+            }
+            state.AudioPlan = null;
+            state.AudioDraft = null;
+            state.AudioReview = null;
+            run.Phase = pending.ReturnKind == "audio-review" ? "audio-plan" : "clip-audio-plan";
+            return $"Audio Engineer updated the audio tracks: {pending.Summary} Preparing updated audio for your review.";
+        }
         if (run.Phase is "clip-audio-plan" or "audio-plan")
         {
-            state.AudioPlan ??= await audio!.PlanAsync(System.Text.Json.JsonSerializer.Serialize(new { story = state.Input.Prompt, clarifications = state.Clarifications, previousContinuousMusic = state.PreviousContinuousMusic }), state.Model, ct);
+            var isClipSilent = run.Phase == "clip-audio-plan" && state.Current < state.Clips.Count && state.Clips[state.Current].MuteAllAudio;
+            var isContinueRun = string.Equals(state.Input.StoryMode, "continue", StringComparison.OrdinalIgnoreCase);
+            if (state.SilenceAllAudio || (isClipSilent && !isContinueRun && state.Current == 0))
+                state.AudioPlan ??= new(false, "All audio tracks removed at creator request.");
+            else
+                state.AudioPlan ??= await audio!.PlanAsync(System.Text.Json.JsonSerializer.Serialize(new { story = state.Input.Prompt, clarifications = state.Clarifications, previousContinuousMusic = state.PreviousContinuousMusic }), state.Model, ct);
             if (run.Phase == "clip-audio-plan" && state.Current < state.Clips.Count)
             {
                 var activeClip = state.Clips[state.Current];
-                var prevMusic = state.Current > 0
-                    ? state.Clips[state.Current - 1].TimelineCues?.Cues
-                        .FirstOrDefault(c => c.TrackKind == "audio" && c.TrackIndex == 1 &&
-                            (string.Equals(c.Kind, "music", StringComparison.OrdinalIgnoreCase) || string.Equals(c.Kind, "original-bed", StringComparison.OrdinalIgnoreCase)))
-                    : null;
-                var prevMusicDesc = prevMusic == null ? null : (!string.IsNullOrWhiteSpace(prevMusic.Prompt) ? prevMusic.Prompt : prevMusic.Label);
-                var arranged = await audio!.ArrangeTimelineAsync(state.Input.Prompt, activeClip.Prompt, activeClip.DurationSeconds,
-                    activeClip.VisualCues, activeClip.Speech, state.Model, ct,
-                    activeClip.StripOriginalVocals ? null : activeClip.ExpectedSpeechText,
-                    previousMusicDescription: prevMusicDesc,
-                    continuousMusic: state.MusicContinuity ?? state.AudioPlan.ContinuousMusic);
-                if (arranged is { Cues.Count: > 0 })
-                    activeClip.TimelineCues = arranged;
+                if (state.SilenceAllAudio || activeClip.MuteAllAudio)
+                {
+                    activeClip.TimelineCues = null;
+                }
+                else
+                {
+                    var prevMusic = state.Current > 0
+                        ? state.Clips[state.Current - 1].TimelineCues?.Cues
+                            .FirstOrDefault(c => c.TrackKind == "audio" && c.TrackIndex == 1 &&
+                                (string.Equals(c.Kind, "music", StringComparison.OrdinalIgnoreCase) || string.Equals(c.Kind, "original-bed", StringComparison.OrdinalIgnoreCase)))
+                        : null;
+                    var prevMusicDesc = prevMusic == null ? null : (!string.IsNullOrWhiteSpace(prevMusic.Prompt) ? prevMusic.Prompt : prevMusic.Label);
+                    var arranged = await audio!.ArrangeTimelineAsync(state.Input.Prompt, activeClip.Prompt, activeClip.DurationSeconds,
+                        activeClip.VisualCues, activeClip.Speech, state.Model, ct,
+                        activeClip.StripOriginalVocals ? null : activeClip.ExpectedSpeechText,
+                        previousMusicDescription: prevMusicDesc,
+                        continuousMusic: !activeClip.RemoveBackgroundAudio && state.BackgroundMusic != "none" && (state.MusicContinuity ?? state.AudioPlan.ContinuousMusic));
+                    if (arranged is { Cues.Count: > 0 })
+                    {
+                        var filtered = arranged.Cues
+                            .Where(c => !(activeClip.StripOriginalVocals && string.Equals(c.TrackKind, "speech", StringComparison.OrdinalIgnoreCase)))
+                            .Where(c => !((activeClip.RemoveBackgroundAudio || state.BackgroundMusic == "none") && string.Equals(c.TrackKind, "audio", StringComparison.OrdinalIgnoreCase)))
+                            .ToArray();
+                        activeClip.TimelineCues = filtered.Length > 0 ? arranged with { Cues = filtered } : null;
+                    }
+                }
             }
             var planCount = run.Phase == "clip-audio-plan" ? state.Current + 1 : state.Clips.Count;
-            var hasVocalStrip = state.Clips.Take(planCount).Any(c => c.StripOriginalVocals);
+            var plannedClips = state.Clips.Take(planCount).ToArray();
+            var clipAudioModes = plannedClips.Select(c =>
+                state.SilenceAllAudio || c.MuteAllAudio || (c.StripOriginalVocals && (c.RemoveBackgroundAudio || state.BackgroundMusic == "none")) ? "silent"
+                : c.StripOriginalVocals ? "strip-vocals"
+                : c.RemoveBackgroundAudio || state.BackgroundMusic == "none" ? "remove-background"
+                : "default").ToArray();
+            var hasExplicitModes = clipAudioModes.Any(m => m != "default");
+            var hasVocalStrip = plannedClips.Any(c => c.StripOriginalVocals && !c.MuteAllAudio && !state.SilenceAllAudio);
             var approved = state.Clips.Select((c,i) => new { Clip = c, Number = i + 1 }).Where(c => c.Clip.ApprovedAudioVersion != null).Select(c => new SceneAudioApproval(c.Number, c.Clip.ApprovedAudioVersion!)).ToArray();
-            state.AudioPlan = state.AudioPlan with { Mix = state.Mix, MusicProfile = state.MusicProfile == "close" ? null : state.MusicProfile, ContinuousMusic = state.MusicContinuity ?? state.AudioPlan.ContinuousMusic, Separator = state.Input.AudioModel ?? "roformer",
-                BackgroundMusic = state.BackgroundMusic == "matching" ? "matching" : null,
-                Narration = Dedicated(state) || hasVocalStrip ? await NarrationPlanAsync(run, state, ct) : null,
+            var silentAll = state.SilenceAllAudio;
+            var bgMusic = silentAll || state.BackgroundMusic == "none" ? "none" : state.BackgroundMusic == "matching" ? "matching" : null;
+            var continuous = !silentAll && state.BackgroundMusic != "none" && (state.MusicContinuity ?? state.AudioPlan.ContinuousMusic);
+            state.AudioPlan = state.AudioPlan with { Mix = state.Mix, MusicProfile = state.MusicProfile == "close" ? null : state.MusicProfile, ContinuousMusic = continuous, Separator = state.Input.AudioModel ?? "roformer",
+                BackgroundMusic = bgMusic,
+                SilenceAll = silentAll,
+                ClipAudioModes = hasExplicitModes ? clipAudioModes : null,
+                Narration = !silentAll && (Dedicated(state) || hasVocalStrip) ? await NarrationPlanAsync(run, state, ct) : null,
                 Approved = approved.Length == 0 ? null : approved };
             run.Phase = run.Phase == "clip-audio-plan" ? "clip-audio-process" : "audio-process";
-            return "The audio plan is ready. Preparing a shared soundtrack; original clips are preserved.";
+            return silentAll
+                ? "Audio plan updated to remove all audio tracks. Preparing silent audio; original clips are preserved."
+                : "The audio plan is ready. Preparing a shared soundtrack; original clips are preserved.";
         }
         if (run.Phase == "clip-audio-process")
         {
@@ -231,7 +376,11 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             choices.Add(new("retry", "Check audio again"));
             if (Dedicated(state) && state.Clips.Any(c => c.ApprovedAudioVersion == null)) choices.Add(new("narration", "Revise narration · keep video"));
             Ask(run, "audio-review", state.AudioDraft.ImprovedAvailable
-                ? "Compare the original and improved audio, then choose what sounds best. Music separation can affect background sounds."
+                ? (state.SilenceAllAudio
+                    ? "All audio tracks were removed as requested. Preview the silent result and choose Use improved audio to finish, or Keep original audio."
+                    : state.Clips.Any(c => c.MuteAllAudio)
+                        ? "Audio tracks for this clip were removed as requested while preserving earlier clips. Preview the result and choose Use improved audio to finish, or Keep original audio."
+                        : "Compare the original and improved audio, then choose what sounds best. Music separation can affect background sounds.")
                 : "Audio improvement was unavailable. Your original video is safe. Retry the audio step or keep the original.", choices);
             return "The Director is waiting for your audio choice.";
         }
@@ -379,8 +528,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 Ask(run, "planning", string.Join("\n", extraction.Questions).Truncate(4000), [new("explain", "Clarify the plan")]);
                 run.Phase = "plan"; return "The plan needs clarification before rendering.";
             }
+            var storyClipNumber = (virtualWorkspace.Prompts?.Count ?? 0) + 1;
             var preview = new ScenePromptPreview(previewClip.ShotId, ScenePromptReducer.Revision(virtualWorkspace), previewClip.Prompt,
-                $"Clip {state.ReviewIndex + 1}/{state.Clips.Count}", state.Model, extraction, "Video sequence", previewClip.DurationSeconds);
+                $"Clip {storyClipNumber}", state.Model, extraction, "Video sequence", previewClip.DurationSeconds);
             SceneVideoMemoryScope.Validate(virtualWorkspace, scoped, preview);
             virtualWorkspace = ScenePromptReducer.Apply(virtualWorkspace, preview);
             previewClip.Preview = preview; state.PlanProblem = null;
@@ -488,7 +638,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         [new("preserve", "Preserve the established scene details"), new("explain", "I’ll explain the intended change")]);
                     return $"{label}: Scene Memory needs clarification.";
                 }
-                clip.Preview = new(clip.ShotId, state.WorkspaceRevision, prompt, label, state.Model, extraction,
+                var storyClipNumber = (workspace.Prompts?.Count ?? 0) + 1;
+                clip.Preview = new(clip.ShotId, state.WorkspaceRevision, prompt, $"Clip {storyClipNumber}", state.Model, extraction,
                     "Video sequence", clip.DurationSeconds);
                 clip.BeforePromptsWereNull = workspace.Prompts == null;
                 // Validate the retrieval boundary as well as the complete workspace before checkpointing.
@@ -832,7 +983,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 dedicated);
             return "Visuals approved. Waiting for your audio decision; the next clip has not started.";
         }
-        if (!state.SpeechReviewEnabled || (clip.SpeechAccepted && (!clip.AudioReviewRequired || clip.AudioDecision is "keep-original" or "strip-vocals"))) return AdvanceClip(run, state, label);
+        if (!state.SpeechReviewEnabled || (clip.SpeechAccepted && (!clip.AudioReviewRequired || HasApprovedNativeAudioDecision(clip)))) return AdvanceClip(run, state, label);
         var choices = new List<AgentChoice>();
         if (state.AudioEnabled && clip.SpeechDiagnosis == "hallucinated-speech")
             choices.Add(new("strip-vocals", "Remove hallucinated speech · keep video & sound bed"));
@@ -947,6 +1098,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             "All human speech must be intelligible " + LanguageName(state.ExpectedSpeechLanguage) + ". Do not invent extra dialogue." +
             (clip.NativeSpeechVersion > 0 ? " " + SceneNativeSpeech.Direction : "")) +
         (string.IsNullOrWhiteSpace(clip.SpeechInstruction) ? "" : " Creator's audio correction: " + clip.SpeechInstruction);
+    private static bool HasApprovedNativeAudioDecision(SceneVideoClip clip) =>
+        clip.AudioDecision is "keep-original" or "strip-vocals" or "silent" or "remove-background";
     private static string AdvanceClip(AgentRun run, SceneVideoState state, string label)
     {
         var reviewed = state.Clips[state.Current];
@@ -955,7 +1108,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             run.Phase = "clip-audio-plan";
             return "Visuals approved. Preparing this clip’s improved audio for you to hear before continuing.";
         }
-        if (reviewed.AudioReviewRequired && !reviewed.KeepOriginalAudio && !(Dedicated(state) ? reviewed.AudioDecision == "replace-with-narration" : reviewed.SpeechAccepted && reviewed.AudioDecision == "keep-original"))
+        if (reviewed.AudioReviewRequired && !reviewed.KeepOriginalAudio && !(Dedicated(state) ? reviewed.AudioDecision == "replace-with-narration" : reviewed.SpeechAccepted && HasApprovedNativeAudioDecision(reviewed)))
             throw new InvalidOperationException("An explicit audio decision is still required.");
         state.Clips[state.Current].Accepted = true;
         state.Current++;
@@ -1044,12 +1197,74 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             {
                 var expected = Dedicated(state) ? clip.NarrationText : SceneSpeechTextReview.Expected(clip);
                 clip.VisualCues = await critic!.InspectCuesAsync(SceneBoundaryGuidance.RenderPrompt(state, clip), cueFrames, expected, ct);
+                if (clip.VisualCues is { Cues.Count: > 0 })
+                    await SaveVisualCueMomentsAsync(run, state, clip, expected, ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             log.LogWarning(ex, "Visual cue timing inspection unavailable for {RunId}", run.Id);
+        }
+    }
+
+    /// <summary>Persists observed lip-sync dialogue and action-hit SFX timing into Scene Memory.</summary>
+    private async Task SaveVisualCueMomentsAsync(AgentRun run, SceneVideoState state, SceneVideoClip clip, string? expectedDialogue, CancellationToken ct)
+    {
+        if (clip.VisualCues is not { Cues.Count: > 0 } || string.IsNullOrWhiteSpace(clip.ShotId)) return;
+        var workspace = await ReadMemory(run.WorkspaceId, ct);
+        if (workspace == null || ScenePromptReducer.Revision(workspace) != state.WorkspaceRevision) return;
+        var shot = workspace.Prompts?.FirstOrDefault(p => p.Id == clip.ShotId);
+        if (shot == null) return;
+
+        var renderKey = RenderKey(run, state);
+        var hasWords = clip.Speech?.Words is { Count: > 0 } && clip.SpeechVerified == true;
+        var maxSec = Math.Max(0.5, clip.DurationSeconds);
+
+        async Task SaveEventAsync(SceneTimedEvent item)
+        {
+            async Task<int> Write() { await memory.SaveTimedEventAsync(run.WorkspaceId, clip.ShotId, state.WorkspaceRevision, item, ct); return 0; }
+            if (SceneVideoTrace.CurrentRole != null && !SceneVideoRoles.MayInvoke(SceneVideoTrace.CurrentRole, "Scene Memory"))
+            {
+                using (SceneVideoTrace.SwitchRole(SceneVideoRoles.Memory))
+                    await SceneVideoTrace.InvokeAsync("Scene Memory", "memory", "Recorded facts", "Save observed cue timing", Write);
+            }
+            else
+            {
+                await memory.SaveTimedEventAsync(run.WorkspaceId, clip.ShotId, state.WorkspaceRevision, item, ct);
+            }
+            state.WorkspaceRevision = ScenePromptReducer.Revision(await ReadMemory(run.WorkspaceId, ct));
+        }
+
+        if (!hasWords && !string.IsNullOrWhiteSpace(expectedDialogue))
+        {
+            var lipCues = clip.VisualCues.Cues.Where(c => c.Kind == "lip-sync").OrderBy(c => c.StartSeconds).ToArray();
+            if (lipCues.Length > 0)
+            {
+                var startSec = Math.Clamp(lipCues[0].StartSeconds, 0, maxSec - 0.25);
+                var endSec = Math.Clamp(Math.Max(startSec + 0.25, lipCues[^1].EndSeconds), startSec + 0.25, maxSec);
+                var timing = new SceneTimeRange((long)Math.Round(startSec * 1000.0), (long)Math.Round(endSec * 1000.0));
+                var dlgId = $"{clip.ShotId}-lipsync-{renderKey}";
+                if (shot.TimedEvents?.Any(e => e.Id == dlgId) != true)
+                {
+                    var item = new SceneTimedEvent(dlgId, "dialogue", lipCues[0].Description, timing, [], "confirmed", renderKey,
+                        expectedDialogue.Length > 4000 ? expectedDialogue[..4000] : expectedDialogue);
+                    await SaveEventAsync(item);
+                }
+            }
+        }
+
+        var hits = clip.VisualCues.Cues.Where(c => c.Kind is "action-hit").OrderBy(c => c.StartSeconds).Take(4).ToArray();
+        for (var i = 0; i < hits.Length; i++)
+        {
+            var hit = hits[i];
+            var startSec = Math.Clamp(hit.StartSeconds, 0, maxSec - 0.25);
+            var endSec = Math.Clamp(Math.Max(startSec + 0.25, hit.EndSeconds), startSec + 0.25, maxSec);
+            var timing = new SceneTimeRange((long)Math.Round(startSec * 1000.0), (long)Math.Round(endSec * 1000.0));
+            var sfxId = $"{clip.ShotId}-sfx-{renderKey}-{i + 1}";
+            if (shot.TimedEvents?.Any(e => e.Id == sfxId) == true) continue;
+            var item = new SceneTimedEvent(sfxId, "sound", hit.Description, timing, [], "confirmed", renderKey);
+            await SaveEventAsync(item);
         }
     }
     private async Task<SceneNarrationPlan> NarrationPlanAsync(AgentRun run, SceneVideoState state, CancellationToken ct)
@@ -1122,6 +1337,23 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             answer += "\n" + reply.Text;
         state.HumanNotes.Add(answer);
         if (state.HumanNotes.Count > 100) state.HumanNotes.RemoveAt(0);
+        if (state.AudioEnabled && question.Kind is "audio-review" or "clip-audio-review" or "speech-review" &&
+            !string.IsNullOrWhiteSpace(reply.Text) && reply.Choice is not ("balance" or "correct"))
+        {
+            SceneAudioInstructionPlan instructionPlan;
+            using (SceneVideoTrace.SwitchRole(SceneVideoRoles.AudioEngineer))
+                instructionPlan = await audio!.InterpretInstructionAsync(
+                    reply.Text.Trim(), question.Kind, state.Input.Prompt,
+                    Math.Min(state.Current + 1, Math.Max(1, state.Clips.Count)), Math.Max(1, state.Clips.Count), state.Model, ct);
+            if (instructionPlan.Action is "remove-all-audio" or "remove-speech" or "remove-background")
+            {
+                state.PendingAudioInstruction = new(instructionPlan.Action, instructionPlan.Scope, instructionPlan.Summary, question.Kind);
+                run.Phase = "audio-edit";
+                if (run.Question?.Id == question.Id) run.Question = null;
+                run.Reply = null;
+                return $"Routing your audio instruction to Audio Engineer: {instructionPlan.Summary}";
+            }
+        }
         if (question.Kind is "retry" or "planning-retry" or "timeout" or "render-failed" or "continue" or "continuity" or "audio-review" or "clip-audio-review" or "speech-review" or "speech-intent" or "narration-language" or "narration-review" or "narration-background" && string.IsNullOrWhiteSpace(reply.Choice))
         {
             run.Status = "waiting"; run.Reply = null;
@@ -1254,7 +1486,11 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 if (reply.Choice != "approve" || audioClip.AudioPreview is not { ImprovedAvailable: true, PreviewVersion: not null })
                     throw new InvalidOperationException("An available audio preview must be explicitly approved.");
                 audioClip.ApprovedAudioVersion = audioClip.AudioPreview.PreviewVersion;
-                audioClip.AudioDecision = Dedicated(state) ? "replace-with-narration" : audioClip.StripOriginalVocals ? "strip-vocals" : "keep-original";
+                audioClip.AudioDecision = audioClip.MuteAllAudio ? "silent"
+                    : Dedicated(state) ? "replace-with-narration"
+                    : audioClip.StripOriginalVocals ? "strip-vocals"
+                    : audioClip.RemoveBackgroundAudio ? "remove-background"
+                    : "keep-original";
                 if (!Dedicated(state)) audioClip.SpeechAccepted = true;
                 AdvanceClip(run, state, $"Clip {state.Current + 1}/{state.Clips.Count}");
                 break;
@@ -1322,6 +1558,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                     else if (run.Phase == "clip-audio-process" && state.Current < state.Clips.Count) {
                         var clip = state.Clips[state.Current];
                         clip.KeepOriginalAudio = true;
+                        clip.StripOriginalVocals = false;
+                        clip.MuteAllAudio = false;
+                        clip.RemoveBackgroundAudio = false;
                         clip.AudioDecision = "keep-original";
                         if (!Dedicated(state)) clip.SpeechAccepted = true;
                         AdvanceClip(run, state, $"Clip {state.Current + 1}/{state.Clips.Count}");
@@ -1429,6 +1668,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         clip.Boundary = null;
         clip.AudioPreview = null; clip.AudioPreviewReview = null; clip.ApprovedAudioVersion = null;
         clip.KeepOriginalAudio = false;
+        clip.StripOriginalVocals = false; clip.MuteAllAudio = false; clip.RemoveBackgroundAudio = false; clip.SpeechDiagnosis = null;
         clip.SubmittedAt = null; clip.WaitExtendedAt = null; clip.FinalizingSinceAt = null; clip.ProviderJobId = null;
         clip.LastCheckedAt = null; clip.LastCheckSucceeded = null; clip.RendererStatus = null;
         clip.Progress = null;

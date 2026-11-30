@@ -44,7 +44,7 @@ public static class SceneVideoRoles
 
     /// <summary>Phases executed only inside the Audio Engineer mailbox.</summary>
     public static bool OwnsAudioWork(string phase) => phase is
-        "audio-plan" or "audio-process" or "audio-review" or
+        "audio-edit" or "audio-plan" or "audio-process" or "audio-review" or
         "clip-audio-plan" or "clip-audio-process" or "clip-audio-check";
 
     /// <summary>Director asks Human for the audio choice (no tool HTTP).</summary>
