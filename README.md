@@ -271,6 +271,14 @@ PRs are the fastest path to a merge.
 
 Copyright 2026 Raha Mohebbi and Agctor contributors.
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
-You must retain attribution (copyright headers / NOTICE) when you redistribute.
-See [NOTICE](NOTICE).
+The actor runtime, SDK, adapters, CLI, and self-hosted dashboard and API are
+open source under the [Apache License, Version 2.0](LICENSE). You can self-host
+them and use them in commercial products. Keep applicable copyright notices
+and [NOTICE](NOTICE) when redistributing.
+
+New Agctor Cloud software published under [`cloud/`](cloud/README.md) is
+source-available under the [Elastic License 2.0](cloud/LICENSE). A separate
+license is required to offer that software as a hosted or managed service
+that gives third parties substantial access to its features or functionality.
+Previously published Apache-2.0 versions are available under their original
+terms.
