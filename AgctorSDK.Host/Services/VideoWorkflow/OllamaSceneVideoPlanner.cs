@@ -29,10 +29,23 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
             .TakeLast(6)
             .Select(p => new { p.Label, p.DurationSeconds, p.Prompt })
             .ToArray();
+        var starterSet = (state.StarterEntityIds ?? []).ToHashSet(StringComparer.Ordinal);
+        var starterReferences = workspace.Entities
+            .Where(e => e.Studio != null && (starterSet.Contains(e.Id) ||
+                Enumerable.Range(1, 3).Any(i => !string.IsNullOrWhiteSpace(e.Studio.Defaults.GetValueOrDefault($"cynelo_reference_image_{i}")))))
+            .Select(e => new {
+                name = e.Name,
+                kind = e.Kind,
+                description = e.Studio!.Defaults.GetValueOrDefault("description"),
+                referenceImageCount = Enumerable.Range(1, 3).Count(i => !string.IsNullOrWhiteSpace(e.Studio.Defaults.GetValueOrDefault($"cynelo_reference_image_{i}")))
+            })
+            .ToArray();
         var context = JsonSerializer.Serialize(new { task = state.Input.Prompt, clarifications = state.Clarifications,
             clipCount = durations.Count, durations, spokenLanguage = state.ExpectedSpeechLanguage, narrationMode = state.Input.NarrationMode,
             previousPrompts = priorPrompts.Length == 0 ? null : priorPrompts,
-            priorClipEnding = priorEnding, priorCamera, entities = workspace.Entities, facts = current, recentEvents = workspace.History.Where(f => f.IsEvent).TakeLast(20) });
+            priorClipEnding = priorEnding, priorCamera,
+            starterReferences = starterReferences.Length == 0 ? null : starterReferences,
+            entities = workspace.Entities, facts = current, recentEvents = workspace.History.Where(f => f.IsEvent).TakeLast(20) });
         if (context.Length > 60000) throw new ArgumentException("This scene is too large for the planner's context budget. Use a smaller workspace.");
         var clipCountRule = durations.Count == 1
             ? $"EXACT CLIP COUNT: clipCount is 1 (durations = [{durations[0]}s]). When returning clips (question is empty), you MUST return a clips array with EXACTLY 1 string describing the entire {durations[0]}-second continuous shot. Do NOT split a single clip into multiple clips."
@@ -46,6 +59,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
             Scene Memory is available context, not a required cast list. Use only characters, props and locations
             called for by the requested story or its explicit continuation. A linked library design alone is never
             permission to introduce it. Do not import unrelated earlier scenes, dialogue, animals or weapons.
+            REFERENCE BINDING RULE: When starterReferences (tagged creator reference photos) are provided, connect every relevant story element to its matching reference asset and write that reference asset's EXACT name verbatim in every clip where it appears visually or physically (never substitute synonyms or paraphrases for tagged names). Conversely, mention a reference asset ONLY in the specific clips where it is actually present so per-clip video rendering receives the exact reference images for that shot alone.
             For participating entities, reuse their Scene Memory identity and applicable continuity. Changes must follow the requested story.
             A dead character or destroyed object cannot return without an explicit story transition.
             Keep each action feasible within its allotted seconds. The last clip completes the requested story.

@@ -99,21 +99,44 @@ public sealed class OllamaSceneVideoCritic(IHttpClientFactory clients) : ISceneV
 
     public async Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct)
     {
-        if (cueFrames.Frames is not { Count: >= 2 } || cueFrames.Seconds.Count != cueFrames.Frames.Count ||
-            cueFrames.Frames.Any(f => string.IsNullOrWhiteSpace(f) || f.Length > 8_000_000))
+        var merged = new List<(double Sec, string Frame)>();
+        if (cueFrames.Frames is { Count: >= 1 } && cueFrames.Seconds.Count == cueFrames.Frames.Count)
+        {
+            for (var i = 0; i < cueFrames.Frames.Count; i++)
+                merged.Add((cueFrames.Seconds[i], cueFrames.Frames[i]));
+        }
+        if (cueFrames.SpeechFrames is { Count: >= 2 } && cueFrames.SpeechSeconds != null && cueFrames.SpeechSeconds.Count == cueFrames.SpeechFrames.Count)
+        {
+            for (var i = 0; i < cueFrames.SpeechFrames.Count; i++)
+            {
+                var sec = cueFrames.SpeechSeconds[i];
+                if (!merged.Any(m => Math.Abs(m.Sec - sec) < 0.15))
+                    merged.Add((sec, cueFrames.SpeechFrames[i]));
+            }
+        }
+        var combined = merged
+            .Where(m => !string.IsNullOrWhiteSpace(m.Frame) && m.Frame.Length <= 8_000_000)
+            .OrderBy(m => m.Sec)
+            .Take(10)
+            .ToArray();
+        if (combined.Length < 2)
             return new([], "No sampled frames available for visual cue timing.");
         try
         {
             var model = OllamaRuntimeConfiguration.GetVisionModel();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(OllamaRuntimeConfiguration.GetVisionTimeoutSeconds(), 10, 300)));
+            deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(OllamaRuntimeConfiguration.GetVisionTimeoutSeconds(), 10, 45)));
             using var http = clients.CreateClient("SceneVideoPlanner");
-            var frameMap = string.Join(", ", cueFrames.Seconds.Select((s, idx) => $"Image #{idx + 1} = {s:F2}s"));
+            var frameMap = string.Join(", ", combined.Select((m, idx) => $"Image #{idx + 1} = {m.Sec:F2}s"));
             var audioHintText = cueFrames.AudioEvents is { Count: > 0 }
                 ? "\nMeasured non-speech audio bursts in clip (seconds): " + string.Join(", ", cueFrames.AudioEvents.Select(a => $"{a.StartSeconds:F2}s-{a.EndSeconds:F2}s (strength {a.Strength:F2})"))
                 : "";
             var motionHintText = cueFrames.VisualMotionWindows is { Count: > 0 }
                 ? "\nMeasured visual motion bursts in clip (seconds): " + string.Join(", ", cueFrames.VisualMotionWindows.Select(m => $"{m.StartSeconds:F2}s-{m.EndSeconds:F2}s (strength {m.Strength:F2})"))
+                : "";
+            var speechHintText = cueFrames.SpeechHintStartSeconds is { } shs && cueFrames.SpeechHintEndSeconds is { } she && she > shs
+                ? $"\nTentative speech window (verify BOTH start and end; extend endSeconds if the mouth/speaking continues in later frames): {shs:F2}s-{she:F2}s" +
+                  (cueFrames.SpeechTailEndSeconds is { } stail && stail > she ? $" (acoustic tail reaches {stail:F2}s)" : "")
                 : "";
             using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat", new {
                 model, stream = false, think = false,
@@ -139,8 +162,8 @@ public sealed class OllamaSceneVideoCritic(IHttpClientFactory clients) : ISceneV
                     }
                 },
                 messages = new object[] {
-                    new { role = "system", content = "You are the Visual Critic collaborating with the Director and Audio Engineer to locate precise timestamps for sound and lip-sync placement. Inspect EVERY ordered attached image (`Image #1` .. `Image #N`) with its exact timestamp `t`. Identify: (1) kind='lip-sync' ONLY during the exact time window when the speaking character is visibly positioned to speak and begins/continues speaking (mouth open, head raised/turned toward listener, speaking pose) — NEVER default startSeconds to 0.0 if early images show an establishing shot, camera glide, or entry before speaking; (2) kind='action-hit' for discrete physical impacts/gestures/audible actions that warrant SFX (footsteps, kneeling/stepping, drops, door closes, flower blooming/glowing, chimes, gusts) — match each action to the EXACT Image #k timestamp and matching audio/motion burst window where that motion visibly begins and completes, NEVER defaulting startSeconds to 0.0 unless Image #1 (0.00s) already shows that discrete impact/action occurring; (3) kind='ambient-shift' ONLY for a sudden mid-clip environmental change — NEVER emit a clip-long 0..duration ambient-shift in place of discrete action-hit cues. All timestamps must be within [0, durationSeconds] with endSeconds > startSeconds. Return JSON matching the schema." },
-                    new { role = "user", content = $"Clip duration: {cueFrames.DurationSeconds:F2}s.\nAttached frame index -> timestamp map: {frameMap}.{audioHintText}{motionHintText}\nClip description:\n{prompt}\nExpected dialogue (if any):\n{expectedDialogue ?? "(none)"}", images = cueFrames.Frames.ToArray() }
+                    new { role = "system", content = "You are the Visual Critic collaborating with the Director and Audio Engineer to locate precise timestamps for sound and lip-sync placement. Inspect EVERY ordered attached image (`Image #1` .. `Image #N`) with its exact timestamp `t`. Identify: (1) kind='lip-sync' ONLY during the full time window when the speaking character is visibly speaking — carefully check BOTH onset (mouth opens / begins speaking; NEVER default startSeconds to 0.0 during an intro glide) AND completion (`endSeconds`: the exact timestamp when the character stops speaking and closes their mouth — if the mouth keeps moving in frames after a tentative end hint, EXTEND `endSeconds` to cover the full speaking gesture); (2) kind='action-hit' ONLY for discrete audible physical impacts, footsteps, rustles, water drops, door closes, chimes, or magical blooms — match each sound-producing event to the EXACT Image #k timestamp and matching audio/motion burst window where it begins and completes, describing the AUDIBLE sound (NEVER emit silent visual observations like camera pans/glides, mouth movements, facial expressions, visible flowers, or movement/posture pauses as action-hit); (3) kind='ambient-shift' ONLY for a sudden mid-clip environmental change — NEVER emit a clip-long 0..duration ambient-shift in place of discrete action-hit cues. All timestamps must be within [0, durationSeconds] with endSeconds > startSeconds. Return JSON matching the schema." },
+                    new { role = "user", content = $"Clip duration: {cueFrames.DurationSeconds:F2}s.\nAttached frame index -> timestamp map: {frameMap}.{audioHintText}{motionHintText}{speechHintText}\nClip description:\n{prompt}\nExpected dialogue (if any):\n{expectedDialogue ?? "(none)"}", images = combined.Select(m => m.Frame).ToArray() }
                 },
                 options = new { temperature = 0, num_predict = 1200 }
             }, deadline.Token);

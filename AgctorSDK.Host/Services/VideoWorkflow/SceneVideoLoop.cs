@@ -344,15 +344,23 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         if (run.Phase == "clip-audio-decision")
         {
             var previewClip = state.Clips[state.Current];
+            var improvedAvailable = previewClip.AudioPreview?.ImprovedAvailable == true;
             var choices = new List<AgentChoice>();
-            if (previewClip.AudioPreview?.ImprovedAvailable == true) choices.Add(new("approve", "Approve improved audio & continue"));
+            if (improvedAvailable) choices.Add(new("approve", "Approve improved audio & continue"));
             choices.Add(new("retry", "Retry audio only"));
-            if (Dedicated(state) && previewClip.AudioPreview?.ImprovedAvailable == true) choices.Add(new("balance", "Adjust speech and music balance"));
-            if (Dedicated(state)) { choices.Add(new("narration", "Revise narration · keep video")); choices.Add(new("music", "Change background music · keep narration")); }
-            choices.Add(new("cancel", "Stop here"));
-            Ask(run, "clip-audio-review", previewClip.AudioPreview?.ImprovedAvailable == true
+            choices.Add(new("keep-original", "Keep original audio & continue"));
+            if (Dedicated(state) && improvedAvailable)
+            {
+                choices.Add(new("balance", "Adjust speech and music balance"));
+                choices.Add(new("music", "Change background music · keep narration"));
+            }
+            if (Dedicated(state)) choices.Add(new("narration", "Revise narration · keep video"));
+            var unavailablePrompt = Dedicated(state)
+                ? "This clip’s improved audio could not be prepared or verified. Your video is safe. Review Audio check details below, then retry audio, keep original audio & continue, or revise the narration."
+                : "This clip’s improved audio could not be prepared or verified. Your video is safe. Review Audio check details below, then retry audio or keep original audio & continue.";
+            Ask(run, "clip-audio-review", improvedAvailable
                 ? "Listen to this clip with its prepared speech and soundtrack. Approving saves this mix for the finished film. The next clip waits for your choice."
-                : "This clip’s improved audio could not be prepared or verified. Your video is safe. Retry audio only or revise the narration.", choices);
+                : unavailablePrompt, choices);
             return "Waiting for your clip audio review.";
         }
         if (run.Phase == "audio-process")
@@ -486,15 +494,24 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             var created = await ReadMemory(story.WorkspaceId, ct);
             if (created.Connection?.StoryId != story.StoryId || created.Entities.Count != 0 || created.History.Count != 0 || created.Prompts?.Count > 0)
                 throw new InvalidOperationException("The new story is not empty or belongs to another connection. No clips were submitted.");
+            created = await SeedStarterReferencesAsync(state, created, ct);
             run.WorkspaceId = created.Id;
             state.Input = state.Input with { WorkspaceId = created.Id };
             state.StoryId = story.StoryId; state.StoryName = created.Name;
             state.WorkspaceRevision = ScenePromptReducer.Revision(created);
             run.Phase = state.ProductionEnabled ? "project" : "plan";
-            return "Created a new story with fresh Scene Memory. Planning your sequence next.";
+            return state.StarterEntityIds.Count > 0
+                ? $"Created a new story with {state.StarterEntityIds.Count} tagged reference asset(s) in Scene Memory. Planning your sequence next."
+                : "Created a new story with fresh Scene Memory. Planning your sequence next.";
         }
         if (run.Phase == "project")
         {
+            if (!state.ReferencesSeeded && state.Input.References is { Count: > 0 })
+            {
+                var currentWorkspace = await ReadMemory(run.WorkspaceId, ct);
+                currentWorkspace = await SeedStarterReferencesAsync(state, currentWorkspace, ct);
+                state.WorkspaceRevision = ScenePromptReducer.Revision(currentWorkspace);
+            }
             var project = await production!.EnsureProjectAsync(run.Id, state.StoryId!, state.Input.StoryMode!, state.StoryName!, ct,
                 state.Input.ProjectId, state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
             if (state.Input.ProjectId != null && project.ProjectId != state.Input.ProjectId)
@@ -1353,11 +1370,34 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 run.Reply = null;
                 return $"Routing your audio instruction to Audio Engineer: {instructionPlan.Summary}";
             }
+            if (instructionPlan.Action == "keep-original")
+            {
+                if (run.Question?.Id == question.Id) run.Question = null;
+                run.Reply = null;
+                if (question.Kind == "audio-review")
+                {
+                    state.AudioChoice = "original";
+                    run.Phase = "finish";
+                    return "Keeping original audio as requested. Preparing your finished video.";
+                }
+                if (state.Current < state.Clips.Count)
+                {
+                    var target = state.Clips[state.Current];
+                    target.KeepOriginalAudio = true;
+                    target.StripOriginalVocals = false;
+                    target.MuteAllAudio = false;
+                    target.RemoveBackgroundAudio = false;
+                    target.AudioDecision = "keep-original";
+                    target.ApprovedAudioVersion = null;
+                    if (!Dedicated(state)) target.SpeechAccepted = true;
+                    return AdvanceClip(run, state, $"Clip {state.Current + 1}/{state.Clips.Count}");
+                }
+            }
         }
         if (question.Kind is "retry" or "planning-retry" or "timeout" or "render-failed" or "continue" or "continuity" or "audio-review" or "clip-audio-review" or "speech-review" or "speech-intent" or "narration-language" or "narration-review" or "narration-background" && string.IsNullOrWhiteSpace(reply.Choice))
         {
             run.Status = "waiting"; run.Reply = null;
-            const string note = " Your note was recorded. Choose the offered action to resume, or cancel to change the sequence.";
+            const string note = " Your note was recorded. Choose one of the actions above to resume.";
             run.Question = question with { Id = Guid.NewGuid().ToString("N"), Prompt = question.Prompt.Contains(note) ? question.Prompt : question.Prompt + note };
             return "Your note was recorded; the workflow is still paused.";
         }
@@ -1478,6 +1518,17 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 }
                 if (reply.Choice == "music" && Dedicated(state)) { await AskBackground(run, state, "clip-audio-plan", ct); break; }
                 if (reply.Choice == "retry") { run.Phase = "clip-audio-process"; break; }
+                if (reply.Choice == "keep-original") {
+                    audioClip.KeepOriginalAudio = true;
+                    audioClip.StripOriginalVocals = false;
+                    audioClip.MuteAllAudio = false;
+                    audioClip.RemoveBackgroundAudio = false;
+                    audioClip.AudioDecision = "keep-original";
+                    audioClip.ApprovedAudioVersion = null;
+                    if (!Dedicated(state)) audioClip.SpeechAccepted = true;
+                    AdvanceClip(run, state, $"Clip {state.Current + 1}/{state.Clips.Count}");
+                    break;
+                }
                 if (reply.Choice == "narration" && Dedicated(state)) {
                     audioClip.AudioPreview = null; audioClip.AudioPreviewReview = null;
                     state.Clarifications = (state.Clarifications + "\nNarration correction: " + answer).TakeLastText(12000);
@@ -1596,6 +1647,92 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         await Task.CompletedTask;
         return "Your answer was saved. Resuming from the last completed step.";
     }
+    private async Task<SceneWorkspace> SeedStarterReferencesAsync(SceneVideoState state, SceneWorkspace workspace, CancellationToken ct)
+    {
+        if (state.Input.References is not { Count: > 0 })
+        {
+            state.ReferencesSeeded = true;
+            return workspace;
+        }
+        var starterIds = new HashSet<string>(state.StarterEntityIds, StringComparer.Ordinal);
+        foreach (var item in state.Input.References)
+        {
+            var instanceKey = !string.IsNullOrWhiteSpace(item.InstanceKey)
+                ? item.InstanceKey.Trim()
+                : $"starter-{item.Kind.ToLowerInvariant()}-{StarterSlug(item.Name)}";
+            var assetId = !string.IsNullOrWhiteSpace(item.AssetId) ? item.AssetId.Trim() : instanceKey;
+            var defaults = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            for (var i = 0; i < item.ReferenceImageIds.Count && i < 3; i++)
+                defaults[$"cynelo_reference_image_{i + 1}"] = item.ReferenceImageIds[i];
+            if (!string.IsNullOrWhiteSpace(item.Description))
+                defaults["description"] = item.Description.Trim();
+            if (!string.IsNullOrWhiteSpace(item.VersionId))
+                defaults["cynelo_version_id"] = item.VersionId.Trim();
+            else
+                defaults["cynelo_version_id"] = "1";
+            if (!string.IsNullOrWhiteSpace(item.ImageAssetId))
+                defaults["cynelo_image_asset_id"] = item.ImageAssetId.Trim();
+
+            var byInstance = workspace.Entities.SingleOrDefault(e => e.Studio?.InstanceKey == instanceKey);
+            if (byInstance != null)
+            {
+                var nextVersion = SameStudioDefaults(byInstance.Studio!, item.Name, defaults)
+                    ? byInstance.Studio!.Version
+                    : byInstance.Studio!.Version + 1;
+                if (nextVersion != byInstance.Studio!.Version)
+                    workspace = await memory.SyncStudioAsync(workspace.Id, instanceKey,
+                        new(byInstance.Studio.AssetId, nextVersion, item.Name, byInstance.Kind, defaults, byInstance.Id), ct);
+                starterIds.Add(byInstance.Id);
+                continue;
+            }
+
+            var byName = workspace.Entities.FirstOrDefault(e => string.Equals(e.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+            if (byName != null)
+            {
+                if (!string.Equals(byName.Kind, item.Kind, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Reference tag '{item.Name}' already exists in this story as a {byName.Kind}, not a {item.Kind}.");
+                if (byName.Studio == null)
+                    workspace = await memory.SyncStudioAsync(workspace.Id, instanceKey,
+                        new(assetId, 1, item.Name, item.Kind, defaults, byName.Id), ct);
+                else
+                    workspace = await memory.ChangeStudioLinkAsync(workspace.Id, byName.Id, ScenePromptReducer.Revision(workspace),
+                        instanceKey, new(assetId, Math.Max(1, byName.Studio.Version + 1), item.Name, item.Kind, defaults, byName.Id), ct);
+                starterIds.Add(byName.Id);
+                continue;
+            }
+
+            workspace = await memory.SyncStudioAsync(workspace.Id, instanceKey,
+                new(assetId, 1, item.Name, item.Kind, defaults), ct);
+            var createdEntity = workspace.Entities.SingleOrDefault(e => e.Studio?.InstanceKey == instanceKey)
+                ?? workspace.Entities.FirstOrDefault(e => string.Equals(e.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+            if (createdEntity != null)
+                starterIds.Add(createdEntity.Id);
+        }
+        state.StarterEntityIds = starterIds.ToList();
+        state.ReferencesSeeded = true;
+        return workspace;
+    }
+
+    private static bool SameStudioDefaults(SceneStudioBinding existing, string displayName, SortedDictionary<string, string> defaults) =>
+        existing.DisplayName == displayName &&
+        existing.Defaults.Count == defaults.Count &&
+        !defaults.Any(p => !existing.Defaults.TryGetValue(p.Key, out var value) || value != p.Value);
+
+    private static string StarterSlug(string name)
+    {
+        var sb = new System.Text.StringBuilder(name.Length);
+        var lastDash = false;
+        foreach (var ch in name.Trim().ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(ch)) { sb.Append(ch); lastDash = false; }
+            else if (!lastDash && sb.Length > 0) { sb.Append('-'); lastDash = true; }
+        }
+        var slug = sb.ToString().Trim('-');
+        if (slug.Length > 48) slug = slug[..48].TrimEnd('-');
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name.Trim().ToLowerInvariant()))).ToLowerInvariant()[..8];
+        return string.IsNullOrEmpty(slug) ? hash : $"{slug}-{hash}";
+    }
+
     // Review is a dry run: provisional entity IDs must resolve to the committed identities by name and kind.
     private static ScenePromptExtraction Rebase(ScenePromptExtraction extraction, IReadOnlyList<SceneEntity> planned, SceneWorkspace actual)
     {

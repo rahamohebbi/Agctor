@@ -1,0 +1,1 @@
+Before implementing changes, use Graphify to understand the relevant architecture, dependencies, affected components and related tests. Verify findings against the current local source code before editing.

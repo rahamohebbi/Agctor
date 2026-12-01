@@ -2439,6 +2439,80 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("current-clip", offline.Scope);
     }
 
+    [Fact]
+    public async Task Clip_audio_review_when_improved_unavailable_offers_keep_original_hides_music_and_cancel_and_completes()
+    {
+        var run = await SpeechRun();
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.AudioEnabled = true;
+        state.Input = state.Input with { NarrationMode = "dedicated", TotalSeconds = 15 };
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Dedicated ready");
+
+        for (var i = 0; i < 15 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("review", run.Question!.Kind);
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "approve", null));
+
+        production.PreviewAvailable = false;
+        for (var i = 0; i < 30; i++)
+        {
+            run = await ActorTick(run.Id);
+            if (run.Status != "waiting") continue;
+            if (run.Question!.Kind == "continuity")
+            {
+                await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "accept", null));
+                continue;
+            }
+            break;
+        }
+
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "retry");
+        Assert.Contains(run.Question.Choices, c => c.Id == "keep-original");
+        Assert.Contains(run.Question.Choices, c => c.Id == "narration");
+        Assert.DoesNotContain(run.Question.Choices, c => c.Id == "approve");
+        Assert.DoesNotContain(run.Question.Choices, c => c.Id == "balance");
+        Assert.DoesNotContain(run.Question.Choices, c => c.Id == "music");
+        Assert.DoesNotContain(run.Question.Choices, c => c.Id == "cancel");
+
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "keep-original", null));
+        for (var i = 0; i < 20 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            if (run.Status == "waiting" && run.Question!.Kind == "clip-audio-review")
+                await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "keep-original", null));
+        }
+        Assert.Equal("completed", run.Status);
+        var doneState = SceneVideoLoop.State(run);
+        Assert.All(doneState.Clips, c =>
+        {
+            Assert.True(c.KeepOriginalAudio);
+            Assert.Equal("keep-original", c.AudioDecision);
+        });
+        Assert.Equal("original", production.AudioChoice);
+    }
+
+    [Fact]
+    public async Task Typed_keep_original_instruction_during_clip_audio_review_keeps_original_and_advances()
+    {
+        audio.InstructionInterpreter = (_, _) => new SceneAudioInstructionPlan(
+            "keep-original",
+            "current-clip",
+            "Keep the clip's original audio.");
+        production.PreviewAvailable = false;
+        var run = await NativeAudioSpeechRun(expected: "en", seconds: 15);
+        for (var i = 0; i < 25 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("clip-audio-review", run.Question!.Kind);
+
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, null, "Just keep original audio"));
+        for (var i = 0; i < 15 && !run.IsTerminal; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.True(SceneVideoLoop.State(run).Clips[0].KeepOriginalAudio);
+        Assert.Equal("keep-original", SceneVideoLoop.State(run).Clips[0].AudioDecision);
+        Assert.Equal("original", production.AudioChoice);
+    }
+
     private sealed class Audio : ISceneAudioEngineer {
         public Task<IReadOnlyList<string>> NarrationAsync(string prompt,string model,IReadOnlyList<SceneVideoClip> clips,CancellationToken ct)=>Task.FromResult<IReadOnlyList<string>>(clips.Select(_=>"A journey begins.").ToArray());
         public string Language="unknown";

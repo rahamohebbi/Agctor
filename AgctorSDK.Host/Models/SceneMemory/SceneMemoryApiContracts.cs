@@ -82,7 +82,12 @@ public sealed record AnalyzeShotCueFramesInput(
     [Required] IReadOnlyList<double> Seconds,
     [Range(0.2, 3600)] double DurationSeconds,
     IReadOnlyList<AnalyzeShotCueHintInput>? AudioEvents = null,
-    IReadOnlyList<AnalyzeShotCueHintInput>? VisualMotionWindows = null);
+    IReadOnlyList<AnalyzeShotCueHintInput>? VisualMotionWindows = null,
+    IReadOnlyList<string>? SpeechFrames = null,
+    IReadOnlyList<double>? SpeechSeconds = null,
+    double? SpeechHintStartSeconds = null,
+    double? SpeechHintEndSeconds = null,
+    double? SpeechTailEndSeconds = null);
 
 public sealed record AnalyzeShotCuesRequest(
     [Required, StringLength(128)] string ExpectedRevision,
@@ -99,3 +104,63 @@ public sealed record AnalyzeShotCuesResponse(
     int SavedDialogueCount,
     int SavedSfxCount,
     string Summary);
+
+public sealed record DirectorAudioVoiceOptionInput(string Id, string Label, string Model, string? Style = null);
+
+public sealed record DirectorAudioClipInput(
+    [Range(1, 500)] int ClipSlot,
+    [Required, StringLength(200)] string ShotId,
+    [StringLength(200)] string? TakeId = null,
+    [Range(0.2, 3600)] double DurationSeconds = 5.0,
+    AnalyzeShotCueFramesInput? CueFrames = null,
+    [StringLength(4000)] string? ExpectedDialogue = null,
+    IReadOnlyList<string>? ExpectedSfx = null,
+    double? MeasuredSpeechStartSeconds = null,
+    double? MeasuredSpeechEndSeconds = null,
+    [StringLength(4000)] string? MeasuredSpeechTranscript = null);
+
+public sealed record DirectorAudioRequest(
+    [Required, StringLength(128)] string ExpectedRevision,
+    [StringLength(32)] string Mode = "both",
+    [Required] IReadOnlyList<DirectorAudioClipInput> Clips = null!,
+    [StringLength(2000)] string? DirectorNote = null,
+    IReadOnlyList<DirectorAudioVoiceOptionInput>? AvailableVoices = null,
+    bool MusicAvailable = false,
+    bool ForceRedetect = false,
+    [StringLength(128)] string? TraceRunId = null);
+
+public sealed record DirectorAudioPlannedCue(
+    int ClipSlot,
+    string TrackKind,
+    int TrackIndex,
+    long ClipLocalStartMs,
+    long DurationMs,
+    string Kind,
+    string Label,
+    string Prompt,
+    string? Speaker,
+    string? Voice,
+    string Model,
+    double GainDb,
+    string? SyncMode,
+    string? SyncDescription,
+    string? VerifiedBy,
+    string ShotId,
+    string ShotName);
+
+public sealed record DirectorAudioClipSummary(
+    int ClipSlot,
+    string ShotId,
+    string ShotName,
+    int CueCount,
+    IReadOnlyList<string> AgentSteps,
+    string Summary);
+
+public sealed record DirectorAudioResponse(
+    SceneTimelineResponse Timeline,
+    string Mode,
+    IReadOnlyList<DirectorAudioClipSummary> Clips,
+    IReadOnlyList<DirectorAudioPlannedCue> Cues,
+    string Summary,
+    IReadOnlyList<string> Notices,
+    string? TraceRunId = null);

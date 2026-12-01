@@ -21,7 +21,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [ProducesResponseType(typeof(SceneMemoryCapabilitiesResponse), StatusCodes.Status200OK)]
     public ActionResult<SceneMemoryCapabilitiesResponse> Capabilities() => new SceneMemoryCapabilitiesResponse("1",
         ["Character", "Object", "Location"], false, 20,
-        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis"]);
+        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis", "director-audio"]);
 
     /// <summary>List connected stories in one external application/project namespace. The caller must authorize that namespace.</summary>
     [HttpGet("workspaces")]
@@ -323,7 +323,8 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
 
         var resolvedSfx = new List<(double StartSec, double EndSec, string Description, string Subject)>();
         var rawVisualSfx = report.Cues
-            .Where(c => c.Kind == "action-hit" || (c.Kind == "ambient-shift" && !IsSpanningAmbience(c.StartSeconds, c.EndSeconds)))
+            .Where(c => (c.Kind == "action-hit" || (c.Kind == "ambient-shift" && !IsSpanningAmbience(c.StartSeconds, c.EndSeconds)))
+                && !OllamaSceneAudioEngineer.LooksLikeSilentCameraDirection(c.Description))
             .OrderBy(c => c.StartSeconds)
             .Take(4)
             .ToArray();
@@ -397,6 +398,27 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
             savedSfx,
             report.Summary);
     });
+
+    /// <summary>Director-led multi-agent audio post-production across all clips in a timeline.</summary>
+    [HttpPost("workspaces/{workspaceId}/director-audio")]
+    [ProducesResponseType(typeof(DirectorAudioResponse), StatusCodes.Status200OK)]
+    public Task<ActionResult<DirectorAudioResponse>> DirectorAudio(
+        string workspaceId,
+        DirectorAudioRequest body,
+        [FromServices] ISceneVideoCritic? critic = null,
+        [FromServices] ISceneAudioEngineer? audio = null,
+        CancellationToken ct = default) => Run(
+        () => SceneDirectorAudioCoordinator.ExecuteAsync(store, critic, audio, workspaceId, body, ct),
+        "Director audio arrangement timed out. No changes were saved.");
+
+    /// <summary>Live and completed trace events/active-calls for a Director Audio run.</summary>
+    [HttpGet("director-audio/traces/{traceId}")]
+    [ProducesResponseType(typeof(DirectorAudioTraceSnapshot), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<DirectorAudioTraceSnapshot> GetDirectorAudioTrace(string traceId) =>
+        DirectorAudioTraceStore.Shared.GetSnapshot(traceId) is { } snapshot
+            ? Ok(snapshot)
+            : NotFound();
 
     /// <summary>Read current or historical facts for an entity, including reverse possession relationships.</summary>
     [HttpPost("workspaces/{workspaceId}/query")]

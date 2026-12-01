@@ -166,16 +166,23 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
 
     private sealed class FakeCueCritic : ISceneVideoCritic
     {
+        public int InspectCalls { get; private set; }
+
         public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) =>
             Task.FromResult(new SceneContinuityReport("passed", "ok", []));
 
-        public Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct) =>
-            Task.FromResult(new SceneVisualCueReport(
+        public Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct)
+        {
+            InspectCalls++;
+            var lipEnd = cueFrames.SpeechFrames is { Count: >= 2 } ? 13.95 : 11.4;
+            var lipStart = cueFrames.SpeechFrames is { Count: >= 2 } ? 11.2 : 8.2;
+            return Task.FromResult(new SceneVisualCueReport(
                 [
-                    new(8.2, 11.4, "lip-sync", "little fox", "Little fox speaks softly"),
+                    new(lipStart, lipEnd, "lip-sync", "little fox", "Little fox speaks softly"),
                     new(6.0, 7.5, "action-hit", "moonflower", "Soft piano three notes"),
                 ],
                 "Observed fox speaking near 8.2s after soft piano notes."));
+        }
     }
 
     [Fact]
@@ -265,5 +272,332 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
             e => e.Kind == "sound" && e.Id.StartsWith("cue-auto-sfx-rk-take-1-", StringComparison.Ordinal));
         Assert.Equal(6450, hintedSfx.Timing.Start);
         Assert.Equal(7800, hintedSfx.Timing.End);
+    }
+
+    private sealed class FakeDirectorAudioEngineer : ISceneAudioEngineer
+    {
+        public readonly List<SceneDirectorClipContext> Calls = [];
+
+        public Task<SceneAudioPlan> PlanAsync(string prompt, string model, CancellationToken ct) =>
+            Task.FromResult(new SceneAudioPlan(true, "Warm continuous score"));
+
+        public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) =>
+            Task.FromResult(new SceneContinuityReport("passed", "ok", []));
+
+        public Task<SceneClipTimelinePlan?> ArrangeDirectorClipAsync(SceneDirectorClipContext context, string model, CancellationToken ct)
+        {
+            Calls.Add(context);
+            var cues = new List<SceneTimelineCue>();
+            if (context.ClipSlot == 1)
+            {
+                cues.Add(new("audio", 1, 0, 15000, "Warm Dusk Piano", "music", "Gentle dusk piano score", GainDb: -8));
+                // Include one banned camera cue to assert deterministic filtering
+                cues.Add(new("audio", 2, 1000, 3000, "Establishing shot of the city skyline", "sfx", "Establishing shot of the city skyline"));
+                cues.Add(new("audio", 2, 4200, 1500, "SFX: Soft fox footsteps on stone", "sfx", "Soft fox footsteps on stone"));
+                cues.Add(new("speech", 1, 11200, 2400, "little fox: Are you waiting for the moon, too?", "speech",
+                    "Are you waiting for the moon, too?", "little fox", "af_nicole", "kokoro", 0));
+            }
+            else
+            {
+                cues.Add(new("audio", 2, 6000, 2000, "SFX: Moonflower blooms with crystalline chime", "sfx", "Moonflower blooms with crystalline chime"));
+                cues.Add(new("speech", 1, 9000, 2600, "little fox: I think the whole garden was waiting.", "speech",
+                    "I think the whole garden was waiting.", "little fox", "af_heart", "kokoro", 0));
+            }
+            return Task.FromResult<SceneClipTimelinePlan?>(new(cues, $"Clip {context.ClipSlot} curated."));
+        }
+    }
+
+    [Fact]
+    public async Task DirectorAudio_curates_audible_foley_filters_camera_prose_maintains_voice_continuity_and_saves_to_scene_memory()
+    {
+        var fakeAudio = new FakeDirectorAudioEngineer();
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneVideoCritic>(new FakeCueCritic());
+            services.AddSingleton<ISceneAudioEngineer>(fakeAudio);
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("DirectorStory", "cynelo", Guid.NewGuid().ToString("N"), "story-director")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "little fox", "Character");
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-1", ScenePromptReducer.Revision(ws),
+            "Establishing skyline glide. Fox walks softly and whispers <d>Are you waiting for the moon, too?</d>",
+            "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-2", ScenePromptReducer.Revision(ws),
+            "Moonflower blooms with crystalline chime. <d>I think the whole garden was waiting.</d>",
+            "Clip 2", "test", new([], [], [], []), DurationSeconds: 15));
+
+        var rev = ScenePromptReducer.Revision(ws);
+        var result = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: rev,
+                Mode: "all",
+                DirectorNote: "Keep whisper gentle and chime bright",
+                MusicAvailable: true,
+                Clips:
+                [
+                    new(1, "shot-1", "take-1", 15.0,
+                        CueFrames: new(["f1", "f2"], [1.0, 11.2], 15.0, AudioEvents: [new(4.1, 5.4, 0.9)]),
+                        MeasuredSpeechStartSeconds: 11.24, MeasuredSpeechEndSeconds: 13.1,
+                        MeasuredSpeechTranscript: "Are you waiting for the moon, too?"),
+                    new(2, "shot-2", "take-2", 15.0,
+                        CueFrames: new(["f3", "f4"], [2.0, 9.0], 15.0, AudioEvents: [new(6.3, 8.2, 0.95)]),
+                        MeasuredSpeechStartSeconds: 9.0, MeasuredSpeechEndSeconds: 11.4,
+                        MeasuredSpeechTranscript: "I think the whole garden was waiting."),
+                ])));
+
+        Assert.Equal("all", result.Mode);
+        Assert.Equal(2, fakeAudio.Calls.Count);
+        // Voice consistency + previous music context propagated from Clip 1 -> Clip 2
+        Assert.Equal("af_nicole", fakeAudio.Calls[1].AssignedSpeakerVoices["little fox"]);
+        Assert.Equal("Gentle dusk piano score", fakeAudio.Calls[1].PreviousMusicDescription);
+        // Camera-only cue was filtered out deterministically
+        Assert.DoesNotContain(result.Cues, c => c.Prompt.Contains("Establishing shot", StringComparison.OrdinalIgnoreCase));
+        // Discrete SFX snapped to measured audio onset (4.10s / 6.30s)
+        var clip2Sfx = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.Kind == "sfx");
+        Assert.Equal(6300, clip2Sfx.ClipLocalStartMs);
+        // Voice continuity enforced on Clip 2 output even if fake suggested af_heart
+        var clip2Speech = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.TrackKind == "speech");
+        Assert.Equal("af_nicole", clip2Speech.Voice);
+        // Confirmed events persisted cleanly in Scene Memory
+        var shot2Events = result.Timeline.Shots.Single(s => s.Id == "shot-2").TimedEvents!;
+        Assert.Contains(shot2Events, e => e.Kind == "dialogue" && e.Status == "confirmed");
+        Assert.Contains(shot2Events, e => e.Kind == "sound" && e.Timing.Start == 6300 && e.Status == "confirmed");
+    }
+
+    [Fact]
+    public async Task DirectorAudio_speech_mode_skips_silent_clips_and_skips_vision_when_whisper_matches_canonical()
+    {
+        var fakeCritic = new FakeCueCritic();
+        var fakeAudio = new FakeDirectorAudioEngineer();
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneVideoCritic>(fakeCritic);
+            services.AddSingleton<ISceneAudioEngineer>(fakeAudio);
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("DirectorSpeechFastPath", "cynelo", Guid.NewGuid().ToString("N"), "story-speech-fast")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "little fox", "Character");
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-1", ScenePromptReducer.Revision(ws),
+            "Fox whispers, <d>Are you waiting for the moon, too?</d>",
+            "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-3", ScenePromptReducer.Revision(ws),
+            "Camera zooms silently towards the bright moon.",
+            "Clip 3", "test", new([], [], [], []), DurationSeconds: 5));
+
+        var rev = ScenePromptReducer.Revision(ws);
+        var result = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: rev,
+                Mode: "speech",
+                DirectorNote: null,
+                MusicAvailable: true,
+                Clips:
+                [
+                    new(1, "shot-1", "take-1", 15.0,
+                        CueFrames: new(["f1"], [11.2], 15.0),
+                        MeasuredSpeechStartSeconds: 11.24, MeasuredSpeechEndSeconds: 13.76,
+                        MeasuredSpeechTranscript: "Are you waiting for the moon, too?"),
+                    new(2, "shot-3", "take-3", 5.0,
+                        CueFrames: null,
+                        MeasuredSpeechStartSeconds: null, MeasuredSpeechEndSeconds: null,
+                        MeasuredSpeechTranscript: null),
+                ])));
+
+        Assert.Equal("speech", result.Mode);
+        // Vision critic skipped when Whisper verbatim matches canonical dialogue, and silent Clip 3 skipped completely
+        Assert.Equal(0, fakeCritic.InspectCalls);
+        var audioCall = Assert.Single(fakeAudio.Calls);
+        Assert.Equal(1, audioCall.ClipSlot);
+        Assert.NotNull(audioCall.MeasuredSpeech);
+        var speechCue = Assert.Single(result.Cues);
+        Assert.Equal("speech", speechCue.TrackKind);
+        Assert.Equal(11_200, speechCue.ClipLocalStartMs);
+
+        Assert.False(string.IsNullOrWhiteSpace(result.TraceRunId));
+        var trace = await Read<DirectorAudioTraceSnapshot>(await client.GetAsync(
+            $"/api/scene-memory/v1/director-audio/traces/{result.TraceRunId}"));
+        Assert.Equal("completed", trace.Status);
+        Assert.Empty(trace.ActiveCalls);
+        Assert.Contains(trace.Events, e => e.Route?.From == "Director" && e.Route.To == "Visual critic" && e.Route.Outcome == "skipped");
+        Assert.Contains(trace.Events, e => e.Route?.From == "Audio Engineer" && e.Route.To == "Ollama");
+        Assert.Contains(trace.Events, e => e.Route?.From == "Director" && e.Route.To == "Scene Memory" && e.Route.Outcome == "started");
+    }
+
+    [Fact]
+    public async Task DirectorAudio_extends_speech_end_from_dense_speech_frames_and_acoustic_tail()
+    {
+        var fakeCritic = new FakeCueCritic();
+        var fakeAudio = new FakeDirectorAudioEngineer();
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneVideoCritic>(fakeCritic);
+            services.AddSingleton<ISceneAudioEngineer>(fakeAudio);
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("DirectorSpeechTail", "cynelo", Guid.NewGuid().ToString("N"), "story-speech-tail")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "little fox", "Character");
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-1", ScenePromptReducer.Revision(ws),
+            "Fox whispers quietly, <d>Are you waiting for the moon, too?</d>",
+            "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+
+        var rev = ScenePromptReducer.Revision(ws);
+        var result = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: rev,
+                Mode: "speech",
+                DirectorNote: null,
+                MusicAvailable: false,
+                Clips:
+                [
+                    new(1, "shot-1", "take-1", 15.0,
+                        CueFrames: new(
+                            ["f1"], [11.2], 15.0,
+                            SpeechFrames: ["sf1", "sf2", "sf3"],
+                            SpeechSeconds: [11.0, 12.5, 14.0],
+                            SpeechTailEndSeconds: 13.40),
+                        MeasuredSpeechStartSeconds: 11.24,
+                        MeasuredSpeechEndSeconds: 12.30,
+                        MeasuredSpeechTranscript: "Are you waiting for the moon, too?"),
+                ])));
+
+        Assert.Equal(1, fakeCritic.InspectCalls);
+        var audioCall = Assert.Single(fakeAudio.Calls);
+        var measured = Assert.Single(audioCall.MeasuredSpeech!.Words!);
+        Assert.Equal(11.24, measured.StartSeconds, 2);
+        Assert.Equal(13.95, measured.EndSeconds, 2);
+
+        var speechCue = Assert.Single(result.Cues);
+        Assert.Equal(11_200, speechCue.ClipLocalStartMs);
+        Assert.Equal(2_750, speechCue.DurationMs); // 11_200 -> 13_950 extended past fake 2400ms
+        Assert.Contains(result.Clips[0].AgentSteps, s => s.Contains("Extended speech end 12.30s -> 13.95s", StringComparison.Ordinal));
+    }
+
+    private sealed class PartialSfxFakeAudioEngineer : ISceneAudioEngineer
+    {
+        public Task<SceneAudioPlan> PlanAsync(string prompt, string model, CancellationToken ct) =>
+            Task.FromResult(new SceneAudioPlan(false, "ok"));
+
+        public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) =>
+            Task.FromResult(new SceneContinuityReport("passed", "ok", []));
+
+        public Task<SceneClipTimelinePlan?> ArrangeDirectorClipAsync(SceneDirectorClipContext context, string model, CancellationToken ct)
+        {
+            // Simulate LLM returning SFX for Clips 1 and 3 while omitting SFX for Clip 2, plus emitting a banned silent mouth cue.
+            if (context.ClipSlot == 2)
+                return Task.FromResult<SceneClipTimelinePlan?>(new(
+                [
+                    new("audio", 2, 1000, 1800, "SFX: The fox's mouth movements corresponding to the spoken words", "sfx", "The fox's mouth movements corresponding to the spoken words"),
+                ], "Clip 2 arranged."));
+            return Task.FromResult<SceneClipTimelinePlan?>(new(
+            [
+                new("audio", 2, 1200, 1600, "SFX: Soft fox footsteps on stone", "sfx", "Soft fox footsteps on stone"),
+            ], $"Clip {context.ClipSlot} arranged."));
+        }
+    }
+
+    private sealed class SilentVisualFilteringCritic : ISceneVideoCritic
+    {
+        public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) =>
+            Task.FromResult(new SceneContinuityReport("passed", "ok", []));
+
+        public Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct) =>
+            Task.FromResult(new SceneVisualCueReport(
+            [
+                new(2.0, 3.8, "action-hit", "fox", "Fox's mouth movements corresponding to the spoken words"),
+                new(4.2, 6.0, "action-hit", "droplet", "Silver water droplet plinking off wet leaf"),
+            ], "Observed cues."));
+    }
+
+    [Fact]
+    public async Task DirectorAudio_recovers_missing_clip_sfx_on_first_run_filters_silent_visuals_and_applies_volume_hierarchy()
+    {
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneVideoCritic>(new SilentVisualFilteringCritic());
+            services.AddSingleton<ISceneAudioEngineer>(new PartialSfxFakeAudioEngineer());
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("DirectorSfxReliability", "cynelo", Guid.NewGuid().ToString("N"), "story-sfx-rel")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "little fox", "Character");
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-1", ScenePromptReducer.Revision(ws), "Fox walks gently on stone.", "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-2", ScenePromptReducer.Revision(ws), "Breeze rolls a silver droplet off a leaf. <d>Hello garden.</d>", "Clip 2", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-3", ScenePromptReducer.Revision(ws), "Moonflower chime fades softly.", "Clip 3", "test", new([], [], [], []), DurationSeconds: 10));
+
+        var result = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: ScenePromptReducer.Revision(ws),
+                Mode: "all",
+                MusicAvailable: true,
+                Clips:
+                [
+                    new(1, "shot-1", "t1", 15.0, CueFrames: new(["f1", "f2"], [1.0, 5.0], 15.0)),
+                    new(2, "shot-2", "t2", 15.0, CueFrames: new(["f3", "f4"], [2.0, 6.0], 15.0, AudioEvents: [new(4.1, 5.5, 0.9)]),
+                        ExpectedSfx: ["Silver droplet plinking off wet leaf"]),
+                    new(3, "shot-3", "t3", 10.0, CueFrames: new(["f5", "f6"], [1.0, 4.0], 10.0)),
+                ])));
+
+        Assert.DoesNotContain(result.Cues, c => c.Prompt.Contains("mouth movements", StringComparison.OrdinalIgnoreCase));
+        var clip2Sfx = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.Kind == "sfx");
+        Assert.Contains("droplet", clip2Sfx.Prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(-3.5, clip2Sfx.GainDb, 2);
+        var clip2Amb = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.Kind == "ambience");
+        Assert.Equal(-11.0, clip2Amb.GainDb, 2);
     }
 }

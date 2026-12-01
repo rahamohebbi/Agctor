@@ -10,6 +10,12 @@ public static class SceneVideoMemoryScope
         var intent = state.Input.Prompt + "\n" + state.Clarifications;
         var ids = workspace.Entities.Where(e => SceneVideoPromptBuilder.NamesEntity(intent, e))
             .Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        if (state.StarterEntityIds is { Count: > 0 } starterIds)
+        {
+            var existingIds = workspace.Entities.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var starterId in starterIds)
+                if (existingIds.Contains(starterId)) ids.Add(starterId);
+        }
         var allPrompts = workspace.Prompts ?? [];
         var eligiblePrompts = EligibleHistoricalPrompts(allPrompts, state);
         var previousShots = state.Clips.Take(completedClips ?? state.Current).Select(c => c.ShotId).ToHashSet(StringComparer.Ordinal);

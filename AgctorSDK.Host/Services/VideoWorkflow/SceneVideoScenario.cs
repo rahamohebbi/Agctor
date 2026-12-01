@@ -154,6 +154,7 @@ public sealed class SceneVideoScenario(
             input.TotalSeconds is < 1 or > 360 || input.ClipSeconds is < 1 or > 15 ||
             Math.Ceiling((double)input.TotalSeconds / input.ClipSeconds) > 24 || input.Model?.Length > 200)
             throw new ArgumentException("Provide a request ID, prompt, 1–360 total seconds, and 1–15 seconds per clip (maximum 24 clips).");
+        var normalizedReferences = NormalizeReferences(input.References);
         var scenario = catalog.Get(scenarioId) ?? throw new KeyNotFoundException("Scenario not found.");
         if (scenario.Flow == null || !scenario.Flow.Nodes.Any(IsDirector)) throw new ArgumentException("This scenario has no AgentLoop workflow.");
         var errors = ScenarioFlowValidator.Validate(scenario);
@@ -165,7 +166,8 @@ public sealed class SceneVideoScenario(
         var audioEnabled = topo?.AudioEnabled ?? scenario.Flow.Nodes.Any(IsAudio);
         if (input.NarrationMode == "dedicated" && !audioEnabled) throw new ArgumentException("Dedicated narration requires an Audio Engineer.");
         var state = new SceneVideoState { SpeechReviewEnabled = audioEnabled && (input.SpeechLanguage != null || input.NarrationMode == "dedicated"),
-            ExpectedSpeechLanguage = input.SpeechLanguage ?? "auto", ProductionEnabled = true, AudioEnabled = audioEnabled, Input = input with { StoryMode = mode }, Model = string.IsNullOrWhiteSpace(input.Model)
+            ExpectedSpeechLanguage = input.SpeechLanguage ?? "auto", ProductionEnabled = true, AudioEnabled = audioEnabled,
+            Input = input with { StoryMode = mode, References = normalizedReferences }, Model = string.IsNullOrWhiteSpace(input.Model)
             ? scenario.ModelDefaults.Generation ?? OllamaRuntimeConfiguration.GetDefaultModel() : input.Model.Trim(),
             WorkspaceRevision = workspace == null ? "" : ScenePromptReducer.Revision(workspace), StoryId = workspace?.Connection?.StoryId,
             StoryName = workspace?.Name ?? System.Text.RegularExpressions.Regex.Replace(input.Prompt.Trim(), @"\s+", " ").Truncate(80),
@@ -173,7 +175,7 @@ public sealed class SceneVideoScenario(
             Instructions = config.TryGetProperty("instructions", out var guidance) ? guidance.GetString()! : "" };
         // Preserve existing-client hashes for requests that specified a workspace before story modes existed.
         var serialized = input.StoryMode == null && mode == "continue" && input.AudioModel == null && input.SpeechLanguage == null && input.ProjectId == null && input.NarrationMode == null
-            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null
+            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null && input.References == null
             ? JsonSerializer.Serialize(new { scenarioId, input = new { input.RequestId, input.WorkspaceId, input.Prompt, input.TotalSeconds, input.ClipSeconds, input.Model, input.ReviewPlan } })
             : JsonSerializer.Serialize(new { scenarioId, input });
         return await runs.CreateAsync(new AgentRun { RequestId = input.RequestId, ScenarioId = scenarioId,
@@ -181,5 +183,48 @@ public sealed class SceneVideoScenario(
             WorkspaceId = workspace?.Id ?? "pending-" + Guid.NewGuid().ToString("N"), Workflow = "scene-video",
             Phase = workspace == null ? "initialize" : "project", State = JsonSerializer.SerializeToElement(state),
             Summary = workspace == null ? "Queued. Creating a new story with fresh Scene Memory." : "Queued. Continuing the selected story." }, ct);
+    }
+
+    private static IReadOnlyList<SceneStarterReference>? NormalizeReferences(IReadOnlyList<SceneStarterReference>? references)
+    {
+        if (references == null || references.Count == 0) return null;
+        if (references.Count > 12)
+            throw new ArgumentException("Attach at most 12 starter references per sequence.");
+        var result = new List<SceneStarterReference>(references.Count);
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in references)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.Name))
+                throw new ArgumentException("Every reference asset needs a tag name.");
+            var name = item.Name.Trim();
+            if (name.Length > 100)
+                throw new ArgumentException("Reference tag names must be 100 characters or fewer.");
+            if (!seenNames.Add(name))
+                throw new ArgumentException($"Each reference asset needs a unique tag name ('{name}' was repeated).");
+            var rawKind = item.Kind?.Trim();
+            var kind = string.Equals(rawKind, "Thing", StringComparison.OrdinalIgnoreCase) ? "Object"
+                : new[] { "Character", "Object", "Location" }.FirstOrDefault(k => string.Equals(k, rawKind, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("Reference type must be Character, Object (Thing), or Location.");
+            var description = string.IsNullOrWhiteSpace(item.Description) ? null : item.Description.Trim();
+            if (description?.Length > 1000)
+                throw new ArgumentException("Reference descriptions must be 1,000 characters or fewer.");
+            var imageAssetId = string.IsNullOrWhiteSpace(item.ImageAssetId) ? null : item.ImageAssetId.Trim();
+            if (imageAssetId?.Length > 200)
+                throw new ArgumentException("Invalid character image asset reference.");
+            var imageIds = (item.ReferenceImageIds ?? [])
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if ((imageIds.Length == 0 && imageAssetId == null) || imageIds.Length > 3 || imageIds.Any(id => id.Length > 200))
+                throw new ArgumentException($"Attach 1–3 reference images for '{name}'.");
+            var assetId = string.IsNullOrWhiteSpace(item.AssetId) ? null : item.AssetId.Trim();
+            var instanceKey = string.IsNullOrWhiteSpace(item.InstanceKey) ? null : item.InstanceKey.Trim();
+            var versionId = string.IsNullOrWhiteSpace(item.VersionId) ? null : item.VersionId.Trim();
+            if (assetId?.Length > 200 || instanceKey?.Length > 200 || versionId?.Length > 200)
+                throw new ArgumentException("Invalid reference asset metadata.");
+            result.Add(new(name, kind, imageIds, description, assetId, instanceKey, versionId, imageAssetId));
+        }
+        return result;
     }
 }

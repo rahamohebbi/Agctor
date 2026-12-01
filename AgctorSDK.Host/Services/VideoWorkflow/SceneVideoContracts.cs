@@ -2,6 +2,16 @@ using AgctorSDK.Core.SceneMemory;
 
 namespace AgctorSDK.Host.Services.VideoWorkflow;
 
+public sealed record SceneStarterReference(
+    string Name,
+    string Kind,
+    IReadOnlyList<string> ReferenceImageIds,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Description = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AssetId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? InstanceKey = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VersionId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ImageAssetId = null);
+
 public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, string Prompt,
     int TotalSeconds = 30, int ClipSeconds = 15, string? Model = null, bool ReviewPlan = false, string? StoryMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AudioModel = null,
@@ -13,7 +23,9 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     /// <summary>Previous-clip media for continuity: <c>final</c> prefers New mix / improved audio-video; <c>original</c> uses the raw take. Continue defaults to final when omitted.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ContinuityMedia = null,
     /// <summary>With <see cref="ReplaceClipIndex"/>: true keeps film clips after that slot; omit/false asks Cynelo to trim from N onward (delete-from-here).</summary>
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null,
+    /// <summary>Creator-supplied Characters, Things (Object), and Locations with uploaded reference photos attached in Agentic modal.</summary>
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SceneStarterReference>? References = null);
 public sealed class SceneVideoState
 {
     public StartSceneVideoRun Input { get; set; } = null!;
@@ -61,6 +73,9 @@ public sealed class SceneVideoState
     public string ExpectedSpeechLanguage { get; set; } = "auto";
     /// <summary>Observed ending boundary of the immediately preceding clip in the film when continuing a story (Clip 1 of a continue run).</summary>
     public SceneBoundaryObservation? PriorFilmBoundary { get; set; }
+    /// <summary>Entity IDs explicitly seeded from <see cref="StartSceneVideoRun.References"/> for this run.</summary>
+    public List<string> StarterEntityIds { get; set; } = [];
+    public bool ReferencesSeeded { get; set; }
 }
 public sealed class SceneVideoClip
 {
@@ -231,7 +246,12 @@ public sealed record SceneCueFrames(
     IReadOnlyList<double> Seconds,
     double DurationSeconds,
     IReadOnlyList<SceneCueTimeHint>? AudioEvents = null,
-    IReadOnlyList<SceneCueTimeHint>? VisualMotionWindows = null);
+    IReadOnlyList<SceneCueTimeHint>? VisualMotionWindows = null,
+    IReadOnlyList<string>? SpeechFrames = null,
+    IReadOnlyList<double>? SpeechSeconds = null,
+    double? SpeechHintStartSeconds = null,
+    double? SpeechHintEndSeconds = null,
+    double? SpeechTailEndSeconds = null);
 public sealed record SceneVisualCue(double StartSeconds, double EndSeconds, string Kind, string Subject, string Description, double Confidence = 0.8);
 public sealed record SceneVisualCueReport(IReadOnlyList<SceneVisualCue> Cues, string Summary, string? Model = null);
 public sealed record SceneTimelineSyncAnchor(string Mode, long ObservedMs, double Confidence, string? Description = null, string? VerifiedBy = null);
@@ -269,6 +289,29 @@ public sealed record SceneSpeechReport(string Status, string? Language, double C
 public sealed record SceneSpeechIssue(int Start, int Length, string Reason);
 public sealed record SceneSpeechUnderstanding(bool Understood, IReadOnlyList<SceneSpeechIssue> Issues, bool Available = true);
 public sealed record SceneAudioDraft(bool ImprovedAvailable, string Summary, System.Text.Json.JsonElement Evidence, string? PreviewVersion = null);
+public sealed record SceneDirectorVoiceOption(string Id, string Label, string Model, string? Style = null);
+public sealed record SceneDirectorEntityInfo(string Id, string Name, string Kind, string? VoiceDescription = null);
+public sealed record SceneDirectorClipContext(
+    string StoryPrompt,
+    string ClipPrompt,
+    int ClipSlot,
+    int ClipCount,
+    int DurationSeconds,
+    string Mode,
+    string? DirectorNote,
+    SceneVisualCueReport? VisualCues,
+    SceneSpeechReport? MeasuredSpeech,
+    IReadOnlyList<SceneCueTimeHint>? AudioEvents,
+    IReadOnlyList<SceneCueTimeHint>? VisualMotionWindows,
+    IReadOnlyList<SceneDirectorEntityInfo> Entities,
+    IReadOnlyList<SceneDirectorVoiceOption> AvailableVoices,
+    IReadOnlyDictionary<string, string> AssignedSpeakerVoices,
+    string? ExpectedSpeechText = null,
+    string? PreviousMusicDescription = null,
+    bool ContinuousMusic = false,
+    bool MusicAvailable = false,
+    IReadOnlyList<string>? ExpectedSfx = null);
+
 public interface ISceneAudioEngineer
 {
     Task<IReadOnlyList<string>> NarrationAsync(string prompt, string model, IReadOnlyList<SceneVideoClip> clips, CancellationToken ct) => throw new NotSupportedException("Narration planning is not configured.");
@@ -282,6 +325,18 @@ public interface ISceneAudioEngineer
         SceneVisualCueReport? visualCues, SceneSpeechReport? measuredSpeech, string model, CancellationToken ct,
         string? expectedSpeechText = null, string? previousMusicDescription = null, bool continuousMusic = false) =>
         Task.FromResult<SceneClipTimelinePlan?>(null);
+    Task<SceneClipTimelinePlan?> ArrangeDirectorClipAsync(SceneDirectorClipContext context, string model, CancellationToken ct) =>
+        ArrangeTimelineAsync(
+            context.StoryPrompt,
+            context.ClipPrompt,
+            context.DurationSeconds,
+            context.VisualCues,
+            context.MeasuredSpeech,
+            model,
+            ct,
+            context.ExpectedSpeechText,
+            context.PreviousMusicDescription,
+            context.ContinuousMusic);
     Task<SceneAudioInstructionPlan> InterpretInstructionAsync(string instruction, string questionKind, string storyPrompt,
         int clipNumber, int clipCount, string model, CancellationToken ct) =>
         Task.FromResult(new SceneAudioInstructionPlan("none", "current-clip", "No audio track edit requested."));
