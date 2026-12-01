@@ -10,6 +10,8 @@ are tagged.
 
 ### Added
 
+- Elastic License 2.0 for newly published Agctor Cloud software under `cloud/`.
+
 - Scene-video Phase E docs/hardening: `docs/scene-video-workflow.md` topology +
   edit/live guidance, `docs/scene-video-topology-migration.md` for old 3/4-node
   admission flows, Host endpoints/architecture diagrams for topology and agent-runs,

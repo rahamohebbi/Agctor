@@ -4,9 +4,11 @@ Thanks for helping improve Agctor. This project is an actor-model framework for
 agentic systems. Contributions that strengthen that model — isolated actors,
 message passing, supervision, and location transparency — are especially welcome.
 
-By submitting a contribution, you agree that your work is licensed under the
-[Apache License 2.0](LICENSE) (inbound = outbound). Please keep copyright notices
-and the [NOTICE](NOTICE) file intact.
+By submitting a contribution, you agree to license your work under the license
+that applies to the files you contribute to. Contributions to the open-source
+framework use the [Apache License 2.0](LICENSE). Contributions to
+[`cloud/`](cloud/README.md) use the [Elastic License 2.0](cloud/LICENSE).
+Please keep applicable copyright notices and the [NOTICE](NOTICE) file intact.
 
 Please also follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -37,6 +39,7 @@ folder is for product requirements only.
 | `AgctorSDK.Core.IntegrationTests` | Core integration tests |
 | `AgctorSDK.Host.IntegrationTests` | Host/API/MCP integration tests |
 | `Demo/` | Sample applications |
+| `cloud/` | Agctor Cloud deployment and management software |
 
 ## Development setup
 
