@@ -25,6 +25,8 @@ public static class ScenarioFlowGraphProjector
             return "Output";
         if (SceneVideoScenario.IsCapability(node))
             return string.IsNullOrWhiteSpace(node.Label) ? node.Id : node.Label.Trim();
+        var stage3dMailbox = Stage3DWorkflow.SceneStage3DScenario.MailboxFor(node);
+        if (stage3dMailbox != null) return stage3dMailbox;
         var mailbox = SceneVideoScenario.MailboxFor(node);
         if (mailbox != null) return mailbox;
         return string.IsNullOrWhiteSpace(node.Label) ? node.Id : node.Label.Trim();
@@ -147,6 +149,8 @@ public static class ScenarioFlowGraphProjector
 
         if (flowIds.Contains("Director"))
             return "Director";
+        if (flowIds.Contains(SceneStage3DRoles.Director))
+            return SceneStage3DRoles.Director;
 
         return flowIds.FirstOrDefault(id =>
                    !id.Equals("Human", StringComparison.Ordinal) &&
@@ -182,7 +186,15 @@ public static class ScenarioFlowGraphProjector
         ("Story storage", "Story storage"),
         ("Film assembly", "Film assembly"),
         ("Scene Memory", "Scene Memory"),
-        ("ComfyUI", "Video rendering")
+        ("ComfyUI", "Video rendering"),
+        ("3D Director", SceneStage3DRoles.Director),
+        ("Set & Asset Architect", SceneStage3DRoles.Architect),
+        ("Spatial Blocking agent", SceneStage3DRoles.Blocking),
+        ("Cinematographer", SceneStage3DRoles.Cinematographer),
+        ("Stage Render agent", SceneStage3DRoles.Render),
+        ("3D Vision critic", SceneStage3DRoles.VisionCritic),
+        ("Cynelo3D Stage Compiler", "Cynelo3D Stage Compiler"),
+        ("3D Multi-View Snapshotter", "3D Multi-View Snapshotter")
     ];
 
     static bool LooksLikeDialogue(string endpoint) =>
@@ -216,8 +228,25 @@ public static class ScenarioFlowGraphProjector
         foreach (var e in definition.Skeleton.Edges)
             edges[Key(e.From, e.To)] = e;
 
+        var peerNodeIds = observed.Nodes
+            .Where(n => string.Equals(n.Kind, "peer-graph", StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var peerNode in observed.Nodes.Where(n => peerNodeIds.Contains(n.Id)))
+        {
+            nodes[peerNode.Id] = peerNode;
+        }
+
         foreach (var e in observed.Edges)
         {
+            if (peerNodeIds.Contains(e.From) || peerNodeIds.Contains(e.To))
+            {
+                var pFrom = peerNodeIds.Contains(e.From) ? e.From : MapOntoFlow(e.From, flowIds);
+                var pTo = peerNodeIds.Contains(e.To) ? e.To : MapOntoFlow(e.To, flowIds);
+                if (pFrom != pTo)
+                    edges[Key(pFrom, pTo)] = new AgentGraphEdge(pFrom, pTo, e.Operation, e.Outcome, Math.Max(1, e.Count), e.LastAt);
+                continue;
+            }
             var from = MapOntoFlow(e.From, flowIds);
             var to = MapOntoFlow(e.To, flowIds);
             if (from == to) continue;

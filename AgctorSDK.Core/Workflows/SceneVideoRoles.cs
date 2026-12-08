@@ -8,6 +8,7 @@ public static class SceneVideoRoles
 {
     public const string Director = "Director";
     public const string AudioEngineer = "Audio Engineer";
+    public const string MusicComposer = "Music Composer";
     public const string DialogueSupervisor = "Dialogue Supervisor";
     public const string VoiceActor = "Voice Actor";
     public const string Planner = "Planner";
@@ -90,7 +91,7 @@ public static class SceneVideoRoles
             _ when OwnsVoiceWork(run.Phase) => VoiceActor,
             _ when OwnsAudioWork(run.Phase) => AudioEngineer,
             _ when OwnsDirectorAudioAsk(run.Phase) => Director,
-            "plan" or "plan-review" => Planner,
+            "plan" or "plan-review" or "visual-revise" => Planner,
             "project" => Project,
             "critic" or "clip-cue-sync" => VisualCritic,
             "finish" => Editor,

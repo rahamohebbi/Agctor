@@ -14,21 +14,55 @@ public static partial class SceneNativeSpeech
     [GeneratedRegex(@"[\p{L}\p{N}]+", RegexOptions.CultureInvariant)]
     private static partial Regex Tokens();
 
-    [GeneratedRegex(@"\b(?:no\s+(?:speech|dialogue|talking|voices?|narration|spoken\s+words)|without\s+(?:any\s+)?(?:speech|dialogue|talking|voices?|narration)|silent(?:\s+(?:clip|video|shot|scene))?|instrumental\s+only|music\s+only|mute\s+speech)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\((?:NARRATION|VOICEOVER|VOICE\s+OVER)\s*:\s*(?<words>[^)\r\n]+)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ParenthesizedNarration();
+    [GeneratedRegex(@"\b(?:no\s+(?:on[- ]screen\s+|in[- ]scene\s+)?(?:spoken\s+)?(?:speech|dialogue|talking|voices?|voiceover|voice-over|narration|spoken\s+words)|without\s+(?:any\s+)?(?:on[- ]screen\s+|in[- ]scene\s+)?(?:spoken\s+)?(?:speech|dialogue|talking|voices?|voiceover|voice-over|narration)|silent(?:\s+(?:clip|video|shot|scene))?|dialogue[- ]free|instrumental\s+only|music\s+only|mute\s+speech)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ForbidsSpeech();
     [GeneratedRegex(@"\b(?:dialogue|narration|narrator|voiceover|voice-over|voice\s+over|monologue|conversation|speaks?|speaking|spoken|says?|saying|whispers?|whispering|shouts?|shouting|yells?|yelling|asks?|asking|replies?|replying|answers?|answering|tells?\s+(?:him|her|them|us|the)|sings?|singing|greets?|greeting|announces?|talks?|talking)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SpeechVerbOrNoun();
+    [GeneratedRegex(@"^(?:clip\s+\d+\s*[·\-:]\s*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ClipPrefix();
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9 '\-]{0,24}:\s*", RegexOptions.CultureInvariant)]
+    private static partial Regex SpeakerPrefix();
+    [GeneratedRegex(@"^(?:none|n/a|na|null|nil|empty|undefined|silent|silence|muted|mute|tbd|placeholder|nothing|no\s+(?:spoken\s+)?(?:speech|dialogue|dialog|words|voice|voices|narration|voiceover|voice-over|audio|talking|lines)|none\s+spoken|nothing\s+spoken|dialogue[- ]free|speechless|instrumental(?:\s+only)?|music\s+only|ambience\s+only|sfx\s+only)(?:\s+(?:none|n/a|na|null|silent|silence))*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PlaceholderSpeech();
+
+    /// <summary>
+    /// True when <paramref name="text"/> is empty or a non-spoken placeholder returned by an LLM
+    /// (e.g. "None", "Baker: None", "N/A", "Silent", "No dialogue", "(none)", "None None").
+    /// </summary>
+    public static bool IsPlaceholderSpeechText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        var candidate = ClipPrefix().Replace(text.Trim(), "").Trim();
+        var afterSpeaker = SpeakerPrefix().Replace(candidate, "").Trim();
+        if (!string.IsNullOrWhiteSpace(afterSpeaker) && afterSpeaker.Length < candidate.Length)
+            candidate = afterSpeaker;
+        var stripped = candidate.Trim('"', '\'', '“', '”', '(', ')', '[', ']', '{', '}', '.', '!', '?', '-', '—', '–', ':', ';', ',', ' ');
+        if (string.IsNullOrWhiteSpace(stripped)) return true;
+        return PlaceholderSpeech().IsMatch(stripped);
+    }
+
+    /// <summary>
+    /// True when the prompt contains actual spoken words (tagged &lt;d&gt; blocks, quoted speech cues,
+    /// or parenthesized screenplay narration), rather than only production/mix style notes.
+    /// </summary>
+    public static bool HasExplicitSpokenLines(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) &&
+        (Lines(prompt).Count > 0 || ParenthesizedNarration().IsMatch(prompt));
 
     /// <summary>
     /// True only when the creator's prompt actually requests spoken dialogue, voiceover, or narration.
     /// Visual text on signs/surfaces (e.g. 'the words "Cynelo" appear inscribed on the moon') does NOT count as speech.
+    /// When the prompt forbids spoken dialogue (e.g. 'Use no spoken dialogue in the scenes') and provides no
+    /// explicit spoken script lines, returns false even if mix notes mention voiceover/narration/captioning.
     /// </summary>
     public static bool RequestsSpeech(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt)) return false;
-        if (ForbidsSpeech().IsMatch(prompt)) return false;
-        if (Dialogue().IsMatch(prompt)) return true;
-        if (QuotedSpeech().IsMatch(prompt)) return true;
+        var hasExplicit = HasExplicitSpokenLines(prompt);
+        if (ForbidsSpeech().IsMatch(prompt) && !hasExplicit) return false;
+        if (hasExplicit) return true;
         return SpeechVerbOrNoun().IsMatch(prompt);
     }
 

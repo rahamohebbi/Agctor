@@ -112,6 +112,65 @@ public sealed class SceneVideoCriticTests
         Assert.Contains(result.Concerns, c => c.Contains("Camera movement reversed", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("tilt-down", result.Ending!.CameraTrack!.Movement);
     }
+
+    [Fact]
+    public async Task Outgoing_anchor_review_sends_following_opening_frames_and_flags_outgoing_camera_reversal()
+    {
+        var handler = new Handler(async request => {
+            var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement;
+            var message = body.GetProperty("messages")[1];
+            Assert.Equal(new[] { "o1", "o2", "o3", "middle", "e1", "e2", "e3", "n1", "n2", "n3" },
+                message.GetProperty("images").EnumerateArray().Select(x => x.GetString()));
+            Assert.Contains("Following kept clip expected: True", message.GetProperty("content").GetString());
+            var ending = new {
+                status = "observed", position = "Pier edge", motion = "Arriving at pier", heldObjects = "Compass",
+                completedActions = "Approached pier", camera = "Medium",
+                cameraTrack = new { movement = "pan-left", direction = "left", speed = "slow", framing = "medium", transitionGuidance = "Settle" }
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = JsonContent(new { status = "passed", summary = "Sampled clip reviewed", concerns = Array.Empty<string>(), transitionStatus = "passed", ending })
+            };
+        });
+        var current = new SceneVideoEvidence(
+            ["start", "middle", "end"],
+            PreviousExpected: false,
+            Opening: new(["o1", "o2", "o3"], [0, .5, 1.0]),
+            Ending: new(["e1", "e2", "e3"], [3.5, 4.25, 4.95]),
+            EndingCamera: new("pan-left", -0.10, 0.0, 0.0, "slow", 0.92, true),
+            NextExpected: true,
+            NextOpening: new(["n1", "n2", "n3"], [0, .5, 1.0]),
+            NextOpeningCamera: new("pan-right", 0.11, 0.0, 0.0, "slow", 0.91, true));
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).CheckAsync("Replace clip 1 into clip 2", current, null, default);
+        Assert.Equal("concerns", result.Status);
+        Assert.Equal("concerns", result.TransitionStatus);
+        Assert.Contains(result.Concerns, c => c.Contains("following clip", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Inspect_opening_returns_observed_opening_state_for_anchor_clip()
+    {
+        var handler = new Handler(async request => {
+            var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement;
+            var message = body.GetProperty("messages")[1];
+            Assert.Equal(new[] { "n1", "n2", "n3" },
+                message.GetProperty("images").EnumerateArray().Select(x => x.GetString()));
+            var opening = new {
+                status = "observed", position = "Baker at counter", motion = "Lifting knife", heldObjects = "Bread knife",
+                completedActions = "Loaf on board", camera = "Medium close-up",
+                cameraTrack = new { movement = "static", direction = "none", speed = "still", framing = "medium close-up", transitionGuidance = "Settle camera cleanly on counter" }
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent(opening) };
+        });
+        var state = await new OllamaSceneVideoCritic(new Factory(handler)).InspectOpeningAsync(
+            "Baker slices bread",
+            new(["n1", "n2", "n3"], [0.0, 0.5, 1.0]),
+            new("static", 0.0, 0.0, 0.0, "still", 1.0, true),
+            default);
+        Assert.NotNull(state);
+        Assert.Equal("observed", state!.Status);
+        Assert.Equal("Baker at counter", state.Position);
+        Assert.Equal("Settle camera cleanly on counter", state.CameraTrack!.TransitionGuidance);
+    }
     private static StringContent JsonContent(object report) => new(JsonSerializer.Serialize(new { message = new { content = JsonSerializer.Serialize(report) } }));
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory { public HttpClient CreateClient(string name) => new(handler, false); }
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler {

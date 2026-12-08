@@ -104,5 +104,69 @@ public sealed class SceneBoundaryMemoryTests : IDisposable
         Assert.Contains("Continue the gentle upward tilt toward the moon", instruction);
         Assert.Contains("Never abruptly reverse camera direction", instruction);
     }
+
+    [Fact]
+    public void Replace_clip1_keep_later_builds_target_ending_anchor_guidance_without_prior_block()
+    {
+        var clip2Opening = new SceneBoundaryState(
+            "observed",
+            "Baker standing at wooden counter",
+            "Reaching toward warm loaf",
+            "Flour-dusted apron",
+            "Loaf resting on counter",
+            "Medium close-up",
+            new SceneCameraTrack("dolly-in", "gently pushing toward counter", "slow", "medium close-up", "Ease into a slow push toward the counter."));
+        var clip2Cam = new SceneCameraMotionEvidence("zoom-in", 0.0, 0.0, 0.05, "slow", 0.92, true);
+        var clip1 = new SceneVideoClip { ShotId = "run-1", VideoPrompt = "Opening bakery shot", Prompt = "Opening bakery shot" };
+        var state = new SceneVideoState
+        {
+            Current = 0,
+            Clips = [clip1],
+            Input = new("r-clip1", "w", "Replace clip 1", StoryMode: "continue", ReplaceClipIndex: 1, KeepLaterClips: true),
+            NextFilmAnchor = new SceneFilmAnchor(2, "shot-2", "Baker slices loaf", 5, clip2Opening, clip2Cam),
+        };
+
+        var instruction = SceneBoundaryGuidance.Instruction(state, clip1);
+        Assert.NotNull(instruction);
+        Assert.DoesNotContain("CONTINUE THE OBSERVED MOVEMENT", instruction);
+        Assert.Contains("TARGET ENDING ANCHOR (FOLLOWING CLIP 2 OPENING)", instruction);
+        Assert.Contains("Baker standing at wooden counter", instruction);
+        Assert.Contains("CLOSING CAMERA HANDOFF", instruction);
+        Assert.Contains("Ease into a slow push toward the counter", instruction);
+    }
+
+    [Fact]
+    public void Replace_clip2_keep_later_bridges_prior_ending_and_next_opening_guidance()
+    {
+        var clip1Ending = new SceneBoundaryObservation(
+            "shot-1", "prev-1-1", DateTimeOffset.UtcNow, "vision", [3.5, 4.25, 4.95],
+            new("observed", "Traveler stepping through stone arch", "Walking right", "Lantern in left hand", "Entered courtyard", "Wide establishing"),
+            MediaDurationSeconds: 5);
+        var clip3Opening = new SceneBoundaryState(
+            "observed",
+            "Traveler kneeling by the fountain",
+            "Setting lantern on rim",
+            "Lantern in left hand",
+            "Reached fountain",
+            "Low angle medium shot",
+            new SceneCameraTrack("pan-right", "slowly panning right across fountain", "slow", "medium shot", "Continue slow rightward pan into fountain."));
+        var clip2 = new SceneVideoClip { ShotId = "run-2", VideoPrompt = "Cross courtyard to fountain", Prompt = "Cross courtyard to fountain" };
+        var state = new SceneVideoState
+        {
+            Current = 0,
+            Clips = [clip2],
+            Input = new("r-clip2", "w", "Replace clip 2", StoryMode: "continue", ReplaceClipIndex: 2, KeepLaterClips: true),
+            PriorFilmBoundary = clip1Ending,
+            NextFilmAnchor = new SceneFilmAnchor(3, "shot-3", "Traveler lights fountain", 5, clip3Opening, null),
+        };
+
+        var instruction = SceneBoundaryGuidance.Instruction(state, clip2);
+        Assert.NotNull(instruction);
+        Assert.Contains("CONTINUE THE OBSERVED MOVEMENT", instruction);
+        Assert.Contains("Traveler stepping through stone arch", instruction);
+        Assert.Contains("TARGET ENDING ANCHOR (FOLLOWING CLIP 3 OPENING)", instruction);
+        Assert.Contains("Traveler kneeling by the fountain", instruction);
+        Assert.Contains("CLOSING CAMERA HANDOFF", instruction);
+    }
     public void Dispose() { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); if (File.Exists(path)) File.Delete(path); }
 }

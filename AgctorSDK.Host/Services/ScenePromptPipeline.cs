@@ -32,6 +32,18 @@ internal sealed class ScenePromptCheckpoint
     internal string PreviousText = "";
     internal int NextPart;
     internal bool ContinuityChecked;
+    internal void Clear()
+    {
+        Identity = null;
+        Parts = null;
+        Staged = null;
+        Changes.Clear();
+        Events.Clear();
+        Questions.Clear();
+        PreviousText = "";
+        NextPart = 0;
+        ContinuityChecked = false;
+    }
     internal static string Key(SceneWorkspace workspace, string prompt, string model) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(new { revision = ScenePromptReducer.Revision(workspace), prompt, model }))));

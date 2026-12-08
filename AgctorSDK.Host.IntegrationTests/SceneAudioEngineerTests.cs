@@ -113,6 +113,93 @@ public sealed class SceneAudioEngineerTests
         Assert.Contains("continuousMusic", handler.Request);
         Assert.Contains("previousMusicDescription", handler.Request);
     }
+
+    [Fact]
+    public async Task ArrangeDirectorClip_strips_hallucinated_placeholder_speech_cues_when_clip_has_no_speech()
+    {
+        var handler = new Handler("""
+        {
+          "summary": "Oven ambience and rack wheels",
+          "cues": [
+            {"trackKind":"speech","trackIndex":1,"startMs":0,"durationMs":15000,"label":"Baker: None","kind":"speech","prompt":"None","speaker":"Baker"},
+            {"trackKind":"speech","trackIndex":2,"startMs":0,"durationMs":15000,"label":"Baker: None","kind":"speech","prompt":"None","speaker":"Baker"},
+            {"trackKind":"speech","trackIndex":3,"startMs":0,"durationMs":15000,"label":"Baker: None","kind":"speech","prompt":"No dialogue","speaker":"Baker"},
+            {"trackKind":"audio","trackIndex":3,"startMs":250,"durationMs":1000,"label":"Ambience: Soft oven hum","kind":"ambience","prompt":"Continuous soft oven hum and metal wheel sounds"},
+            {"trackKind":"audio","trackIndex":2,"startMs":9650,"durationMs":500,"label":"SFX: Metal wheels","kind":"sfx","prompt":"Metal wheels squeaking softly as the rack is rolled out"}
+          ]
+        }
+        """);
+        var ctx = new SceneDirectorClipContext(
+            StoryPrompt: "Create a 60-second Bread2Door promo. Use no spoken dialogue in the scenes.",
+            ClipPrompt: "Baker rolls the rack out of the oven. Open with metal wheels and a soft oven hum.",
+            ClipSlot: 1,
+            ClipCount: 4,
+            DurationSeconds: 15,
+            Mode: "all",
+            DirectorNote: null,
+            VisualCues: null,
+            MeasuredSpeech: null,
+            AudioEvents: null,
+            VisualMotionWindows: null,
+            Entities: [new("ent-1", "Baker", "Character", null)],
+            AvailableVoices: [new("af_heart", "Heart", "kokoro", "warm")],
+            AssignedSpeakerVoices: new Dictionary<string, string>(),
+            ExpectedSpeechText: null,
+            PreviousMusicDescription: null,
+            ContinuousMusic: false,
+            MusicAvailable: false,
+            ExpectedSfx: ["Continuous soft oven hum", "Metal wheels squeaking softly"]);
+
+        var plan = await Agent(handler).ArrangeDirectorClipAsync(ctx, "fake", default);
+        Assert.NotNull(plan);
+        Assert.DoesNotContain(plan!.Cues, c => c.TrackKind == "speech");
+        Assert.Equal(2, plan.Cues.Count);
+        Assert.Contains(plan.Cues, c => c.Kind == "ambience");
+        Assert.Contains(plan.Cues, c => c.Kind == "sfx");
+        Assert.Contains("emit ZERO speech cues", handler.Request);
+    }
+
+    [Fact]
+    public async Task ArrangeDirectorClip_keeps_real_speech_and_deduplicates_or_drops_placeholders()
+    {
+        var handler = new Handler("""
+        {
+          "summary": "Baker greeting with ambience",
+          "cues": [
+            {"trackKind":"speech","trackIndex":1,"startMs":1500,"durationMs":2500,"label":"Baker: Fresh bread!","kind":"speech","prompt":"Fresh sourdough is ready!","speaker":"Baker"},
+            {"trackKind":"speech","trackIndex":2,"startMs":1500,"durationMs":2500,"label":"Baker: Fresh bread!","kind":"speech","prompt":"Fresh sourdough is ready!","speaker":"Baker"},
+            {"trackKind":"speech","trackIndex":3,"startMs":5000,"durationMs":2000,"label":"Baker: None","kind":"speech","prompt":"None","speaker":"Baker"},
+            {"trackKind":"audio","trackIndex":3,"startMs":0,"durationMs":15000,"label":"Ambience: Bakery hum","kind":"ambience","prompt":"Warm bakery oven hum ambience"}
+          ]
+        }
+        """);
+        var ctx = new SceneDirectorClipContext(
+            StoryPrompt: "Bakery promo",
+            ClipPrompt: "Baker smiles and says <d>Fresh sourdough is ready!</d>",
+            ClipSlot: 1,
+            ClipCount: 1,
+            DurationSeconds: 15,
+            Mode: "all",
+            DirectorNote: null,
+            VisualCues: null,
+            MeasuredSpeech: null,
+            AudioEvents: null,
+            VisualMotionWindows: null,
+            Entities: [new("ent-1", "Baker", "Character", null)],
+            AvailableVoices: [new("am_adam", "Adam", "kokoro", "male")],
+            AssignedSpeakerVoices: new Dictionary<string, string>(),
+            ExpectedSpeechText: "Fresh sourdough is ready!",
+            PreviousMusicDescription: null,
+            ContinuousMusic: false,
+            MusicAvailable: false);
+
+        var plan = await Agent(handler).ArrangeDirectorClipAsync(ctx, "fake", default);
+        Assert.NotNull(plan);
+        var speech = Assert.Single(plan!.Cues, c => c.TrackKind == "speech");
+        Assert.Equal("Fresh sourdough is ready!", speech.Prompt);
+        Assert.Single(plan.Cues, c => c.Kind == "ambience");
+    }
+
     private static OllamaSceneAudioEngineer Agent(Handler handler)
     {
         var clients = new Mock<IHttpClientFactory>();

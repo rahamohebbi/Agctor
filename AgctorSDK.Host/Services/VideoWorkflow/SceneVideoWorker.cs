@@ -2,6 +2,7 @@ using AgctorSDK.Core.Agents;
 using AgctorSDK.Core.Interfaces;
 using AgctorSDK.Core.Messages;
 using AgctorSDK.Core.Workflows;
+using AgctorSDK.Host.Services.Stage3DWorkflow;
 using Microsoft.Extensions.Options;
 
 namespace AgctorSDK.Host.Services.VideoWorkflow;
@@ -29,7 +30,7 @@ public sealed class SceneVideoDirectorActor(string id, string runId, IActorRunti
         }
         var target = SceneVideoWorker.ActorId(runId, owner);
         var result = await runtime.SendMessageAsync<SceneVideoTickResult>(target, tick,
-            TimeSpan.FromMinutes(8), senderId: Id, cancellationToken: cancellationToken);
+            TimeSpan.FromMinutes(10), senderId: Id, cancellationToken: cancellationToken);
         return new MessageEnvelope(result);
     }
 }
@@ -49,8 +50,42 @@ public sealed class SceneVideoRoleActor(string id, string role, SceneVideoLoop l
     }
 }
 
+/// <summary>Run-scoped 3D Director hub mailbox for scene-stage-3d runs.</summary>
+public sealed class SceneStage3DDirectorActor(string id, string runId, IActorRuntimeAdapter runtime, SceneStage3DLoop loop)
+    : BaseActor(id, SceneStage3DRoles.Director)
+{
+    public override async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
+    {
+        if (envelope.Payload is not SceneVideoTick tick) throw new ArgumentException("Expected a workflow tick.");
+        var owner = SceneStage3DRoles.Owner(tick.Lease.Run);
+        if (owner == SceneStage3DRoles.Director)
+        {
+            await loop.StepAsync(tick.Lease, cancellationToken);
+            return new MessageEnvelope(new SceneVideoTickResult(tick.Lease.Run.Id));
+        }
+        var target = SceneVideoWorker.Stage3DActorId(runId, owner);
+        var result = await runtime.SendMessageAsync<SceneVideoTickResult>(target, tick,
+            TimeSpan.FromMinutes(10), senderId: Id, cancellationToken: cancellationToken);
+        return new MessageEnvelope(result);
+    }
+}
+
+/// <summary>Run-scoped specialist mailbox for one scene-stage-3d role.</summary>
+public sealed class SceneStage3DRoleActor(string id, string role, SceneStage3DLoop loop) : BaseActor(id, role)
+{
+    public override async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
+    {
+        if (envelope.Payload is not SceneVideoTick tick) throw new ArgumentException("Expected a workflow tick.");
+        var owner = SceneStage3DRoles.Owner(tick.Lease.Run);
+        if (!string.Equals(owner, role, StringComparison.Ordinal))
+            throw new InvalidOperationException($"{role} mailbox refused work owned by {owner}.");
+        await loop.StepAsync(tick.Lease, cancellationToken);
+        return new MessageEnvelope(new SceneVideoTickResult(tick.Lease.Run.Id));
+    }
+}
+
 public sealed class SceneVideoWorker(IAgentRunStore store, SceneVideoLoop loop, IActorRuntimeAdapter runtime,
-    IOptionsMonitor<SceneVideoOptions> options, ILogger<SceneVideoWorker> log) : BackgroundService
+    IOptionsMonitor<SceneVideoOptions> options, ILogger<SceneVideoWorker> log, SceneStage3DLoop? stage3dLoop = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -77,14 +112,21 @@ public sealed class SceneVideoWorker(IAgentRunStore store, SceneVideoLoop loop, 
     public async Task ExecuteLeaseAsync(AgentRunLease lease, CancellationToken ct)
     {
         using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        step.CancelAfter(TimeSpan.FromMinutes(9));
+        step.CancelAfter(TimeSpan.FromMinutes(11));
         using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(step.Token);
         var claimedRevision = lease.Run.Revision;
         var renewal = RenewAsync();
-        var director = ActorId(lease.Run.Id, SceneVideoRoles.Director);
+        var isStage3D = string.Equals(lease.Run.Workflow, SceneStage3DScenario.WorkflowName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(lease.Run.ScenarioId, SceneStage3DScenario.ScenarioId, StringComparison.OrdinalIgnoreCase);
+        var director = isStage3D && stage3dLoop != null
+            ? Stage3DActorId(lease.Run.Id, SceneStage3DRoles.Director)
+            : ActorId(lease.Run.Id, SceneVideoRoles.Director);
         try
         {
-            await EnsureRunActorsAsync(lease.Run.Id, step.Token);
+            if (isStage3D && stage3dLoop != null)
+                await EnsureStage3DActorsAsync(lease.Run.Id, step.Token);
+            else
+                await EnsureRunActorsAsync(lease.Run.Id, step.Token);
             await runtime.SendMessageAsync<SceneVideoTickResult>(director, new SceneVideoTick(lease),
                 TimeSpan.FromMinutes(9), cancellationToken: step.Token);
         }
@@ -93,7 +135,12 @@ public sealed class SceneVideoWorker(IAgentRunStore store, SceneVideoLoop loop, 
             heartbeat.Cancel();
             try { await renewal; } catch (OperationCanceledException) { }
             if (lease.Run.IsTerminal)
-                await StopRunActorsAsync(lease.Run.Id);
+            {
+                if (isStage3D && stage3dLoop != null)
+                    await StopStage3DActorsAsync(lease.Run.Id);
+                else
+                    await StopRunActorsAsync(lease.Run.Id);
+            }
         }
 
         async Task RenewAsync()
@@ -158,5 +205,48 @@ public sealed class SceneVideoWorker(IAgentRunStore store, SceneVideoLoop loop, 
     {
         foreach (var role in SceneVideoRoles.Agents)
             await runtime.StopActorAsync(ActorId(runId, role), CancellationToken.None);
+    }
+
+    public static string Stage3DActorId(string runId, string role) => role switch
+    {
+        SceneStage3DRoles.Director => "stage3d-director-" + runId,
+        SceneStage3DRoles.Architect => "stage3d-architect-" + runId,
+        SceneStage3DRoles.Blocking => "stage3d-blocking-" + runId,
+        SceneStage3DRoles.Cinematographer => "stage3d-cinematographer-" + runId,
+        SceneStage3DRoles.Render => "stage3d-render-" + runId,
+        SceneStage3DRoles.VisionCritic => "stage3d-critic-" + runId,
+        SceneStage3DRoles.Memory => "stage3d-memory-" + runId,
+        _ => "stage3d-role-" + role.Replace(' ', '-').ToLowerInvariant() + "-" + runId
+    };
+
+    private async Task EnsureStage3DActorsAsync(string runId, CancellationToken ct)
+    {
+        if (stage3dLoop == null) return;
+        foreach (var role in SceneStage3DRoles.Agents)
+        {
+            var id = Stage3DActorId(runId, role);
+            if (role == SceneStage3DRoles.Director)
+            {
+                if (await runtime.GetActorAsync<SceneStage3DDirectorActor>(id, ct) != null) continue;
+                try { await runtime.RegisterActorAsync(new SceneStage3DDirectorActor(id, runId, runtime, stage3dLoop), ct); }
+                catch (InvalidOperationException)
+                {
+                    if (await runtime.GetActorAsync<SceneStage3DDirectorActor>(id, ct) == null) throw;
+                }
+                continue;
+            }
+            if (await runtime.GetActorAsync<SceneStage3DRoleActor>(id, ct) != null) continue;
+            try { await runtime.RegisterActorAsync(new SceneStage3DRoleActor(id, role, stage3dLoop), ct); }
+            catch (InvalidOperationException)
+            {
+                if (await runtime.GetActorAsync<SceneStage3DRoleActor>(id, ct) == null) throw;
+            }
+        }
+    }
+
+    private async Task StopStage3DActorsAsync(string runId)
+    {
+        foreach (var role in SceneStage3DRoles.Agents)
+            await runtime.StopActorAsync(Stage3DActorId(runId, role), CancellationToken.None);
     }
 }

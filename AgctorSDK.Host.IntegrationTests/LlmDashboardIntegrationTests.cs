@@ -21,19 +21,20 @@ public class LlmDashboardIntegrationTests : IClassFixture<AgctorWebApplicationFa
     private static HttpClient CreateClient(
         AgctorWebApplicationFactory factory,
         IReadOnlyList<OllamaModelListItem>? catalog = null,
-        bool noopUserSettings = false)
+        bool noopUserSettings = false,
+        IReadOnlyList<OllamaRunningModelItem>? running = null)
     {
         var items = catalog ?? new[]
         {
-            new OllamaModelListItem { Name = "model-a:latest" },
-            new OllamaModelListItem { Name = "model-b:latest" }
+            new OllamaModelListItem { Name = "model-a:latest", ParameterSize = "8B", QuantizationLevel = "Q4_K_M" },
+            new OllamaModelListItem { Name = "model-b:latest", ParameterSize = "27B", QuantizationLevel = "Q4_K_M" }
         };
 
         return factory.WithWebHostBuilder(b =>
         {
             b.ConfigureTestServices(services =>
             {
-                services.AddSingleton<IOllamaModelCatalog>(_ => new FakeOllamaCatalog(items));
+                services.AddSingleton<IOllamaModelCatalog>(_ => new FakeOllamaCatalog(items, running ?? Array.Empty<OllamaRunningModelItem>()));
                 if (noopUserSettings)
                     services.AddSingleton<ILlmUserSettingsService>(_ => new NoOpLlmUserSettings());
             });
@@ -103,14 +104,89 @@ public class LlmDashboardIntegrationTests : IClassFixture<AgctorWebApplicationFa
         }
     }
 
+    [Fact]
+    public async Task RuntimeEndpoints_ListRunningModels_And_HotSwapHostAndModelsWithoutReboot()
+    {
+        var prevUrl = LLMAgent.GetConfiguredOllamaApiUrl();
+        var prevModel = LLMAgent.GetConfiguredDefaultModel();
+        var prevVision = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetVisionModel();
+        var prevFallbacks = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetVisionFallbackModels();
+        var prevTimeout = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetVisionTimeoutSeconds();
+        try
+        {
+            LLMAgent.ConfigureDefaults("http://127.0.0.1:11434", "gemma4:latest");
+            AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.ConfigureVision("gemma4:31b", prevFallbacks, prevTimeout);
+
+            var desktopCatalog = new[]
+            {
+                new OllamaModelListItem { Name = "qwen3:32b", ParameterSize = "32B", QuantizationLevel = "Q4_K_M" },
+                new OllamaModelListItem { Name = "qwen2.5vl:7b", ParameterSize = "7B", QuantizationLevel = "Q4_K_M", Families = new[] { "qwen25vl", "clip" } }
+            };
+            var desktopRunning = new[]
+            {
+                new OllamaRunningModelItem { Name = "qwen3:32b", Size = 20_000_000_000L, SizeVram = 20_000_000_000L, ContextLength = 16384 }
+            };
+
+            var client = CreateClient(_factory, desktopCatalog, noopUserSettings: true, running: desktopRunning);
+
+            var getResp = await client.GetFromJsonAsync<LlmRuntimeStatusResponse>("/api/Llm/runtime");
+            getResp.Should().NotBeNull();
+            getResp!.Reachable.Should().BeTrue();
+            getResp.RunningModels.Should().ContainSingle(m => m.Name == "qwen3:32b" && m.ContextLength == 16384);
+            getResp.InstalledModels.Should().HaveCount(2);
+
+            var putResp = await client.PutAsJsonAsync("/api/Llm/runtime", new UpdateLlmRuntimeRequest
+            {
+                OllamaApiUrl = "http://desktop.tailnet.ts.net:11434/",
+                DefaultModel = "qwen3:32b"
+            });
+            putResp.StatusCode.Should().Be(HttpStatusCode.OK);
+            var updated = await putResp.Content.ReadFromJsonAsync<LlmRuntimeStatusResponse>();
+            updated.Should().NotBeNull();
+            updated!.OllamaApiUrl.Should().Be("http://desktop.tailnet.ts.net:11434");
+            updated.DefaultModel.Should().Be("qwen3:32b");
+            // Missing gemma4:31b on desktop host automatically aligns to the active installed model!
+            updated.VisionModel.Should().Be("qwen3:32b");
+            LLMAgent.GetConfiguredOllamaApiUrl().Should().Be("http://desktop.tailnet.ts.net:11434");
+            LLMAgent.GetConfiguredDefaultModel().Should().Be("qwen3:32b");
+
+            // Preserves Cynelo /ollama bridge URL when AGCTOR was launched in bridge mode.
+            LLMAgent.ConfigureDefaults("http://127.0.0.1:5080/ollama", "qwen3:32b");
+            var bridgeResp = await client.PutAsJsonAsync("/api/Llm/runtime", new UpdateLlmRuntimeRequest
+            {
+                OllamaApiUrl = "http://another-desktop:11434",
+                DefaultModel = "qwen2.5vl:7b",
+                VisionModel = "qwen2.5vl:7b",
+                PreserveBridgeUrl = true
+            });
+            bridgeResp.StatusCode.Should().Be(HttpStatusCode.OK);
+            LLMAgent.GetConfiguredOllamaApiUrl().Should().Be("http://127.0.0.1:5080/ollama");
+            LLMAgent.GetConfiguredDefaultModel().Should().Be("qwen2.5vl:7b");
+            AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetVisionModel().Should().Be("qwen2.5vl:7b");
+        }
+        finally
+        {
+            LLMAgent.ConfigureDefaults(prevUrl, prevModel);
+            AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.ConfigureVision(prevVision, prevFallbacks, prevTimeout);
+        }
+    }
+
     private sealed class FakeOllamaCatalog : IOllamaModelCatalog
     {
         private readonly IReadOnlyList<OllamaModelListItem> _items;
+        private readonly IReadOnlyList<OllamaRunningModelItem> _running;
 
-        public FakeOllamaCatalog(IReadOnlyList<OllamaModelListItem> items) => _items = items;
+        public FakeOllamaCatalog(IReadOnlyList<OllamaModelListItem> items, IReadOnlyList<OllamaRunningModelItem>? running = null)
+        {
+            _items = items;
+            _running = running ?? Array.Empty<OllamaRunningModelItem>();
+        }
 
         public Task<IReadOnlyList<OllamaModelListItem>> ListLocalModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(_items);
+
+        public Task<IReadOnlyList<OllamaRunningModelItem>> ListRunningModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(_running);
     }
 
     private sealed class NoOpLlmUserSettings : ILlmUserSettingsService

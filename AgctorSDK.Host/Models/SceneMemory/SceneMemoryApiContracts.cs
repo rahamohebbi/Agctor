@@ -42,8 +42,21 @@ public sealed record SceneMemoryPreviewResponse(ScenePromptPreview Preview, Scen
 public sealed record SceneMemoryCapabilitiesResponse(string ApiVersion, string[] StudioKinds,
     bool PersistentJobs, int PreviewLifetimeMinutes, string[] Features);
 
+public sealed record SceneFilmMusicProfile(
+    string EntityId,
+    string Theme,
+    string MusicPrompt,
+    string? Instruments = null,
+    string? Mood = null,
+    string? Tempo = null,
+    string? MusicalArc = null,
+    long StartMs = 0,
+    long DurationMs = 0,
+    string VocalPolicy = "instrumental");
+
 public sealed record SceneTimelineResponse(string WorkspaceId, string Revision,
-    IReadOnlyList<SceneEntity> Entities, IReadOnlyList<SceneTimelineShot> Shots);
+    IReadOnlyList<SceneEntity> Entities, IReadOnlyList<SceneTimelineShot> Shots,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneFilmMusicProfile? FilmMusic = null);
 
 public sealed record SceneTimelineShot(string Id, int Order, string SceneName, string ShotName, string Prompt,
     double? DurationSeconds, long FirstSequence, long LastSequence, IReadOnlyList<string> IntroducedEntityIds,
@@ -164,3 +177,97 @@ public sealed record DirectorAudioResponse(
     string Summary,
     IReadOnlyList<string> Notices,
     string? TraceRunId = null);
+
+public sealed record UpdateShotPromptRequest(
+    [Required, StringLength(128)] string ExpectedRevision,
+    [Required, StringLength(12000)] string Prompt);
+
+public sealed record AiFixClipSummaryInput(
+    [Range(1, 500)] int ClipSlot,
+    [Range(1, 3600)] int DurationSeconds,
+    string? ShotId = null,
+    string? ShotName = null,
+    int SpeechSegmentCount = 0,
+    int AudioSegmentCount = 0,
+    IReadOnlyList<string>? SpeechLabels = null,
+    IReadOnlyList<string>? AudioLabels = null);
+
+public sealed record AiFixPlanRequest(
+    [Required, StringLength(6000)] string Instruction,
+    int? ClipSlot = null,
+    IReadOnlyList<AiFixClipSummaryInput>? Clips = null,
+    bool SpeechAvailable = true,
+    bool MusicAvailable = false,
+    [StringLength(200)] string? Model = null);
+
+public sealed record AiFixSceneMemoryEdit(
+    string Id,
+    string Action,
+    int? ClipSlot,
+    string? ShotId,
+    string? ShotName,
+    string Summary,
+    string? Dialogue = null,
+    string? Speaker = null,
+    long? StartMs = null,
+    long? EndMs = null,
+    string? NewPrompt = null,
+    string? PreviousPrompt = null);
+
+public sealed record AiFixTimelineAction(
+    string Id,
+    string Action,
+    int? ClipSlot,
+    string Summary,
+    string? Mode = null,
+    string? Prompt = null,
+    string? Speaker = null,
+    long? StartMs = null,
+    long? DurationMs = null,
+    bool StripVocals = false);
+
+public sealed record AiFixVideoAction(
+    string Id,
+    string Action,
+    int ClipSlot,
+    int DurationSeconds,
+    string Summary,
+    string Prompt,
+    bool KeepLaterClips = true);
+
+public sealed record ComposeFilmMusicClipInput(
+    [Range(1, 500)] int ClipSlot,
+    string? ShotId = null,
+    string? ShotName = null,
+    [Range(0.2, 3600)] double DurationSeconds = 15.0,
+    string? DialogueSummary = null,
+    string? SfxSummary = null);
+
+public sealed record ComposeFilmMusicRequest(
+    [Required, StringLength(128)] string ExpectedRevision,
+    IReadOnlyList<ComposeFilmMusicClipInput>? Clips = null,
+    long? StartMs = null,
+    long? DurationMs = null,
+    [StringLength(2000)] string? Direction = null,
+    bool UpdateSceneMemory = false,
+    [StringLength(64)] string? TraceRunId = null);
+
+public sealed record ComposeFilmMusicResponse(
+    SceneTimelineResponse Timeline,
+    SceneFilmMusicProfile Profile,
+    DirectorAudioPlannedCue Cue,
+    IReadOnlyList<int> CoveredClipSlots,
+    bool SavedToSceneMemory,
+    bool CreatedInSceneMemory,
+    bool UsedAi,
+    string Summary,
+    string? TraceRunId = null);
+
+public sealed record AiFixPlanResponse(
+    bool UsedAi,
+    string Revision,
+    string Summary,
+    IReadOnlyList<AiFixSceneMemoryEdit> SceneMemoryEdits,
+    IReadOnlyList<AiFixTimelineAction> TimelineActions,
+    IReadOnlyList<AiFixVideoAction> VideoActions,
+    IReadOnlyList<string> Warnings);

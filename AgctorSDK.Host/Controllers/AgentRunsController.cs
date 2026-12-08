@@ -1,5 +1,7 @@
+using System.Text.Json;
 using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Scenarios;
+using AgctorSDK.Host.Services.Stage3DWorkflow;
 using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,9 +13,22 @@ public sealed class AgentRunsController(
     IAgentRunStore runs,
     ISceneVideoRenderer renderer,
     ISceneVideoStoryGateway stories,
-    IScenarioCatalog catalog) : ControllerBase
+    IScenarioCatalog catalog,
+    SceneStage3DScenario? stage3dScenario = null,
+    IGraphBridge? graphBridge = null) : ControllerBase
 {
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
     public sealed record ReplyRequest(long Revision, string QuestionId, string? Choice, string? Text);
+    public sealed record InterveneRequest(string? Note = null);
+    public sealed record BridgeSendRequest(
+        string ToRunId,
+        string Kind = "handoff",
+        string Intent = "stage-verified",
+        string? ShotId = null,
+        string? StageId = null,
+        int? StageRevision = null,
+        IReadOnlyList<string>? CapturedPassAssetIds = null,
+        string Summary = "");
 
     /// <summary>
     /// Live graph: conversation-flow skeleton only; observed activity remaps onto those nodes.
@@ -28,9 +43,28 @@ public sealed class AgentRunsController(
         Dictionary<string, ScenarioFlowNodeLayout>? Layouts);
 
     [HttpPost("api/scenarios/{scenarioId}/runs")]
-    public Task<IActionResult> Start(string scenarioId, StartSceneVideoRun request, CancellationToken ct) => Guard(async () =>
+    public Task<IActionResult> Start(string scenarioId, [FromBody] JsonElement requestBody, CancellationToken ct) => Guard(async () =>
     {
-        var run = await scenario.StartAsync(scenarioId, request, ct);
+        if (string.Equals(scenarioId, SceneStage3DScenario.ScenarioId, StringComparison.OrdinalIgnoreCase))
+        {
+            if (stage3dScenario == null) throw new InvalidOperationException("3D Stage scenario service is not configured.");
+            var req3d = requestBody.Deserialize<StartStage3DRun>(WebJson)
+                ?? throw new ArgumentException("Invalid 3D Stage run payload.");
+            var run3d = await stage3dScenario.StartAsync(req3d, ct);
+            return Accepted($"/api/agent-runs/{run3d.Id}", run3d);
+        }
+
+        var reqVideo = requestBody.Deserialize<StartSceneVideoRun>(WebJson)
+            ?? throw new ArgumentException("Invalid scene-video run payload.");
+        var run = await scenario.StartAsync(scenarioId, reqVideo, ct);
+        return Accepted($"/api/agent-runs/{run.Id}", run);
+    });
+
+    [HttpPost("api/stage3d-runs")]
+    public Task<IActionResult> StartStage3D(StartStage3DRun request, CancellationToken ct) => Guard(async () =>
+    {
+        if (stage3dScenario == null) throw new InvalidOperationException("3D Stage scenario service is not configured.");
+        var run = await stage3dScenario.StartAsync(request, ct);
         return Accepted($"/api/agent-runs/{run.Id}", run);
     });
     [HttpGet("api/agent-runs")]
@@ -108,6 +142,43 @@ public sealed class AgentRunsController(
     [HttpPost("api/agent-runs/{id}/reply")]
     public Task<IActionResult> Reply(string id, ReplyRequest request, CancellationToken ct) => Guard(async () =>
         Ok(await runs.ReplyAsync(id, request.Revision, new(request.QuestionId, request.Choice, request.Text), ct)));
+    [HttpPost("api/agent-runs/{id}/intervene")]
+    public Task<IActionResult> Intervene(string id, [FromBody] InterveneRequest? request, CancellationToken ct) => Guard(async () =>
+        Ok(await runs.RequestInterventionAsync(id, request?.Note, ct)));
+    [HttpGet("api/agent-runs/{id}/bridge")]
+    public Task<IActionResult> GetBridgeHistory(string id, CancellationToken ct) => Guard(async () =>
+    {
+        if (await runs.GetAsync(id, ct) == null) throw new KeyNotFoundException("Run not found.");
+        var history = graphBridge != null ? await graphBridge.InspectHistoryAsync(id, ct) : Array.Empty<GraphBridgeEnvelope>();
+        return Ok(history);
+    });
+    [HttpPost("api/agent-runs/{id}/bridge")]
+    public Task<IActionResult> SendBridgeEnvelope(string id, BridgeSendRequest request, CancellationToken ct) => Guard(async () =>
+    {
+        if (graphBridge == null) throw new InvalidOperationException("Inter-graph bridge is not configured.");
+        var from = await runs.GetAsync(id, ct) ?? throw new KeyNotFoundException("Sender run not found.");
+        var to = await runs.GetAsync(request.ToRunId, ct) ?? throw new KeyNotFoundException("Target run not found.");
+        var fromDir = from.Workflow == SceneStage3DScenario.WorkflowName ? SceneStage3DRoles.Director : SceneVideoRoles.Director;
+        var toDir = to.Workflow == SceneStage3DScenario.WorkflowName ? SceneStage3DRoles.Director : SceneVideoRoles.Director;
+        var env = await graphBridge.SendAsync(new GraphBridgeEnvelope(
+            Guid.NewGuid().ToString("N"),
+            from.Id,
+            from.ScenarioId,
+            fromDir,
+            to.Id,
+            to.ScenarioId,
+            toDir,
+            from.WorkspaceId,
+            request.Kind,
+            request.Intent,
+            request.ShotId,
+            request.StageId,
+            request.StageRevision,
+            request.CapturedPassAssetIds,
+            request.Summary,
+            DateTimeOffset.UtcNow), ct);
+        return Ok(env);
+    });
     [HttpPost("api/agent-runs/{id}/cancel")]
     public Task<IActionResult> Cancel(string id, CancellationToken ct) => Guard(async () => Ok(await runs.CancelAsync(id, ct)));
     private async Task<IActionResult> Guard(Func<Task<IActionResult>> action)

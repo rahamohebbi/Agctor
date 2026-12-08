@@ -10,7 +10,7 @@ using Microsoft.Data.Sqlite;
 namespace AgctorSDK.Core.Workflows;
 
 /// <summary>Transactional snapshots + ordered events, optimistic revisions and renewable work leases.</summary>
-public sealed class SqliteAgentRunStore : IAgentRunStore
+public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
 {
     private readonly string _connection;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -27,7 +27,8 @@ public sealed class SqliteAgentRunStore : IAgentRunStore
               workspace TEXT NOT NULL, scenario TEXT NOT NULL, status TEXT NOT NULL,
               revision INTEGER NOT NULL, due INTEGER NOT NULL, lease TEXT, lease_until INTEGER,
               body TEXT NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS agent_run_workspace ON agent_runs(workspace)
+            DROP INDEX IF EXISTS agent_run_workspace;
+            CREATE UNIQUE INDEX IF NOT EXISTS agent_run_workspace_scenario ON agent_runs(workspace, scenario)
               WHERE status IN ('queued','running','waiting');
             CREATE INDEX IF NOT EXISTS agent_run_due ON agent_runs(status,due);
             CREATE TABLE IF NOT EXISTS agent_run_events (
@@ -39,6 +40,12 @@ public sealed class SqliteAgentRunStore : IAgentRunStore
               PRIMARY KEY(run_id,exchange_id));
             CREATE TABLE IF NOT EXISTS agent_run_event_routes (
               event_seq INTEGER PRIMARY KEY REFERENCES agent_run_events(seq), body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS agent_run_interventions (
+              run_id TEXT PRIMARY KEY, requested_at TEXT NOT NULL, note TEXT);
+            CREATE TABLE IF NOT EXISTS agent_run_graph_envelopes (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, from_run_id TEXT NOT NULL,
+              to_run_id TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL, body TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS agent_run_envelope_inbox ON agent_run_graph_envelopes(to_run_id, consumed, seq);
             """;
         cmd.ExecuteNonQuery();
     }
@@ -84,7 +91,16 @@ public sealed class SqliteAgentRunStore : IAgentRunStore
         Event(db, tx, run.Id, "Director", "queued", run.Summary); tx.Commit(); return Task.FromResult(run);
     }
     public Task<AgentRun?> GetAsync(string id, CancellationToken ct = default)
-    { ct.ThrowIfCancellationRequested(); using var db = Open(); var run = Read(db, null, id); if (run != null) run.ActiveCalls = ActiveCalls(db, id); return Task.FromResult(run); }
+    {
+        ct.ThrowIfCancellationRequested(); using var db = Open();
+        var run = Read(db, null, id);
+        if (run != null)
+        {
+            run.ActiveCalls = ActiveCalls(db, id);
+            run.InterveneRequested = HasPendingIntervention(db, id);
+        }
+        return Task.FromResult(run);
+    }
     public Task<IReadOnlyList<AgentRun>> ListAsync(string? scenarioId = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open();
@@ -92,7 +108,11 @@ public sealed class SqliteAgentRunStore : IAgentRunStore
         using var reader = cmd.ExecuteReader(); var rows = new List<AgentRun>();
         while (reader.Read()) rows.Add(JsonSerializer.Deserialize<AgentRun>(reader.GetString(0), Json)!);
         reader.Close();
-        foreach (var run in rows) run.ActiveCalls = ActiveCalls(db, run.Id);
+        foreach (var run in rows)
+        {
+            run.ActiveCalls = ActiveCalls(db, run.Id);
+            run.InterveneRequested = HasPendingIntervention(db, run.Id);
+        }
         return Task.FromResult<IReadOnlyList<AgentRun>>(rows);
     }
     public Task<AgentRunLease?> ClaimAsync(TimeSpan lifetime, CancellationToken ct = default, IReadOnlyList<AgentWaitMonitor>? monitors = null)
@@ -242,5 +262,143 @@ public sealed class SqliteAgentRunStore : IAgentRunStore
         using var reader = cmd.ExecuteReader(); var events = new List<AgentRunEvent>();
         while (reader.Read()) events.Add(new(reader.GetInt64(0), id, DateTimeOffset.Parse(reader.GetString(1)), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<AgentMessageRoute>(reader.GetString(5), Json)));
         return Task.FromResult<IReadOnlyList<AgentRunEvent>>(events);
+    }
+
+    private static bool HasPendingIntervention(SqliteConnection db, string runId)
+    {
+        using var cmd = Command(db, null, "SELECT COUNT(*) FROM agent_run_interventions WHERE run_id=$id", ("$id", runId));
+        return (long)cmd.ExecuteScalar()! > 0;
+    }
+
+    public Task<AgentRun> RequestInterventionAsync(string id, string? note = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (note?.Length > 2000) throw new ArgumentException("Intervention note must be at most 2,000 characters.");
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var run = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
+        if (run.IsTerminal) throw new InvalidOperationException("This run has already finished.");
+
+        var now = DateTimeOffset.UtcNow;
+        using var upsert = Command(db, tx, """
+            INSERT INTO agent_run_interventions(run_id, requested_at, note)
+            VALUES($id, $at, $note)
+            ON CONFLICT(run_id) DO UPDATE SET requested_at=excluded.requested_at, note=COALESCE(excluded.note, agent_run_interventions.note)
+            """, ("$id", id), ("$at", now.ToString("O")), ("$note", string.IsNullOrWhiteSpace(note) ? null : note.Trim()));
+        upsert.ExecuteNonQuery();
+
+        // Wake queued/backoff runs immediately without breaking any active worker lease!
+        using var wake = Command(db, tx, "UPDATE agent_runs SET due=$now WHERE id=$id AND status IN ('queued','running') AND lease IS NULL",
+            ("$now", now.ToUnixTimeMilliseconds()), ("$id", id));
+        wake.ExecuteNonQuery();
+
+        var directorLabel = run.Workflow == "scene-stage-3d" ? "3D Director" : "Director";
+        Event(db, tx, id, "Human", "intervene",
+            string.IsNullOrWhiteSpace(note) ? "Creator requested to intervene after the current step." : $"Creator requested intervention: {note.Trim()}",
+            new("Human", directorLabel, run.Phase, Guid.NewGuid().ToString("N"), "human", "agent", Operation: "Intervene"));
+        tx.Commit();
+
+        run.InterveneRequested = true;
+        return Task.FromResult(run);
+    }
+
+    public Task<PendingIntervention?> ConsumeInterventionAsync(string id, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var select = Command(db, tx, "SELECT note, requested_at FROM agent_run_interventions WHERE run_id=$id", ("$id", id));
+        using var reader = select.ExecuteReader();
+        if (!reader.Read()) return Task.FromResult<PendingIntervention?>(null);
+        var note = reader.IsDBNull(0) ? null : reader.GetString(0);
+        var at = DateTimeOffset.Parse(reader.GetString(1));
+        reader.Close();
+
+        using var del = Command(db, tx, "DELETE FROM agent_run_interventions WHERE run_id=$id", ("$id", id));
+        del.ExecuteNonQuery();
+        tx.Commit();
+        return Task.FromResult<PendingIntervention?>(new PendingIntervention(id, note, at));
+    }
+
+    public Task<GraphBridgeEnvelope> SendAsync(GraphBridgeEnvelope envelope, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var fromRun = Read(db, tx, envelope.FromRunId) ?? throw new KeyNotFoundException($"Sender run '{envelope.FromRunId}' not found.");
+        var toRun = Read(db, tx, envelope.ToRunId) ?? throw new KeyNotFoundException($"Target run '{envelope.ToRunId}' not found.");
+
+        var normalized = envelope with
+        {
+            Id = string.IsNullOrWhiteSpace(envelope.Id) ? Guid.NewGuid().ToString("N") : envelope.Id,
+            SentAt = DateTimeOffset.UtcNow
+        };
+
+        using var insert = Command(db, tx, """
+            INSERT INTO agent_run_graph_envelopes(id, from_run_id, to_run_id, consumed, at, body)
+            VALUES($id, $from, $to, 0, $at, $body)
+            """, ("$id", normalized.Id), ("$from", normalized.FromRunId), ("$to", normalized.ToRunId),
+            ("$at", normalized.SentAt.ToString("O")), ("$body", JsonSerializer.Serialize(normalized, Json)));
+        insert.ExecuteNonQuery();
+
+        // Record visible cross-graph peer route on BOTH independent graphs!
+        string peerLabelOnSender = normalized.ToScenarioId == "scene-stage-3d" ? "3D Stage Graph" : "Video Graph";
+        string peerLabelOnReceiver = normalized.FromScenarioId == "scene-stage-3d" ? "3D Stage Graph" : "Video Graph";
+
+        Event(db, tx, fromRun.Id, normalized.FromDirector, "graph-bridge",
+            $"Sent {normalized.Kind} ({normalized.Intent}) to {peerLabelOnSender}: {normalized.Summary}",
+            new(normalized.FromDirector, peerLabelOnSender, fromRun.Phase, normalized.Id, "agent", "peer-graph",
+                ToDetail: normalized.ToRunId, Operation: normalized.Intent, Outcome: "completed"));
+
+        Event(db, tx, toRun.Id, normalized.ToDirector, "graph-bridge",
+            $"Received {normalized.Kind} ({normalized.Intent}) from {peerLabelOnReceiver}: {normalized.Summary}",
+            new(peerLabelOnReceiver, normalized.ToDirector, toRun.Phase, normalized.Id, "peer-graph", "agent",
+                FromDetail: normalized.FromRunId, Operation: normalized.Intent, Outcome: "completed"));
+
+        // Wake the target run if it is queued or running on backoff (without touching an active worker lease).
+        using var wake = Command(db, tx, "UPDATE agent_runs SET due=$now WHERE id=$id AND status IN ('queued','running') AND lease IS NULL",
+            ("$now", normalized.SentAt.ToUnixTimeMilliseconds()), ("$id", toRun.Id));
+        wake.ExecuteNonQuery();
+
+        tx.Commit();
+        return Task.FromResult(normalized);
+    }
+
+    public Task<IReadOnlyList<GraphBridgeEnvelope>> ConsumeInboxAsync(string toRunId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var select = Command(db, tx, "SELECT seq, body FROM agent_run_graph_envelopes WHERE to_run_id=$id AND consumed=0 ORDER BY seq", ("$id", toRunId));
+        using var reader = select.ExecuteReader();
+        var seqs = new List<long>();
+        var list = new List<GraphBridgeEnvelope>();
+        while (reader.Read())
+        {
+            seqs.Add(reader.GetInt64(0));
+            list.Add(JsonSerializer.Deserialize<GraphBridgeEnvelope>(reader.GetString(1), Json)!);
+        }
+        reader.Close();
+
+        foreach (var seq in seqs)
+        {
+            using var mark = Command(db, tx, "UPDATE agent_run_graph_envelopes SET consumed=1 WHERE seq=$seq", ("$seq", seq));
+            mark.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return Task.FromResult<IReadOnlyList<GraphBridgeEnvelope>>(list);
+    }
+
+    public Task<IReadOnlyList<GraphBridgeEnvelope>> InspectHistoryAsync(string runId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var select = Command(db, null, "SELECT body FROM agent_run_graph_envelopes WHERE from_run_id=$id OR to_run_id=$id ORDER BY seq", ("$id", runId));
+        using var reader = select.ExecuteReader();
+        var list = new List<GraphBridgeEnvelope>();
+        while (reader.Read())
+            list.Add(JsonSerializer.Deserialize<GraphBridgeEnvelope>(reader.GetString(0), Json)!);
+        return Task.FromResult<IReadOnlyList<GraphBridgeEnvelope>>(list);
     }
 }

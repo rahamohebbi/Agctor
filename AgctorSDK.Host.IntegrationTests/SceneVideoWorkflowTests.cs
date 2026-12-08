@@ -766,6 +766,29 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Empty(renderer.Requests);
     }
     [Fact]
+    public async Task Continue_plan_advances_past_failed_scene_check_with_basic_cast_links()
+    {
+        var run = await ProductionRun();
+        for (var i = 0; i < 3; i++) run = await ActorTick(run.Id);
+        var first = JsonSerializer.Serialize(SceneVideoLoop.State(run).Clips[0]);
+        interpreter.NextError = new ScenePromptInterpretationException("invalid", "fake", "prompt",
+            [new(3, [ScenePromptDiagnostics.Issue("prompt", "invalid_relationship", "changes[0]", "invalid")])]);
+        run = await ActorTick(run.Id);
+        Assert.Equal("planning-retry", run.Question!.Kind);
+        Assert.Equal("continue-plan", run.Question.Choices[0].Id);
+        Assert.True(run.Question.Choices[0].Recommended);
+        Assert.False(string.IsNullOrWhiteSpace(run.Question.Choices[0].RecommendationReason));
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "continue-plan", null));
+        run = await ActorTick(run.Id);
+        Assert.Equal("review", run.Question!.Kind);
+        Assert.Equal("prepare", run.Phase);
+        Assert.Equal(1, interpreter.Resets);
+        Assert.Null(SceneVideoLoop.State(run).PlanProblem);
+        Assert.NotNull(SceneVideoLoop.State(run).Clips[1].Preview);
+        Assert.Equal(first, JsonSerializer.Serialize(SceneVideoLoop.State(run).Clips[0]));
+        Assert.Empty(renderer.Requests);
+    }
+    [Fact]
     public async Task Planning_deadline_saves_actionable_wait_before_actor_timeout()
     {
         var run = await ProductionRun();
@@ -775,6 +798,8 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         run = await ActorTick(run.Id);
         Assert.Equal("waiting", run.Status); Assert.Equal("plan-review", run.Phase);
         Assert.Contains("time limit", run.Question!.Prompt);
+        Assert.Equal("retry", run.Question.Choices[0].Id);
+        Assert.True(run.Question.Choices[0].Recommended);
         Assert.Equal(1, SceneVideoLoop.State(run).ReviewIndex); Assert.Empty(renderer.Requests);
     }
     [Fact]
@@ -1115,6 +1140,145 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             Assert.True(r.KeepLaterClips);
         });
     }
+
+    [Fact]
+    public async Task Replace_clip1_keep_later_loads_clip2_opening_anchor_and_scopes_clip2_entities()
+    {
+        var run = await ProductionRun(false);
+        // Seed a 3-clip story in Scene Memory where Clip 2 introduces "Marina".
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-1", ScenePromptReducer.Revision(ws),
+            "Defect opening shot", "Clip 1", "plan-model", new([], [], []), DurationSeconds: 5));
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-2", ScenePromptReducer.Revision(ws),
+            "Marina steps onto the misty pier holding a brass compass", "Clip 2", "plan-model",
+            new([new("marina", "Marina", "Character")], [], []), DurationSeconds: 5));
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-3", ScenePromptReducer.Revision(ws),
+            "Marina looks out across the lighthouse beam", "Clip 3", "plan-model", new([], [], []), DurationSeconds: 5));
+
+        production.FilmClipCount = 3;
+        production.Anchors[2] = new SceneAnchorEvidence(
+            Slot: 2,
+            DurationSeconds: 5,
+            Prompt: "Marina steps onto the misty pier holding a brass compass",
+            SceneTakeId: "take-2",
+            Frames: ["f1", "f2", "f3"],
+            Opening: new(["o1", "o2", "o3"], [0.0, 0.5, 1.0]),
+            OpeningCamera: new("dolly-in", 0.0, 0.0, 0.04, "slow", 0.91, true));
+        critic.ObservedOpening = new SceneBoundaryState(
+            "observed",
+            "Marina standing at the edge of the misty pier",
+            "Stepping forward calmly",
+            "Brass compass in right hand",
+            "Arrived at pier entrance",
+            "Medium tracking shot",
+            new SceneCameraTrack("dolly-in", "slow push toward pier", "slow", "medium shot", "Ease gently into the pier edge framing."));
+
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.StoryId = "story";
+        state.StoryName = "Replace clip 1";
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.Input = state.Input with
+        {
+            Prompt = "Replace clip 1 so it leads smoothly into clip 2 using Scene Memory.",
+            StoryMode = "continue",
+            TotalSeconds = 5,
+            ClipSeconds = 5,
+            ReplaceClipIndex = 1,
+            ContinuityMedia = "final",
+            KeepLaterClips = true,
+            ProjectId = Guid.NewGuid().ToString("N")
+        };
+        lease.Run.Phase = "project";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Replace clip 1 ready");
+
+        for (var i = 0; i < 30 && !run.IsTerminal; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.Contains(2, production.RequestedAnchorSlots);
+        Assert.Equal(1, critic.OpeningCalls);
+        Assert.Null(planner.LastPriorBoundary);
+        Assert.NotNull(planner.LastNextAnchor);
+        Assert.Equal(2, planner.LastNextAnchor!.FilmSlot);
+        Assert.Contains("Marina", planner.ContextNames);
+        var rendered = Assert.Single(renderer.Requests);
+        Assert.Equal(1, rendered.ReplaceClipIndex);
+        Assert.True(rendered.KeepLaterClips);
+        Assert.NotNull(rendered.BoundaryInstruction);
+        Assert.DoesNotContain("CONTINUE THE OBSERVED MOVEMENT", rendered.BoundaryInstruction);
+        Assert.Contains("TARGET ENDING ANCHOR (FOLLOWING CLIP 2 OPENING)", rendered.BoundaryInstruction);
+        Assert.Contains("Marina standing at the edge of the misty pier", rendered.BoundaryInstruction);
+    }
+
+    [Fact]
+    public async Task Replace_clip2_keep_later_bridges_clip1_ending_and_clip3_opening_anchors()
+    {
+        var run = await ProductionRun(false);
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-1", ScenePromptReducer.Revision(ws),
+            "Traveler enters the misty garden", "Clip 1", "plan-model", new([], [], []), DurationSeconds: 5));
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-2", ScenePromptReducer.Revision(ws),
+            "Defect middle shot", "Clip 2", "plan-model", new([], [], []), DurationSeconds: 5));
+        ws = await memory.ApplyPromptAsync(ws.Id, new("prior-shot-3", ScenePromptReducer.Revision(ws),
+            "Traveler opens the glass greenhouse door", "Clip 3", "plan-model", new([], [], []), DurationSeconds: 5));
+        await memory.SaveBoundaryAsync(ws.Id, new SceneBoundaryObservation(
+            "prior-shot-1", "prev-1-1", DateTimeOffset.UtcNow, "vision", [3.5, 4.25, 4.95],
+            new("observed", "Traveler pausing beside stone path", "Stepping forward", "Lantern in hand", "Entered garden", "Wide shot"),
+            MediaDurationSeconds: 5));
+
+        production.FilmClipCount = 3;
+        production.Anchors[3] = new SceneAnchorEvidence(
+            Slot: 3,
+            DurationSeconds: 5,
+            Prompt: "Traveler opens the glass greenhouse door",
+            SceneTakeId: "take-3",
+            Frames: ["f1", "f2", "f3"],
+            Opening: new(["o1", "o2", "o3"], [0.0, 0.5, 1.0]),
+            OpeningCamera: new("pan-right", 0.05, 0.0, 0.0, "slow", 0.90, true));
+        critic.ObservedOpening = new SceneBoundaryState(
+            "observed",
+            "Traveler hand resting on glass greenhouse handle",
+            "Pushing door open",
+            "Lantern in left hand",
+            "Reached greenhouse entrance",
+            "Medium shot");
+
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.StoryId = "story";
+        state.StoryName = "Replace clip 2";
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.Input = state.Input with
+        {
+            Prompt = "Traveler walks smoothly along the garden path toward the greenhouse.",
+            StoryMode = "continue",
+            TotalSeconds = 5,
+            ClipSeconds = 5,
+            ReplaceClipIndex = 2,
+            ContinuityMedia = "final",
+            KeepLaterClips = true,
+            ProjectId = Guid.NewGuid().ToString("N")
+        };
+        lease.Run.Phase = "project";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Replace clip 2 ready");
+
+        for (var i = 0; i < 30 && !run.IsTerminal; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.Contains(3, production.RequestedAnchorSlots);
+        Assert.NotNull(planner.LastPriorBoundary);
+        Assert.Equal("prior-shot-1", planner.LastPriorBoundary!.ShotId);
+        Assert.NotNull(planner.LastNextAnchor);
+        Assert.Equal(3, planner.LastNextAnchor!.FilmSlot);
+        var rendered = Assert.Single(renderer.Requests);
+        Assert.Equal(2, rendered.ReplaceClipIndex);
+        Assert.True(rendered.KeepLaterClips);
+        Assert.NotNull(rendered.BoundaryInstruction);
+        Assert.Contains("CONTINUE THE OBSERVED MOVEMENT", rendered.BoundaryInstruction);
+        Assert.Contains("Traveler pausing beside stone path", rendered.BoundaryInstruction);
+        Assert.Contains("TARGET ENDING ANCHOR (FOLLOWING CLIP 3 OPENING)", rendered.BoundaryInstruction);
+        Assert.Contains("Traveler hand resting on glass greenhouse handle", rendered.BoundaryInstruction);
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1426,6 +1590,34 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         await runs.ReplyAsync(run.Id,run.Revision,new(run.Question.Id,"improved",null));
         run=await ActorTick(run.Id); run=await ActorTick(run.Id);
         Assert.Equal("completed",run.Status); Assert.Equal(2,renderer.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Visual_review_keep_visuals_and_skip_audio_skips_audio_and_finishes_with_original_audio()
+    {
+        critic.Status = "concerns";
+        production.Speech = new("uncertain", null, .2, "unclear words", "Speech is unclear");
+        var run = await NativeAudioSpeechRun(expected: "en", seconds: 15);
+        for (var i = 0; i < 30 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("continuity", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "accept-skip-audio" && c.Label == "Keep visuals · skip audio");
+
+        run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "accept-skip-audio", null));
+        for (var i = 0; i < 15 && !run.IsTerminal; i++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal(0, run.Failures);
+        }
+        Assert.Equal("completed", run.Status);
+        var state = SceneVideoLoop.State(run);
+        Assert.True(state.Clips[0].VisualAccepted);
+        Assert.True(state.Clips[0].Accepted);
+        Assert.True(state.Clips[0].KeepOriginalAudio);
+        Assert.Equal("keep-original", state.Clips[0].AudioDecision);
+        Assert.Equal("original", production.AudioChoice);
+        Assert.Equal(0, production.PreviewCalls);
+        Assert.Equal(0, production.AudioCalls);
+        Assert.Single(production.Deliveries);
     }
     [Theory]
     [InlineData(false, false)]
@@ -2567,12 +2759,20 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             AudioChoice=choice; return FinishAsync(run, project, keys, ct, replaceClipIndex, continuityMedia, keepLaterClips);
         }
         public List<IReadOnlyList<string>> Deliveries = [];
+        public int? FilmClipCount;
+        public Dictionary<int, SceneAnchorEvidence> Anchors = new();
+        public List<int> RequestedAnchorSlots = [];
         public Task<SceneVideoProject> EnsureProjectAsync(string run, string story, string mode, string name, CancellationToken ct,
             string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {
             RequestedProject = projectId; RequestedReplaceClipIndex = replaceClipIndex; RequestedContinuityMedia = continuityMedia;
             RequestedKeepLaterClips = keepLaterClips;
             if (ProjectError != null) throw ProjectError;
-            return Task.FromResult(new SceneVideoProject(projectId ?? "project"));
+            return Task.FromResult(new SceneVideoProject(projectId ?? "project", FilmClipCount: FilmClipCount));
+        }
+        public Task<SceneAnchorEvidence?> AnchorEvidenceAsync(string runId, string projectId, int filmSlot, string? continuityMedia, CancellationToken ct)
+        {
+            RequestedAnchorSlots.Add(filmSlot);
+            return Task.FromResult(Anchors.TryGetValue(filmSlot, out var ev) ? ev : null);
         }
         public Task<SceneVideoEvidence> EvidenceAsync(string key, CancellationToken ct) => Task.FromResult(new SceneVideoEvidence(["start", "middle", "end"], Opening: new(["o1", "o2", "o3"], [0, .5, 1]), Ending: new(["e1", "e2", "e3"], [13.5, 14.25, 14.95]), EndingMotion: EndingMotion));
         public Task<SceneVideoDelivery> FinishAsync(string run, string project, IReadOnlyList<string> keys, CancellationToken ct,
@@ -2584,8 +2784,20 @@ public sealed class SceneVideoWorkflowTests : IDisposable
     private sealed class Critic : ISceneVideoCritic
     {
         public string Status = "passed"; public string EndingStatus = "observed"; public int Calls; public bool Throw; public string? LastPrompt;
+        public string? SummaryOverride;
+        public string[]? ConcernsOverride;
+        public int OpeningCalls;
+        public SceneBoundaryState? ObservedOpening;
         public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) {
-            Calls++; LastPrompt = prompt; if(Throw) throw new HttpRequestException("Offline"); return Task.FromResult(new SceneContinuityReport(Status, "Sampled-frame review", Status == "passed" ? [] : ["Check the outfit"], new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision"));
+            Calls++; LastPrompt = prompt; if(Throw) throw new HttpRequestException("Offline");
+            var summary = SummaryOverride ?? "Sampled-frame review";
+            var concerns = Status == "passed" ? [] : (ConcernsOverride ?? ["Check the outfit"]);
+            return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision"));
+        }
+        public Task<SceneBoundaryState?> InspectOpeningAsync(string? prompt, SceneBoundaryFrames opening, SceneCameraMotionEvidence? openingCamera, CancellationToken ct)
+        {
+            OpeningCalls++;
+            return Task.FromResult(ObservedOpening);
         }
     }
     private sealed class Planner : ISceneVideoPlanner
@@ -2593,8 +2805,17 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         public string? Spoken;
         public string? Clarifications;
         public string[] ContextNames = [];
+        public SceneFilmAnchor? LastNextAnchor;
+        public SceneBoundaryObservation? LastPriorBoundary;
+        public SceneVisualRevisionContext? LastVisualRevision;
+        public string? RevisedVisualPrompt;
         public Task<SceneVideoPlan> PlanAsync(SceneWorkspace workspace, SceneVideoState state, IReadOnlyList<int> durations, CancellationToken ct)
-        { ContextNames = workspace.Entities.Select(e => e.Name).ToArray(); Clarifications = state.Clarifications; return Task.FromResult(new SceneVideoPlan(durations.Select((_, i) => i == 0 && Spoken != null ? Spoken : $"The traveller advances to stage {i + 1}.").ToArray())); }
+        { ContextNames = workspace.Entities.Select(e => e.Name).ToArray(); Clarifications = state.Clarifications; LastNextAnchor = state.NextFilmAnchor; LastPriorBoundary = state.PriorFilmBoundary; return Task.FromResult(new SceneVideoPlan(durations.Select((_, i) => i == 0 && Spoken != null ? Spoken : $"The traveller advances to stage {i + 1}.").ToArray())); }
+        public Task<string> ReviseVisualPromptAsync(SceneWorkspace workspace, SceneVideoState state, SceneVideoClip clip, SceneVisualRevisionContext feedback, CancellationToken ct)
+        {
+            LastVisualRevision = feedback;
+            return Task.FromResult(RevisedVisualPrompt ?? (clip.Prompt + " [Visually improved]"));
+        }
     }
     private sealed class Interpreter : IScenePromptInterpreter
     {
@@ -2745,6 +2966,118 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Contains(run.Question.Choices, c => c.Id == "wait");
         Assert.Contains(run.Question.Choices, c => c.Id == "restart");
     }
+
+    [Fact]
+    public async Task Visual_review_improve_visuals_rewrites_prompt_with_critic_feedback_and_regenerates_better_take()
+    {
+        var run = await ProductionRun(false);
+        for (var i = 0; i < 12 && SceneVideoLoop.State(run).Current == 0; i++) run = await ActorTick(run.Id);
+        var originalClip1 = JsonSerializer.Serialize(SceneVideoLoop.State(run).Clips[0]);
+        critic.Status = "concerns";
+        critic.SummaryOverride = "The first clip ends with a slow pan-left, while the second clip opens with a static shot, breaking smooth camera continuation.";
+        critic.ConcernsOverride = ["Camera movement discontinuity: first clip ends with slow pan-left, second clip opens static"];
+        planner.RevisedVisualPrompt = "Open mid-motion matching the slow pan-left from the oven rack as Baker lifts the Sourdough smoothly onto the warm oak counter in golden morning light.";
+
+        for (var i = 0; i < 8 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("continuity", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "improve-visuals" && c.Label == "Improve visuals using this review · regenerate clip");
+
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "improve-visuals", "Keep warm morning light on the golden crust"));
+        run = await ActorTick(run.Id);
+        Assert.Equal("visual-revise", run.Phase);
+        Assert.Equal(SceneVideoRoles.Planner, SceneVideoRoles.Owner(run));
+
+        // Execute visual-revise phase (Planner rewrites shot prompt and saves to Scene Memory).
+        run = await ActorTick(run.Id);
+        Assert.Equal("submit", run.Phase);
+        Assert.NotNull(planner.LastVisualRevision);
+        Assert.Contains("slow pan-left", planner.LastVisualRevision!.Summary);
+        Assert.Contains(planner.LastVisualRevision.Concerns, c => c.Contains("Camera movement discontinuity"));
+        Assert.Equal("Keep warm morning light on the golden crust", planner.LastVisualRevision.CreatorNotes);
+
+        var revisedState = SceneVideoLoop.State(run);
+        Assert.Equal(planner.RevisedVisualPrompt, revisedState.Clips[1].Prompt);
+        Assert.Contains(planner.RevisedVisualPrompt, revisedState.Clips[1].VideoPrompt);
+        var savedWorkspace = await memory.GetAsync(run.WorkspaceId);
+        Assert.Equal(planner.RevisedVisualPrompt, savedWorkspace.Prompts!.Single(p => p.Id == revisedState.Clips[1].ShotId).Prompt);
+
+        critic.Status = "passed";
+        for (var i = 0; i < 12 && !run.IsTerminal; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.Equal(3, renderer.Requests.Count);
+        Assert.Contains("Open mid-motion matching the slow pan-left", renderer.Requests[2].Prompt);
+        Assert.Equal($"{run.Id}-2-1", renderer.Requests[2].ReplacesJobKey);
+        Assert.Equal($"{run.Id}-1-1", renderer.Requests[2].PreviousJobKey);
+        Assert.Equal(originalClip1, JsonSerializer.Serialize(SceneVideoLoop.State(run).Clips[0]));
+    }
+
+    [Fact]
+    public async Task OllamaSceneVideoPlanner_ReviseVisualPrompt_sends_critic_review_camera_motion_and_creator_notes()
+    {
+        var capturedRequest = "";
+        var handler = new CaptureHandler(body =>
+        {
+            capturedRequest = body;
+            return """{"prompt":"Begin in a gentle slow pan-left carrying momentum from the oven rack as Baker lifts the Sourdough onto the oak counter.","rationale":"Matches prior slow pan-left camera motion."}""";
+        });
+        var clients = new Moq.Mock<IHttpClientFactory>();
+        clients.Setup(c => c.CreateClient("SceneVideoPlanner")).Returns(() => new HttpClient(handler, false));
+        var ollamaPlanner = new OllamaSceneVideoPlanner(clients.Object);
+
+        var ws = new SceneWorkspace(
+            "ws-1", "Bread2Door", DateTimeOffset.UtcNow,
+            [new SceneEntity("e1", "Baker", "Character"), new SceneEntity("e2", "Sourdough", "Object")],
+            [],
+            [new ScenePromptRecord("run-1", "Baker rolls rack out.", "Clip 1", "test", 0, 0, DateTimeOffset.UtcNow, "Video", 15)]);
+        var clip1 = new SceneVideoClip
+        {
+            ShotId = "run-1",
+            Prompt = "Baker rolls rack out.",
+            DurationSeconds = 15,
+            Boundary = new("run-1", "run-1-1", DateTimeOffset.UtcNow, "vision", [13.5, 14.2, 14.9],
+                new("observed", "Oven open", "Slow pan-left across golden Sourdough", "Rack handle", "Rack rolled out", "Medium close-up",
+                    new("pan-left", "slowly panning left", "slow", "medium close-up", "Continue slow pan-left smoothly")),
+                15.0,
+                EndingCamera: new("pan-left", -0.08, 0.0, 0.0, "slow", 0.94, true)),
+        };
+        var clip2 = new SceneVideoClip { ShotId = "run-2", Prompt = "Static shot of Sourdough cooling on counter.", DurationSeconds = 15 };
+        var state = new SceneVideoState
+        {
+            Model = "qwen-test",
+            ExpectedSpeechLanguage = "none",
+            Current = 1,
+            Clips = [clip1, clip2],
+            Input = new("r-1", "ws-1", "Bread2Door promo. Use no spoken dialogue.", TotalSeconds: 30, ClipSeconds: 15),
+        };
+        var feedback = new SceneVisualRevisionContext(
+            "The first clip ends with a slow pan-left, while the second clip opens with a static shot.",
+            ["Camera movement discontinuity: static opening after slow pan-left"],
+            "Make the transition seamless and keep warm natural oven light");
+
+        var revised = await ollamaPlanner.ReviseVisualPromptAsync(ws, state, clip2, feedback, default);
+
+        Assert.Contains("gentle slow pan-left", revised);
+        using var outerDoc = JsonDocument.Parse(capturedRequest);
+        var userContent = outerDoc.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        Assert.Contains("visualReviewSummary", userContent);
+        Assert.Contains("Camera movement discontinuity", userContent);
+        Assert.Contains("Make the transition seamless and keep warm natural oven light", userContent);
+        Assert.Contains("priorCamera", userContent);
+        Assert.Contains("\"forbidSpeech\":true", userContent);
+    }
+
+    private sealed class CaptureHandler(Func<string, string> reply) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            return new(System.Net.HttpStatusCode.OK)
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { message = new { content = reply(body) } }),
+            };
+        }
+    }
+
     private sealed class Renderer : ISceneVideoRenderer
     {
         public List<string> ResetKeys = [];

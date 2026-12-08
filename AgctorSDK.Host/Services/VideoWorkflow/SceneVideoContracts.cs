@@ -30,6 +30,7 @@ public sealed class SceneVideoState
 {
     public StartSceneVideoRun Input { get; set; } = null!;
     public string Model { get; set; } = "";
+    public bool UsesRuntimeDefaultModel { get; set; }
     public int MaxAttempts { get; set; } = 3;
     public string Instructions { get; set; } = "";
     public string WorkspaceRevision { get; set; } = "";
@@ -73,10 +74,34 @@ public sealed class SceneVideoState
     public string ExpectedSpeechLanguage { get; set; } = "auto";
     /// <summary>Observed ending boundary of the immediately preceding clip in the film when continuing a story (Clip 1 of a continue run).</summary>
     public SceneBoundaryObservation? PriorFilmBoundary { get; set; }
+    /// <summary>Total clips in the existing Cynelo film when the project is prepared.</summary>
+    public int? FilmClipCount { get; set; }
+    /// <summary>Observed opening/camera anchor of the kept clip immediately following a mid-film replacement (e.g. Clip 2 when replacing Clip 1, or Clip 3 when replacing Clip 2).</summary>
+    public SceneFilmAnchor? NextFilmAnchor { get; set; }
     /// <summary>Entity IDs explicitly seeded from <see cref="StartSceneVideoRun.References"/> for this run.</summary>
     public List<string> StarterEntityIds { get; set; } = [];
     public bool ReferencesSeeded { get; set; }
+    /// <summary>Recent non-poll phase transitions (phase:current:reviewIndex) used to detect tight phase loops.</summary>
+    public List<string> RecentPhaseKeys { get; set; } = [];
+    /// <summary>Last exception signature (phase:type:reason) to short-circuit repeated identical non-transient failures.</summary>
+    public string? LastFailureSignature { get; set; }
+    /// <summary>Consecutive count of the same failure signature in the current phase.</summary>
+    public int RepeatedFailureCount { get; set; }
+    /// <summary>Consecutive failed status observations while waiting, used for exponential backoff.</summary>
+    public int WaitingObserveFailures { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SceneSetBlueprint>? VerifiedSetBlueprints { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SceneShotStaging>? VerifiedShotStagings { get; set; }
 }
+public sealed record SceneFilmAnchor(
+    int FilmSlot,
+    string? ShotId,
+    string? Prompt,
+    double? DurationSeconds,
+    SceneBoundaryState? ObservedState,
+    SceneCameraMotionEvidence? Camera,
+    string? Model = null);
 public sealed class SceneVideoClip
 {
     public string ShotId { get; set; } = "";
@@ -104,6 +129,9 @@ public sealed class SceneVideoClip
     public SceneBoundaryObservation? Boundary { get; set; }
     public bool BoundaryBypass { get; set; }
     public string? TransitionCorrection { get; set; }
+    /// <summary>Structured Visual Critic review + optional creator notes used by Planner during visual-revise.</summary>
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SceneVisualRevisionContext? VisualRevisionContext { get; set; }
     /// <summary>Creator words attached to “continue unverified”. They do not mark the ending observed.</summary>
     public string? BoundaryNote { get; set; }
     public int VisualRetries { get; set; }
@@ -141,10 +169,36 @@ public sealed class SceneVideoClip
     /// <summary>Multi-track audio (1..3) and speech (1..3) cues arranged by Audio Engineer from Visual Critic cues.</summary>
     public SceneClipTimelinePlan? TimelineCues { get; set; }
 }
+public sealed record SceneVisualRevisionContext(
+    string Summary,
+    IReadOnlyList<string> Concerns,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CreatorNotes = null);
 public sealed record SceneVideoPlan(IReadOnlyList<string> Clips, string? Question = null, IReadOnlyList<string>? Choices = null);
 public interface ISceneVideoPlanner
 {
     Task<SceneVideoPlan> PlanAsync(SceneWorkspace workspace, SceneVideoState state, IReadOnlyList<int> durations, CancellationToken ct);
+
+    /// <summary>
+    /// Rewrites a single clip's shot prompt using the Visual Critic's review and optional creator direction
+    /// so the regenerated take directly resolves visual/camera/continuity defects and improves visual quality.
+    /// </summary>
+    Task<string> ReviseVisualPromptAsync(
+        SceneWorkspace workspace,
+        SceneVideoState state,
+        SceneVideoClip clip,
+        SceneVisualRevisionContext feedback,
+        CancellationToken ct)
+    {
+        var directives = new List<string>();
+        if (!string.IsNullOrWhiteSpace(feedback.Summary)) directives.Add(feedback.Summary.Trim());
+        if (feedback.Concerns is { Count: > 0 })
+            directives.AddRange(feedback.Concerns.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()));
+        if (!string.IsNullOrWhiteSpace(feedback.CreatorNotes)) directives.Add(feedback.CreatorNotes.Trim());
+        if (directives.Count == 0) return Task.FromResult(clip.Prompt);
+        var addendum = " Visual and camera refinement: " + string.Join(" ", directives);
+        var combined = (clip.Prompt.Trim() + addendum).Trim();
+        return Task.FromResult(combined.Length <= 6000 ? combined : combined[..6000]);
+    }
 }
 
 /// <summary>A provider bridge must make EnsureAsync idempotent for the supplied key and identical inputs.</summary>
@@ -185,8 +239,8 @@ public sealed class SceneVideoOptions
     public int RenderTimeoutMinutes { get; set; } = 45;
     /// <summary>Maximum minutes to wait once the renderer finished and Cynelo is saving/processing the clip before prompting the user.</summary>
     public int FinalizingTimeoutMinutes { get; set; } = 5;
-    /// <summary>Must finish and checkpoint before the specialist's eight-minute mailbox timeout.</summary>
-    public double PlanCheckTimeoutSeconds { get; set; } = 360;
+    /// <summary>Must finish and checkpoint before the specialist's ten-minute mailbox timeout.</summary>
+    public double PlanCheckTimeoutSeconds { get; set; } = 420;
 }
 
 /// <summary>Idempotent story provisioning in the configured rendering studio; no media generation.</summary>
@@ -213,10 +267,24 @@ public sealed record SceneVideoEvidence(IReadOnlyList<string> Frames, string? Pr
     SceneMotionSummary? EndingMotion = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? OpeningCamera = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? EndingCamera = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? PreviousEndingCamera = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? PreviousEndingCamera = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NextFrame = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool NextExpected = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? NextOpening = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? NextOpeningCamera = null);
+public sealed record SceneAnchorEvidence(
+    int Slot,
+    double DurationSeconds,
+    string? Prompt,
+    string? SceneTakeId,
+    IReadOnlyList<string> Frames,
+    SceneBoundaryFrames? Opening = null,
+    SceneBoundaryFrames? Ending = null,
+    SceneCameraMotionEvidence? OpeningCamera = null,
+    SceneCameraMotionEvidence? EndingCamera = null);
 /// <summary>Frame-difference of the three ending stills. Not optical flow.</summary>
 public sealed record SceneMotionSummary(double Change, string Direction, bool Consistent);
-public sealed record SceneVideoProject(string ProjectId, bool? ContinuousMusic = null);
+public sealed record SceneVideoProject(string ProjectId, bool? ContinuousMusic = null, int? FilmClipCount = null);
 public sealed record SceneVideoDelivery(string VideoUrl);
 /// <summary>Idempotent studio operations, invoked only by leased specialist actors.</summary>
 public interface ISceneVideoProduction
@@ -238,6 +306,7 @@ public interface ISceneVideoProduction
     Task<IReadOnlyList<string>> NarrationModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["kokoro"]);
     Task<SceneSpeechReport> InspectSpeechAsync(string key, CancellationToken ct) => throw new NotSupportedException("Speech inspection is not configured.");
     Task<SceneCueFrames?> CueFramesAsync(string key, CancellationToken ct) => Task.FromResult<SceneCueFrames?>(null);
+    Task<SceneAnchorEvidence?> AnchorEvidenceAsync(string runId, string projectId, int filmSlot, string? continuityMedia, CancellationToken ct) => Task.FromResult<SceneAnchorEvidence?>(null);
     Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) => Task.CompletedTask;
 }
 public sealed record SceneCueTimeHint(double StartSeconds, double EndSeconds, double Strength = 0.8);
@@ -344,6 +413,8 @@ public interface ISceneAudioEngineer
 public interface ISceneVideoCritic
 {
     Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct);
+    Task<SceneBoundaryState?> InspectOpeningAsync(string? prompt, SceneBoundaryFrames opening, SceneCameraMotionEvidence? openingCamera, CancellationToken ct) =>
+        Task.FromResult<SceneBoundaryState?>(null);
     Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct) =>
         Task.FromResult(new SceneVisualCueReport([], "Visual cue timing was not configured."));
 }

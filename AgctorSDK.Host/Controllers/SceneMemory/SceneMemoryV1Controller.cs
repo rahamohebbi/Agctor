@@ -21,7 +21,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [ProducesResponseType(typeof(SceneMemoryCapabilitiesResponse), StatusCodes.Status200OK)]
     public ActionResult<SceneMemoryCapabilitiesResponse> Capabilities() => new SceneMemoryCapabilitiesResponse("1",
         ["Character", "Object", "Location"], false, 20,
-        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis", "director-audio"]);
+        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis", "director-audio", "shot-prompt-edit", "ai-fix"]);
 
     /// <summary>List connected stories in one external application/project namespace. The caller must authorize that namespace.</summary>
     [HttpGet("workspaces")]
@@ -160,6 +160,26 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [HttpDelete("workspaces/{workspaceId}/shots/{shotId}/events/{eventId}")]
     public Task<ActionResult<SceneTimelineResponse>> DeleteEvent(string workspaceId, string shotId, string eventId, PrepareSceneVideoRequest body, CancellationToken ct) => Run(async () =>
         SceneMemoryApiProjection.Timeline(await store.DeleteTimedEventAsync(workspaceId, shotId, eventId, body.ExpectedRevision, ct)));
+
+    /// <summary>Update a shot's saved script/prompt text in Scene Memory after a revision check.</summary>
+    [HttpPut("workspaces/{workspaceId}/shots/{shotId}/prompt")]
+    [ProducesResponseType(typeof(SceneTimelineResponse), StatusCodes.Status200OK)]
+    public Task<ActionResult<SceneTimelineResponse>> UpdateShotPrompt(string workspaceId, string shotId, UpdateShotPromptRequest body, CancellationToken ct) => Run(async () =>
+        SceneMemoryApiProjection.Timeline(await store.UpdateShotPromptAsync(workspaceId, shotId, body.ExpectedRevision, body.Prompt, ct)));
+
+    /// <summary>Interpret a creator's natural-language fix prompt into a reviewable Scene Memory, audio, and video plan.</summary>
+    [HttpPost("workspaces/{workspaceId}/ai-fix/plan")]
+    [ProducesResponseType(typeof(AiFixPlanResponse), StatusCodes.Status200OK)]
+    public Task<ActionResult<AiFixPlanResponse>> PlanAiFix(
+        string workspaceId,
+        AiFixPlanRequest body,
+        [FromServices] IHttpClientFactory? clients = null,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var workspace = await store.GetAsync(workspaceId, ct);
+        var defaultModel = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetDefaultModel();
+        return await SceneAiFixPlanner.PlanAsync(workspace, body, clients, defaultModel, ct);
+    }, "AI Fix planning timed out. No changes were saved.");
 
     /// <summary>Inspects timestamped clip frames and optional measured speech to persist timed dialogue and SFX events in Scene Memory.</summary>
     [HttpPost("workspaces/{workspaceId}/shots/{shotId}/analyze-cues")]
@@ -407,9 +427,102 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
         DirectorAudioRequest body,
         [FromServices] ISceneVideoCritic? critic = null,
         [FromServices] ISceneAudioEngineer? audio = null,
+        [FromServices] IHttpClientFactory? clients = null,
+        [FromServices] ISceneMusicComposerLlm? musicLlm = null,
         CancellationToken ct = default) => Run(
-        () => SceneDirectorAudioCoordinator.ExecuteAsync(store, critic, audio, workspaceId, body, ct),
+        () => SceneDirectorAudioCoordinator.ExecuteAsync(store, critic, audio, workspaceId, body, ct, clients, musicLlm),
         "Director audio arrangement timed out. No changes were saved.");
+
+    /// <summary>Composes one unified film-wide or multi-clip soundtrack via the Music Composer agent and persists film music into Scene Memory.</summary>
+    [HttpPost("workspaces/{workspaceId}/music/compose")]
+    [ProducesResponseType(typeof(ComposeFilmMusicResponse), StatusCodes.Status200OK)]
+    public Task<ActionResult<ComposeFilmMusicResponse>> ComposeFilmMusic(
+        string workspaceId,
+        ComposeFilmMusicRequest body,
+        [FromServices] IHttpClientFactory? clients = null,
+        [FromServices] ISceneMusicComposerLlm? musicLlm = null,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var workspace = await store.GetAsync(workspaceId, ct);
+        if (ScenePromptReducer.Revision(workspace) != body.ExpectedRevision)
+            throw new InvalidOperationException("Scene Memory changed. Refresh before composing film music.");
+
+        var shots = (workspace.Prompts ?? []).ToList();
+        var beats = new List<SceneMusicClipBeat>();
+        long cursorMs = 0;
+        if (body.Clips is { Count: > 0 })
+        {
+            foreach (var c in body.Clips.OrderBy(x => x.ClipSlot))
+            {
+                var shot = !string.IsNullOrWhiteSpace(c.ShotId)
+                    ? shots.FirstOrDefault(s => string.Equals(s.Id, c.ShotId, StringComparison.Ordinal))
+                    : (c.ClipSlot >= 1 && c.ClipSlot <= shots.Count ? shots[c.ClipSlot - 1] : null);
+                var durMs = Math.Max(1000L, (long)Math.Round(c.DurationSeconds * 1000.0));
+                beats.Add(new SceneMusicClipBeat(
+                    c.ClipSlot,
+                    shot?.Id ?? c.ShotId ?? $"clip-{c.ClipSlot}",
+                    !string.IsNullOrWhiteSpace(c.ShotName) ? c.ShotName!.Trim() : (shot?.Label ?? $"Clip {c.ClipSlot}"),
+                    cursorMs,
+                    durMs,
+                    shot?.Prompt ?? "",
+                    c.DialogueSummary,
+                    c.SfxSummary));
+                cursorMs += durMs;
+            }
+        }
+        else
+        {
+            for (var i = 0; i < shots.Count; i++)
+            {
+                var s = shots[i];
+                var durMs = Math.Max(1000L, (long)Math.Round((s.DurationSeconds ?? 15.0) * 1000.0));
+                beats.Add(new SceneMusicClipBeat(
+                    i + 1, s.Id, string.IsNullOrWhiteSpace(s.Label) ? $"Clip {i + 1}" : s.Label.Trim(),
+                    cursorMs, durMs, s.Prompt));
+                cursorMs += durMs;
+            }
+        }
+
+        var traceId = string.IsNullOrWhiteSpace(body.TraceRunId)
+            ? $"da-{Guid.NewGuid():N}"[..16]
+            : body.TraceRunId.Trim();
+        var traces = DirectorAudioTraceStore.Shared;
+        traces.Begin(traceId, "music", beats.Count, workspace.Name, body.Direction);
+        try
+        {
+            var model = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetDefaultModel();
+            var result = await SceneMusicComposer.ComposeAsync(
+                store,
+                workspaceId,
+                workspace,
+                beats,
+                body.StartMs,
+                body.DurationMs,
+                body.Direction,
+                body.UpdateSceneMemory,
+                clients,
+                model,
+                traceId,
+                ct,
+                musicLlm);
+            traces.Complete(traceId, "completed", result.Summary);
+            return new ComposeFilmMusicResponse(
+                SceneMemoryApiProjection.Timeline(result.Workspace),
+                result.Profile,
+                result.Cue,
+                result.CoveredClipSlots,
+                result.SavedToSceneMemory,
+                result.CreatedInSceneMemory,
+                result.UsedAi,
+                result.Summary,
+                traceId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            traces.Complete(traceId, "failed", ex.Message);
+            throw;
+        }
+    }, "Film music composition timed out. No changes were saved.");
 
     /// <summary>Live and completed trace events/active-calls for a Director Audio run.</summary>
     [HttpGet("director-audio/traces/{traceId}")]

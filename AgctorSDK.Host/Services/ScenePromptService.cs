@@ -72,7 +72,7 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             if (!_checkpoints.TryGetValue(key, out CheckpointEntry? found) || found == null)
             {
                 found = new();
-                _checkpoints.Set(key, found, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromMinutes(20) });
+                _checkpoints.Set(key, found, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromHours(2) });
             }
             entry = found;
         }
@@ -84,20 +84,45 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 new(1, [ScenePromptDiagnostics.Issue(prompt, "queue_timeout", "$",
                     "This request timed out while waiting for another preview of the same prompt. No changes were saved.",
                     suggestion: "Wait for the existing preview to finish or cancel it before retrying.")])]);
-        try
+        var resumedFromPart = entry.State.NextPart;
+        var resumedContinuity = entry.State.ContinuityChecked;
+        static bool IsTimeoutFailure(ScenePromptInterpretationException error) =>
+            error.Attempts.SelectMany(a => a.Issues).Any(i => i.Code.EndsWith("timeout", StringComparison.Ordinal));
+        Task<ScenePromptExtraction> RunWithRemainingBudgetAsync()
         {
             var remaining = new ScenePromptRuntimeOptions { PartCharacters = _options.PartCharacters,
                 CallTimeoutSeconds = _options.CallTimeoutSeconds, TotalTimeoutSeconds = Math.Max(1, totalSeconds - waiting.Elapsed.TotalSeconds) };
-            return await ScenePromptPipeline.RunAsync(workspace, prompt, model, remaining, progress,
+            return ScenePromptPipeline.RunAsync(workspace, prompt, model, remaining, progress,
                 (staged, part, previous, number, total, token) =>
                     InterpretPartAsync(staged, part.Text, model, previous, number, total, progress, token), ct, entry.State,
                 (staged, token) => InterpretPartAsync(staged, prompt, model, "", 0, 0, progress, token, continuity: true));
+        }
+        try
+        {
+            try
+            {
+                return await RunWithRemainingBudgetAsync();
+            }
+            catch (ScenePromptInterpretationException ex) when (
+                resumedFromPart > 0 &&
+                entry.State.NextPart == resumedFromPart &&
+                entry.State.ContinuityChecked == resumedContinuity &&
+                !IsTimeoutFailure(ex))
+            {
+                // A resumed checkpoint stalled on the exact same section with a semantic/validation error,
+                // meaning earlier checked sections likely staged conflicting state. Clear the poisoned checkpoint
+                // and retry cleanly from section 0 instead of looping forever.
+                logger?.LogWarning("Resumed scene checkpoint stalled at section {Section} with validation error; clearing checkpoint and retrying cleanly from start.", resumedFromPart + 1);
+                entry.State.Clear();
+                progress?.Report(new("resuming", 1, 0, 0, "Earlier checked sections conflicted with this section. Restarting this shot cleanly."));
+                return await RunWithRemainingBudgetAsync();
+            }
         }
         catch (ScenePromptInterpretationException ex) when (entry.State.NextPart > 0)
         {
             throw new ScenePromptInterpretationException(ex.Message, model, prompt, ex.Attempts.Select(a => a with {
                 Issues = a.Issues.Select(i => i with { Suggestion = i.Suggestion +
-                    " Checked sections are kept in memory for up to 20 minutes. Preview the unchanged prompt with the same model to resume; changing the scene, prompt or model starts fresh." }).ToArray()
+                    " Checked sections are kept in memory for up to 2 hours. Preview the unchanged prompt with the same model to resume; changing the scene, prompt or model starts fresh." }).ToArray()
             }).ToArray());
         }
         finally
@@ -106,7 +131,7 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             // Refresh expiry after a long attempt. This is scratch work, never a write to the scene store.
             lock (_checkpointLock)
                 if (_checkpoints.TryGetValue(key, out CheckpointEntry? current) && ReferenceEquals(current, entry))
-                    _checkpoints.Set(key, entry, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromMinutes(20) });
+                    _checkpoints.Set(key, entry, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromHours(2) });
         }
     }
 
@@ -291,12 +316,14 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 {
                     using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat", new
                     {
-                        model, stream = false, think = false, format = schema,
+                        model, stream = false, think = false, keep_alive = "10m", format = schema,
                         messages,
                         // Chat-model defaults may discourage repetition, which is harmful for repeated JSON keys,
                         // existing entity IDs and the same relationship on multiple characters.
-                        options = new { temperature = 0, repeat_penalty = 1, presence_penalty = 0, frequency_penalty = 0,
-                            num_ctx = context.Length < 12000 && attempt == 0 ? 8192 : 16384, num_predict = 3000 }
+                        // Keep num_ctx fixed at 16384 (matching all other AGCTOR planners) so Ollama never kills
+                        // and cold-reloads llama-server between initial extraction and coverage/repair passes.
+                        options = new { temperature = validationRepairs == 0 ? 0.0 : 0.15, repeat_penalty = 1, presence_penalty = 0, frequency_penalty = 0,
+                            num_ctx = 16384, num_predict = 3000 }
                     }, call.Token);
                     if (!response.IsSuccessStatusCode)
                         throw new HttpRequestException($"Ollama could not interpret this prompt (HTTP {(int)response.StatusCode}). Choose an installed chat model that supports structured output.");
@@ -399,6 +426,9 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                     Keep named characters distinct. Separate matching swords carried by different characters are distinct Objects.
                     Only Object held_by Character is valid. Restraint is character stuck_in object or restrained_by entity.
                     Relationships use subject and target refs; attributes use value and an empty target.
+                    Placement relations (located_at, in, on) REQUIRE a declared Location or Object entity ref in target—NEVER put plain-text phrases like "near the cave entrance" into located_at/in/on; either declare the Location/Object first or use a descriptive attribute like position or location_note with value.
+                    Possession aliases (has, holds, holding, carries, carrying, held_by) ONLY link a declared Object to a Character—never use them for traits, body parts, feelings, or undeclared items.
+                    status=destroyed applies ONLY to Object or Location; for defeated or killed Characters (including monsters/dragons) use life_state=dead or condition=defeated.
                     Do not output a change whose property is "action". Represent what happened in events instead:
                     description preserves the verb, participants identifies all involved entities, evidence quotes the
                     original prompt exactly, mode is occurred, ongoing, intended, hypothetical or negated.

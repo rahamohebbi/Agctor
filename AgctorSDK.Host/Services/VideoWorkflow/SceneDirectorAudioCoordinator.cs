@@ -18,7 +18,9 @@ public static class SceneDirectorAudioCoordinator
         ISceneAudioEngineer? audio,
         string workspaceId,
         DirectorAudioRequest body,
-        CancellationToken ct)
+        CancellationToken ct,
+        IHttpClientFactory? clients = null,
+        ISceneMusicComposerLlm? musicLlm = null)
     {
         var workspace = await store.GetAsync(workspaceId, ct);
         if (ScenePromptReducer.Revision(workspace) != body.ExpectedRevision)
@@ -67,6 +69,86 @@ public static class SceneDirectorAudioCoordinator
         var notices = new List<string>();
         var usedFallbackForAny = false;
 
+        // Unified Film-Wide Music Phase: when music is requested ("all" or "music"), ask the dedicated
+        // Music Composer agent to compose ONE unified film-length soundtrack (saving/updating Scene Memory
+        // so future iterations reuse it) instead of 4 disconnected per-clip music pieces.
+        var unifiedMusicHandled = false;
+        SceneMusicCompositionResult? unifiedMusicResult = null;
+        var shouldComposeUnifiedMusic = mode == "music" || (wantMusic && body.MusicAvailable);
+        if (shouldComposeUnifiedMusic)
+        {
+            var musicBeats = new List<SceneMusicClipBeat>(clipCount);
+            long cursorMs = 0;
+            foreach (var mc in orderedClips)
+            {
+                var mShot = workspace.Prompts?.SingleOrDefault(p => p.Id == mc.ShotId)
+                    ?? throw new KeyNotFoundException($"Shot '{mc.ShotId}' was not found in this story.");
+                var mLabel = string.IsNullOrWhiteSpace(mShot.Label) ? $"Clip {mc.ClipSlot}" : mShot.Label.Trim();
+                var mDurMs = Math.Max(1000L, (long)Math.Round(mc.DurationSeconds * 1000.0));
+                var mDlg = string.IsNullOrWhiteSpace(mc.ExpectedDialogue)
+                    ? string.Join(" ", SceneNativeSpeech.Lines(mShot.Prompt))
+                    : mc.ExpectedDialogue.Trim();
+                if (SceneNativeSpeech.IsPlaceholderSpeechText(mDlg)) mDlg = "";
+                var mSfx = mc.ExpectedSfx is { Count: > 0 }
+                    ? string.Join("; ", mc.ExpectedSfx.Where(s => !string.IsNullOrWhiteSpace(s)).Take(4))
+                    : null;
+                musicBeats.Add(new SceneMusicClipBeat(
+                    mc.ClipSlot, mc.ShotId, mLabel, cursorMs, mDurMs, mShot.Prompt,
+                    string.IsNullOrWhiteSpace(mDlg) ? null : mDlg, mSfx));
+                cursorMs += mDurMs;
+            }
+
+            var directorMentionsMusic = !string.IsNullOrWhiteSpace(body.DirectorNote)
+                && (mode == "music"
+                    || body.DirectorNote.Contains("music", StringComparison.OrdinalIgnoreCase)
+                    || body.DirectorNote.Contains("soundtrack", StringComparison.OrdinalIgnoreCase)
+                    || body.DirectorNote.Contains("score", StringComparison.OrdinalIgnoreCase)
+                    || body.DirectorNote.Contains("instrumental", StringComparison.OrdinalIgnoreCase));
+
+            unifiedMusicResult = await SceneMusicComposer.ComposeAsync(
+                store,
+                workspaceId,
+                workspace,
+                musicBeats,
+                requestedStartMs: null,
+                requestedDurationMs: null,
+                direction: directorMentionsMusic ? body.DirectorNote : null,
+                forceUpdateMemory: directorMentionsMusic,
+                clients: clients,
+                model: model,
+                traceId: traceId,
+                ct: ct,
+                musicLlm: musicLlm);
+            workspace = unifiedMusicResult.Workspace;
+            previousMusicDescription = unifiedMusicResult.Profile.MusicPrompt;
+            plannedCues.Add(unifiedMusicResult.Cue);
+            unifiedMusicHandled = true;
+
+            if (mode == "music")
+            {
+                foreach (var b in musicBeats)
+                {
+                    clipSummaries.Add(new DirectorAudioClipSummary(
+                        b.ClipSlot,
+                        b.ShotId,
+                        b.ShotName,
+                        CueCount: 1,
+                        AgentSteps: [unifiedMusicResult.Summary],
+                        Summary: $"Covered by unified soundtrack '{unifiedMusicResult.Profile.Theme}'."));
+                }
+                completedTrace = true;
+                traces.Complete(traceId, "completed", unifiedMusicResult.Summary);
+                return new DirectorAudioResponse(
+                    SceneMemoryApiProjection.Timeline(workspace),
+                    mode,
+                    clipSummaries,
+                    plannedCues,
+                    unifiedMusicResult.Summary,
+                    notices,
+                    TraceRunId: traceId);
+            }
+        }
+
         // Phase 1: Run all Visual Critic inspections together before Audio Engineer calls so Ollama keeps
         // the vision model resident in VRAM instead of swapping models 2N times between clips.
         var visualCuesBySlot = new Dictionary<int, SceneVisualCueReport>();
@@ -77,6 +159,8 @@ public static class SceneDirectorAudioCoordinator
             var vCanonical = string.IsNullOrWhiteSpace(vClip.ExpectedDialogue)
                 ? string.Join(" ", SceneNativeSpeech.Lines(vShot.Prompt))
                 : vClip.ExpectedDialogue.Trim();
+            if (SceneNativeSpeech.IsPlaceholderSpeechText(vCanonical))
+                vCanonical = "";
             var vHasMeasured = vClip.MeasuredSpeechStartSeconds is { } vWs && vClip.MeasuredSpeechEndSeconds is { } vWe && vWe > vWs;
             if (mode == "speech" && string.IsNullOrWhiteSpace(vCanonical) && !vHasMeasured)
                 continue;
@@ -184,6 +268,8 @@ public static class SceneDirectorAudioCoordinator
             var canonicalDialogue = string.IsNullOrWhiteSpace(clip.ExpectedDialogue)
                 ? string.Join(" ", SceneNativeSpeech.Lines(shot.Prompt))
                 : clip.ExpectedDialogue.Trim();
+            if (SceneNativeSpeech.IsPlaceholderSpeechText(canonicalDialogue))
+                canonicalDialogue = "";
             var hasMeasuredWindow = clip.MeasuredSpeechStartSeconds is { } ws0 && clip.MeasuredSpeechEndSeconds is { } we0 && we0 > ws0;
             var measuredTranscript = (clip.MeasuredSpeechTranscript ?? "").Trim();
             var whisperMatchesCanonical = hasMeasuredWindow && !string.IsNullOrWhiteSpace(canonicalDialogue)
@@ -285,13 +371,14 @@ public static class SceneDirectorAudioCoordinator
             SceneClipTimelinePlan? arranged = null;
             if (audio != null)
             {
+                var perClipMode = unifiedMusicHandled && mode == "all" ? "both" : mode;
                 var ctx = new SceneDirectorClipContext(
                     StoryPrompt: workspace.Name,
                     ClipPrompt: shot.Prompt,
                     ClipSlot: clip.ClipSlot,
                     ClipCount: clipCount,
                     DurationSeconds: durationSec,
-                    Mode: mode,
+                    Mode: perClipMode,
                     DirectorNote: body.DirectorNote,
                     VisualCues: visualCues,
                     MeasuredSpeech: measuredSpeech,
@@ -302,8 +389,8 @@ public static class SceneDirectorAudioCoordinator
                     AssignedSpeakerVoices: new Dictionary<string, string>(assignedSpeakerVoices, StringComparer.OrdinalIgnoreCase),
                     ExpectedSpeechText: string.IsNullOrWhiteSpace(canonicalDialogue) ? null : canonicalDialogue,
                     PreviousMusicDescription: previousMusicDescription,
-                    ContinuousMusic: wantMusic,
-                    MusicAvailable: body.MusicAvailable,
+                    ContinuousMusic: wantMusic && !unifiedMusicHandled,
+                    MusicAvailable: body.MusicAvailable && !unifiedMusicHandled,
                     ExpectedSfx: clip.ExpectedSfx);
                 var aeEx = traces.StartCall(traceId, "Director", "Audio Engineer", "agent", "agent", "arrange", $"Arrange Clip {clip.ClipSlot}", $"Audio Engineer curating {mode} tracks for Clip {clip.ClipSlot} ({shotLabel}).");
                 var llmEx = traces.StartCall(traceId, "Audio Engineer", "Ollama", "agent", "llm", "arrange", $"Model {model}", $"Calling Ollama ({model}) for Clip {clip.ClipSlot} audio plan.", toDetail: model);
@@ -346,15 +433,31 @@ public static class SceneDirectorAudioCoordinator
             var maxMs = Math.Max(1000L, durationSec * 1000L);
             var whisperDelivery = $"{body.DirectorNote} {shot.Prompt}".Contains("whisper", StringComparison.OrdinalIgnoreCase);
 
+            var measuredUsable = measuredSpeech != null
+                && !string.Equals(measuredSpeech.Status, "uncertain", StringComparison.OrdinalIgnoreCase)
+                && measuredSpeech.Issues is not { Count: > 0 }
+                && !SceneNativeSpeech.IsPlaceholderSpeechText(measuredSpeech.Transcript);
+            var clipAllowsSpeech = wantSpeech && (!string.IsNullOrWhiteSpace(canonicalDialogue) || measuredUsable || SceneNativeSpeech.HasExplicitSpokenLines(body.DirectorNote));
+
             var finalClipCues = new List<SceneTimelineCue>();
             foreach (var c in arranged.Cues)
             {
                 var trackKind = string.Equals(c.TrackKind, "speech", StringComparison.OrdinalIgnoreCase) ? "speech" : "audio";
-                if (trackKind == "speech" && !wantSpeech) continue;
+                if (trackKind == "speech")
+                {
+                    if (!clipAllowsSpeech) continue;
+                    var rawSpeechText = string.IsNullOrWhiteSpace(c.Prompt) ? c.Label : c.Prompt;
+                    if (SceneNativeSpeech.IsPlaceholderSpeechText(rawSpeechText)) continue;
+                    if (finalClipCues.Any(existing =>
+                        existing.TrackKind == "speech"
+                        && Math.Abs(existing.StartMs - c.StartMs) <= 500
+                        && string.Equals((existing.Prompt ?? existing.Label).Trim(), rawSpeechText.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                }
                 if (trackKind == "audio")
                 {
                     var isMusic = string.Equals(c.Kind, "music", StringComparison.OrdinalIgnoreCase) || string.Equals(c.Kind, "original-bed", StringComparison.OrdinalIgnoreCase);
-                    if (isMusic && !wantMusic) continue;
+                    if (isMusic && (!wantMusic || unifiedMusicHandled)) continue;
                     if (!isMusic && !wantSfx) continue;
                     if (!isMusic && OllamaSceneAudioEngineer.LooksLikeSilentCameraDirection($"{c.Prompt} {c.Label}"))
                         continue;
@@ -463,7 +566,9 @@ public static class SceneDirectorAudioCoordinator
             var smSw = Stopwatch.StartNew();
             if (wantSpeech)
             {
-                var dlgCue = finalClipCues.FirstOrDefault(c => c.TrackKind == "speech" && !string.IsNullOrWhiteSpace(c.Prompt));
+                var dlgCue = clipAllowsSpeech
+                    ? finalClipCues.FirstOrDefault(c => c.TrackKind == "speech" && !SceneNativeSpeech.IsPlaceholderSpeechText(c.Prompt))
+                    : null;
                 if (dlgCue != null)
                 {
                     var dlgEnd = Math.Clamp(dlgCue.StartMs + Math.Max(250, dlgCue.DurationMs), dlgCue.StartMs + 250, maxMs);
@@ -484,6 +589,18 @@ public static class SceneDirectorAudioCoordinator
                         Dialogue: dlgCue.Prompt!.Length > 4000 ? dlgCue.Prompt[..4000] : dlgCue.Prompt);
                     workspace = await store.SaveTimedEventAsync(workspaceId, clip.ShotId, ScenePromptReducer.Revision(workspace), dlgEv, ct);
                     savedDialogueCount++;
+                }
+                else
+                {
+                    // Clean up any stale placeholder dialogue event (e.g. "None") previously saved on a silent shot.
+                    var currentShot = workspace.Prompts?.SingleOrDefault(p => p.Id == clip.ShotId);
+                    var bogusDlgIds = (currentShot?.TimedEvents ?? [])
+                        .Where(e => string.Equals(e.Kind, "dialogue", StringComparison.OrdinalIgnoreCase)
+                            && SceneNativeSpeech.IsPlaceholderSpeechText(e.Dialogue))
+                        .Select(e => e.Id)
+                        .ToArray();
+                    foreach (var oldId in bogusDlgIds)
+                        workspace = await store.DeleteTimedEventAsync(workspaceId, clip.ShotId, oldId, ScenePromptReducer.Revision(workspace), ct);
                 }
             }
 

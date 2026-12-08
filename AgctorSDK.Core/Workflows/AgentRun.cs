@@ -29,11 +29,19 @@ public sealed class AgentRun
     public JsonElement State { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AgentActiveCall>? ActiveCalls { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InterveneRequested { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PeerRunId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PeerScenarioId { get; set; }
     public bool IsTerminal => Status is "completed" or "cancelled" or "failed";
 }
 
 public sealed record AgentChoice(string Id, string Label,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Disabled = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Disabled = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Recommended = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RecommendationReason = null);
 public sealed record AgentQuestion(string Id, string Kind, string Prompt, IReadOnlyList<AgentChoice> Choices,
     bool AllowFreeText = true,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Code = null);
@@ -61,6 +69,10 @@ public interface IAgentRunStore
     Task ActivityAsync(AgentRunLease lease, string agent, string message, CancellationToken ct = default, AgentMessageRoute? route = null);
     Task<AgentRun> ReplyAsync(string id, long revision, AgentReply reply, CancellationToken ct = default);
     Task<AgentRun> CancelAsync(string id, CancellationToken ct = default);
+    Task<AgentRun> RequestInterventionAsync(string id, string? note = null, CancellationToken ct = default) =>
+        throw new NotSupportedException("Intervention requests are not supported by this store.");
+    Task<PendingIntervention?> ConsumeInterventionAsync(string id, CancellationToken ct = default) =>
+        Task.FromResult<PendingIntervention?>(null);
     Task<AgentRunGraph> GraphAsync(string id, CancellationToken ct = default);
     Task<IReadOnlyList<AgentRunEvent>> EventsAsync(string id, long after = 0, CancellationToken ct = default);
 }

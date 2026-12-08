@@ -30,6 +30,7 @@ public static class SceneMemoryApiProjection
                 w.History.Where(f => f.IsEvent && f.PromptId == p.Id).ToArray(), after.Values.Where(f => !f.Removed).ToArray(), SceneShotDesigns.Review(w, p.Id),
                 SceneVideoPromptBuilder.Participants(w, p.Id), p.TimedEvents ?? []);
         }).ToArray();
-        return new(w.Id, ScenePromptReducer.Revision(w), w.Entities, shots);
+        return new(w.Id, ScenePromptReducer.Revision(w), w.Entities, shots,
+            AgctorSDK.Host.Services.VideoWorkflow.SceneMusicMemory.Read(w));
     }
 }

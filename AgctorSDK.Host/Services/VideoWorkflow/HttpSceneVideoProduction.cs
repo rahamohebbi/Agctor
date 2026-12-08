@@ -49,6 +49,16 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
         try { return await Send<SceneCueFrames>(HttpMethod.Get, $"jobs/{Uri.EscapeDataString(key)}/cue-frames", null, ct); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) { return null; }
     }
+    public async Task<SceneAnchorEvidence?> AnchorEvidenceAsync(string runId, string projectId, int filmSlot, string? continuityMedia, CancellationToken ct)
+    {
+        try
+        {
+            var path = $"sequences/{Uri.EscapeDataString(runId)}/anchor-evidence?projectId={Uri.EscapeDataString(projectId)}&slot={filmSlot}"
+                + (string.IsNullOrWhiteSpace(continuityMedia) ? "" : $"&continuityMedia={Uri.EscapeDataString(continuityMedia)}");
+            return await Send<SceneAnchorEvidence>(HttpMethod.Get, path, null, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) { return null; }
+    }
     public async Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct)
     {
         try { await Send<JsonElement>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/timeline", request, ct); }

@@ -27,6 +27,12 @@ public sealed partial class SqliteSceneMemoryStore : ISceneMemoryStore
         using var command = connection.CreateCommand();
         command.CommandText = "CREATE TABLE IF NOT EXISTS scene_boundaries (workspace_id TEXT NOT NULL, shot_id TEXT NOT NULL, render_key TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(workspace_id, shot_id, render_key))";
         command.ExecuteNonQuery();
+        command.CommandText = "CREATE TABLE IF NOT EXISTS scene_set_blueprints (workspace_id TEXT NOT NULL, location_entity_id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(workspace_id, location_entity_id))";
+        command.ExecuteNonQuery();
+        command.CommandText = "CREATE TABLE IF NOT EXISTS scene_entity_spatial_profiles (workspace_id TEXT NOT NULL, entity_id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(workspace_id, entity_id))";
+        command.ExecuteNonQuery();
+        command.CommandText = "CREATE TABLE IF NOT EXISTS scene_shot_stagings (workspace_id TEXT NOT NULL, shot_id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(workspace_id, shot_id))";
+        command.ExecuteNonQuery();
         command.CommandText = "CREATE TABLE IF NOT EXISTS scene_workspaces (id TEXT PRIMARY KEY, document TEXT NOT NULL)";
         command.ExecuteNonQuery();
         command.CommandText = """
@@ -178,6 +184,26 @@ public sealed partial class SqliteSceneMemoryStore : ISceneMemoryStore
             if (resolvedDuration.HasValue && prompts[index].TimedEvents?.Any(e => e.Status == "planned" && e.Timing.EndSeconds > (decimal)resolvedDuration.Value) == true)
                 throw new ArgumentException("This duration would cut off a planned timed event. Adjust its timing first.");
             prompts[index] = prompts[index] with { SceneLabel = sceneLabel, Label = shotLabel, DurationSeconds = durationSeconds };
+            return workspace with { Prompts = prompts };
+        }, cancellationToken);
+    }
+
+    public Task<SceneWorkspace> UpdateShotPromptAsync(string workspaceId, string shotId, string expectedRevision,
+        string prompt, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+            throw new ArgumentException("Shot prompt cannot be empty.");
+        var cleaned = prompt.Trim();
+        if (cleaned.Length > 12000)
+            throw new ArgumentException("Shot prompt must be at most 12,000 characters.");
+        return ChangeAsync(workspaceId, workspace =>
+        {
+            if (ScenePromptReducer.Revision(workspace) != expectedRevision)
+                throw new InvalidOperationException("Scene Memory changed. Refresh and review before updating this shot.");
+            var prompts = (workspace.Prompts ?? Array.Empty<ScenePromptRecord>()).ToArray();
+            var index = Array.FindIndex(prompts, p => p.Id == shotId);
+            if (index < 0) throw new KeyNotFoundException("Shot not found in this workspace.");
+            prompts[index] = prompts[index] with { Prompt = cleaned };
             return workspace with { Prompts = prompts };
         }, cancellationToken);
     }

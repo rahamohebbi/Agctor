@@ -77,4 +77,104 @@ public sealed class SceneNativeSpeechTests
         Assert.Equal("Stay here.",SceneNativeSpeech.Expected(clip));
         Assert.True(("All human speech must be intelligible English. Do not invent extra dialogue. "+SceneNativeSpeech.Direction+" Creator's audio correction: "+new string('x',2000)).Length<=2400);
     }
+
+    [Fact]
+    public void No_spoken_dialogue_with_style_only_voiceover_notes_does_not_request_speech()
+    {
+        const string bread2DoorPrompt = """
+            Create a 60-second Bread2Door promo for independent bakery owners in Orange County.
+            0-5 seconds: Track back slowly as Baker rolls the rack out.
+            Use warm natural light, restrained color, and steady camera movement.
+            Keep the voiceover clear and centered. Run one continuous music bed after the opening,
+            with ambience low under the narration and brief sound details in the pauses.
+            Use no spoken dialogue in the scenes. Caption the full narration.
+            """;
+
+        Assert.False(SceneNativeSpeech.HasExplicitSpokenLines(bread2DoorPrompt));
+        Assert.False(SceneNativeSpeech.RequestsSpeech(bread2DoorPrompt));
+    }
+
+    [Fact]
+    public void Explicit_quoted_narration_still_requests_speech_even_with_no_onscreen_dialogue()
+    {
+        const string prompt = "Use no spoken dialogue in the scenes. Narration: \"Fresh sourdough baked before dawn.\"";
+        Assert.True(SceneNativeSpeech.HasExplicitSpokenLines(prompt));
+        Assert.True(SceneNativeSpeech.RequestsSpeech(prompt));
+    }
+
+    [Fact]
+    public async Task Ai_fix_planner_removes_unwanted_speech_and_updates_clip_script_cleanly()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "agctor-aifix-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new AgctorSDK.Core.SceneMemory.SqliteSceneMemoryStore(Path.Combine(dir, "scene.db"));
+            var ws = await store.CreateAsync("Bread2Door");
+            var rev = AgctorSDK.Core.SceneMemory.ScenePromptReducer.Revision(ws);
+            var preview = new AgctorSDK.Core.SceneMemory.ScenePromptPreview(
+                "shot-1", rev, "Baker rolls sourdough rack out.", "Clip 1", "test",
+                new([], [], [], []), DurationSeconds: 15);
+            ws = await store.ApplyPromptAsync(ws.Id, preview);
+            var rev2 = AgctorSDK.Core.SceneMemory.ScenePromptReducer.Revision(ws);
+
+            // UpdateShotPromptAsync updates saved prompt text after revision check.
+            ws = await store.UpdateShotPromptAsync(ws.Id, "shot-1", rev2, "Baker places sourdough on oak counter.");
+            Assert.Equal("Baker places sourdough on oak counter.", ws.Prompts!.Single().Prompt);
+
+            // AI Fix planner fallback removes speech from Scene Memory & clears timeline without triggering video render.
+            var noSpeechPlan = await SceneAiFixPlanner.PlanAsync(
+                ws,
+                new AgctorSDK.Host.Models.SceneMemory.AiFixPlanRequest("Remove all speech from Scene Memory and clear the speech track."),
+                clients: null,
+                defaultModel: "",
+                CancellationToken.None);
+            Assert.Contains(noSpeechPlan.SceneMemoryEdits, e => e.Action == "delete-dialogue");
+            Assert.Contains(noSpeechPlan.TimelineActions, a => a.Action == "clear-speech" && a.StripVocals);
+            Assert.Empty(noSpeechPlan.VideoActions);
+
+            // AI Fix planner fallback plans script update + anchored clip regeneration when video is requested.
+            var videoPlan = await SceneAiFixPlanner.PlanAsync(
+                ws,
+                new AgctorSDK.Host.Models.SceneMemory.AiFixPlanRequest(
+                    "Update Clip 1 script and regenerate Clip 1 video showing golden steam rising.",
+                    ClipSlot: 1,
+                    Clips: [new(1, 15, "shot-1", "Clip 1"), new(2, 15, null, "Clip 2")]),
+                clients: null,
+                defaultModel: "",
+                CancellationToken.None);
+            Assert.Contains(videoPlan.SceneMemoryEdits, e => e.Action == "update-shot-prompt" && e.ClipSlot == 1);
+            var vid = Assert.Single(videoPlan.VideoActions);
+            Assert.Equal(1, vid.ClipSlot);
+            Assert.True(vid.KeepLaterClips);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("   ", true)]
+    [InlineData("None", true)]
+    [InlineData("none", true)]
+    [InlineData("Baker: None", true)]
+    [InlineData("Clip 1 · Baker: None", true)]
+    [InlineData("None None", true)]
+    [InlineData("(none)", true)]
+    [InlineData("[N/A]", true)]
+    [InlineData("Silent", true)]
+    [InlineData("No dialogue.", true)]
+    [InlineData("No spoken dialogue", true)]
+    [InlineData("...", true)]
+    [InlineData("Fresh sourdough is ready.", false)]
+    [InlineData("None of the loaves burned.", false)]
+    [InlineData("No.", false)]
+    [InlineData("Hello", false)]
+    public void IsPlaceholderSpeechText_rejects_placeholder_tokens_and_preserves_real_speech(string? text, bool expectedPlaceholder)
+    {
+        Assert.Equal(expectedPlaceholder, SceneNativeSpeech.IsPlaceholderSpeechText(text));
+    }
 }

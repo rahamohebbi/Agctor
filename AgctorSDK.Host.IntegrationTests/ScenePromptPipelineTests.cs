@@ -467,4 +467,104 @@ public sealed class ScenePromptPipelineTests
                     return Task.FromResult(Nothing());
                 }, stop.Token));
     }
+
+    [Fact]
+    public async Task Interpreter_keeps_num_ctx_consistent_across_passes_and_raises_temperature_only_for_repairs()
+    {
+        var handler = new OptionsCapturingHandler();
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(OllamaScenePromptInterpreter.ClientName))
+            .Returns(() => new HttpClient(handler, false));
+        using var interpreter = new OllamaScenePromptInterpreter(factory.Object);
+
+        await interpreter.InterpretAsync(Empty(), "Maya waves.", "gemma4:latest", default);
+
+        // Attempt 1 (invalid JSON -> triggers repair), Attempt 2 (valid -> triggers coverage review), Attempt 3 (valid coverage).
+        Assert.Equal(3, handler.NumCtxValues.Count);
+        Assert.All(handler.NumCtxValues, ctx => Assert.Equal(16384, ctx));
+        Assert.All(handler.KeepAlives, ka => Assert.Equal("10m", ka));
+        Assert.Equal(0.0, handler.Temperatures[0]);
+        Assert.True(handler.Temperatures[1] > 0.0);
+    }
+
+    private sealed class OptionsCapturingHandler : HttpMessageHandler
+    {
+        public List<int> NumCtxValues { get; } = [];
+        public List<double> Temperatures { get; } = [];
+        public List<string?> KeepAlives { get; } = [];
+        private int _calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            KeepAlives.Add(body.TryGetProperty("keep_alive", out var ka) ? ka.GetString() : null);
+            var opts = body.GetProperty("options");
+            NumCtxValues.Add(opts.GetProperty("num_ctx").GetInt32());
+            Temperatures.Add(opts.GetProperty("temperature").GetDouble());
+
+            var payload = ++_calls == 1
+                // First attempt intentionally fails validation (unknown subject) to exercise repair pass.
+                ? "{\"entities\":[],\"changes\":[{\"subject\":\"missing_ref\",\"property\":\"mood\",\"value\":\"happy\",\"evidence\":\"source_1\"}],\"events\":[],\"questions\":[]}"
+                : "{\"entities\":[],\"changes\":[],\"events\":[],\"questions\":[]}";
+            return new(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { message = new { content = payload } })
+            };
+        }
+    }
+
+    [Fact]
+    public async Task Stalled_resumed_checkpoint_auto_clears_and_succeeds_from_section_zero()
+    {
+        var handler = new PoisonedCheckpointHandler();
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(OllamaScenePromptInterpreter.ClientName))
+            .Returns(() => new HttpClient(handler, false));
+        using var interpreter = new OllamaScenePromptInterpreter(factory.Object);
+        var workspace = Empty();
+        var prompt = new string('a', 300) + ". " + new string('b', 300) + ".";
+
+        // First call: section 1 succeeds (staging a bad entity), section 2 fails validation 3x -> checkpoint kept at NextPart=1.
+        await Assert.ThrowsAsync<ScenePromptInterpretationException>(() =>
+            interpreter.InterpretAsync(workspace, prompt, "gemma4:latest", default));
+        Assert.Equal(5, handler.Calls); // 2 calls for section 1 + 3 failed calls for section 2
+
+        // Second call (retry): resumes at section 2, fails validation 3x -> auto-clears poisoned checkpoint and succeeds cleanly from section 1!
+        var result = await interpreter.InterpretAsync(workspace, prompt, "gemma4:latest", default);
+        Assert.NotNull(result);
+        Assert.True(handler.FreshRestartObserved);
+    }
+
+    private sealed class PoisonedCheckpointHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        public bool FreshRestartObserved { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            var userMsg = body.GetProperty("messages")[1].GetProperty("content").GetString() ?? "";
+            Calls++;
+
+            // Calls 1-2: section 1 succeeds (introduces an entity so checkpoint NextPart becomes 1).
+            // Calls 3-5 (initial attempt on section 2) & Calls 6-8 (resumed attempt on section 2): fail validation!
+            // Calls 9+: after auto-reset, section 1 starts fresh (no "precedingSection" and prompt has 'aaaa...'), all succeed!
+            string payload;
+            if (Calls is >= 3 and <= 8)
+            {
+                payload = "{\"entities\":[],\"changes\":[{\"subject\":\"missing_ref\",\"property\":\"mood\",\"value\":\"bad\",\"evidence\":\"source_1\"}],\"events\":[],\"questions\":[]}";
+            }
+            else
+            {
+                if (Calls >= 9 && userMsg.Contains("aaaaaa", StringComparison.Ordinal))
+                    FreshRestartObserved = true;
+                payload = "{\"entities\":[],\"changes\":[],\"events\":[],\"questions\":[],\"factReviews\":{}}";
+            }
+
+            return new(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { message = new { content = payload } })
+            };
+        }
+    }
 }

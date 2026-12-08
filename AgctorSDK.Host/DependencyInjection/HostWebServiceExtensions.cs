@@ -57,10 +57,20 @@ public static class HostWebServiceExtensions
 
         services.Configure<Services.VideoWorkflow.SceneVideoOptions>(configuration.GetSection("Agctor:SceneVideo"));
         services.Configure<Services.VideoWorkflow.SceneVideoTopologyOptions>(configuration.GetSection("Agctor:SceneVideo:Topology"));
-        services.AddSingleton<AgctorSDK.Core.Workflows.IAgentRunStore>(_ => new AgctorSDK.Core.Workflows.SqliteAgentRunStore(
+        services.Configure<Services.Stage3DWorkflow.Stage3DOptions>(configuration.GetSection("Agctor:Stage3D"));
+        services.AddSingleton(_ => new AgctorSDK.Core.Workflows.SqliteAgentRunStore(
             configuration["Agctor:SceneVideo:StorePath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "agent-runs.db")));
+        services.AddSingleton<AgctorSDK.Core.Workflows.IAgentRunStore>(sp => sp.GetRequiredService<AgctorSDK.Core.Workflows.SqliteAgentRunStore>());
+        services.AddSingleton<AgctorSDK.Core.Workflows.IGraphBridge>(sp => sp.GetRequiredService<AgctorSDK.Core.Workflows.SqliteAgentRunStore>());
         services.AddHttpClient("SceneVideoPlanner", client => client.Timeout = Timeout.InfiniteTimeSpan).AddHttpMessageHandler(() => new Services.VideoWorkflow.SceneVideoTraceHandler("ollama"));
         services.AddHttpClient("SceneVideoRenderer", client => client.Timeout = TimeSpan.FromSeconds(60)).AddHttpMessageHandler(() => new Services.VideoWorkflow.SceneVideoTraceHandler("cynelo"));
+        services.AddHttpClient("Cynelo3DStage", client => client.Timeout = TimeSpan.FromSeconds(90));
+        services.AddSingleton<Services.Stage3DWorkflow.ICynelo3DClient, Services.Stage3DWorkflow.HttpCynelo3DClient>();
+        services.AddSingleton<Services.Stage3DWorkflow.IStage3DSetArchitect, Services.Stage3DWorkflow.OllamaStage3DSetArchitect>();
+        services.AddSingleton<Services.Stage3DWorkflow.IStage3DSpatialBlocker, Services.Stage3DWorkflow.OllamaStage3DSpatialBlocker>();
+        services.AddSingleton<Services.Stage3DWorkflow.IStage3DCinematographer, Services.Stage3DWorkflow.OllamaStage3DCinematographer>();
+        services.AddSingleton<Services.Stage3DWorkflow.IStage3DVisionCritic, Services.Stage3DWorkflow.OllamaStage3DVisionCritic>();
+        services.AddSingleton<Services.Stage3DWorkflow.SceneStage3DLoop>();
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoPlanner, Services.VideoWorkflow.OllamaSceneVideoPlanner>();
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoRenderer, Services.VideoWorkflow.HttpSceneVideoRenderer>();
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoStoryGateway, Services.VideoWorkflow.HttpSceneVideoStoryGateway>();
@@ -68,6 +78,7 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoProduction, Services.VideoWorkflow.HttpSceneVideoProduction>();
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoCritic, Services.VideoWorkflow.OllamaSceneVideoCritic>();
         services.AddSingleton<Services.VideoWorkflow.ISceneAudioEngineer, Services.VideoWorkflow.OllamaSceneAudioEngineer>();
+        services.AddSingleton<Services.VideoWorkflow.ISceneMusicComposerLlm, Services.VideoWorkflow.OllamaSceneMusicComposerLlm>();
         // Topology catalog resolves after IScenarioCatalog (registered below) so admission→audio migration can read the flow.
         services.AddSingleton<Services.VideoWorkflow.SceneVideoLoop>();
         services.AddHostedService<Services.VideoWorkflow.SceneVideoWorker>();
@@ -106,6 +117,7 @@ public static class HostWebServiceExtensions
         // After catalog: topology can seed audioEnabled from the legacy admission flow on first read.
         services.AddSingleton<Services.VideoWorkflow.ISceneVideoTopologyCatalog, Services.VideoWorkflow.SceneVideoTopologyCatalog>();
         services.AddSingleton<Services.VideoWorkflow.SceneVideoScenario>();
+        services.AddSingleton<Services.Stage3DWorkflow.SceneStage3DScenario>();
         services.AddSingleton<IScenarioFactory, ScenarioFactory>();
         services.AddSingleton<ICurrentScenarioStore, CurrentScenarioStore>();
         services.AddSingleton<IScenarioApplicationService, ScenarioApplicationService>();

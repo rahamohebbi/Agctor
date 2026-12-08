@@ -12,7 +12,7 @@ public sealed record ScenePlanProblem(int ClipNumber, string Stage, IReadOnlyLis
                 "invalid_participants" or "unknown_subject" => "An action refers to a character or object the plan could not identify.",
                 "invalid_entity" => "The plan contains conflicting character or object identities.",
                 "evidence_mismatch" or "missing_evidence" => "A planned action could not be grounded in this shot’s instructions.",
-                "invalid_change" => "A planned relationship or state change is inconsistent.",
+                "invalid_change" or "invalid_relationship" => "A planned relationship or state change is inconsistent.",
                 "invalid_json" or "output_truncated" => "The model returned an incomplete plan.",
                 "section_timeout" or "continuity_timeout" or "preview_timeout" or "queue_timeout" => "The scene check exceeded its time limit.",
                 _ => "The model could not produce a consistent scene plan."

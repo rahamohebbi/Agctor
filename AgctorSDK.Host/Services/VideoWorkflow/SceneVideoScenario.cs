@@ -81,6 +81,7 @@ public sealed class SceneVideoScenario(
     public static string? Validate(ScenarioFlowDocument flow)
     {
         if (!flow.Nodes.Any(n => n.Type.Equals("AgentLoop", StringComparison.OrdinalIgnoreCase))) return null;
+        if (Stage3DWorkflow.SceneStage3DScenario.IsStage3DFlow(flow)) return null;
         var input = flow.Nodes.FirstOrDefault(n => n.Type == "ChatInput");
         var output = flow.Nodes.FirstOrDefault(n => n.Type == "Output");
         var directors = flow.Nodes.Where(IsDirector).ToArray();
@@ -169,6 +170,7 @@ public sealed class SceneVideoScenario(
             ExpectedSpeechLanguage = input.SpeechLanguage ?? "auto", ProductionEnabled = true, AudioEnabled = audioEnabled,
             Input = input with { StoryMode = mode, References = normalizedReferences }, Model = string.IsNullOrWhiteSpace(input.Model)
             ? scenario.ModelDefaults.Generation ?? OllamaRuntimeConfiguration.GetDefaultModel() : input.Model.Trim(),
+            UsesRuntimeDefaultModel = string.IsNullOrWhiteSpace(input.Model) && string.IsNullOrWhiteSpace(scenario.ModelDefaults.Generation),
             WorkspaceRevision = workspace == null ? "" : ScenePromptReducer.Revision(workspace), StoryId = workspace?.Connection?.StoryId,
             StoryName = workspace?.Name ?? System.Text.RegularExpressions.Regex.Replace(input.Prompt.Trim(), @"\s+", " ").Truncate(80),
             MaxAttempts = config.TryGetProperty("maxAttempts", out var attempts) ? attempts.GetInt32() : 3,

@@ -307,6 +307,23 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         }
     }
 
+    private sealed class DeterministicTestMusicComposerLlm : ISceneMusicComposerLlm
+    {
+        public Task<SceneFilmMusicProfile?> ComposeAsync(
+            SceneWorkspace workspace,
+            IReadOnlyList<SceneMusicClipBeat> allClips,
+            IReadOnlyList<SceneMusicClipBeat> coveredClips,
+            SceneFilmMusicProfile? existingProfile,
+            long rawStartMs,
+            long rawDurMs,
+            long totalFilmMs,
+            bool explicitRange,
+            bool isFullFilmSpan,
+            string? direction,
+            string model,
+            CancellationToken ct) => Task.FromResult<SceneFilmMusicProfile?>(null);
+    }
+
     [Fact]
     public async Task DirectorAudio_curates_audible_foley_filters_camera_prose_maintains_voice_continuity_and_saves_to_scene_memory()
     {
@@ -315,6 +332,7 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         {
             services.AddSingleton<ISceneVideoCritic>(new FakeCueCritic());
             services.AddSingleton<ISceneAudioEngineer>(fakeAudio);
+            services.AddSingleton<ISceneMusicComposerLlm>(new DeterministicTestMusicComposerLlm());
         }));
         using var client = customFactory.CreateClient();
 
@@ -362,9 +380,13 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
 
         Assert.Equal("all", result.Mode);
         Assert.Equal(2, fakeAudio.Calls.Count);
-        // Voice consistency + previous music context propagated from Clip 1 -> Clip 2
+        // Voice consistency + unified film-wide music context propagated from Music Composer to all clips
         Assert.Equal("af_nicole", fakeAudio.Calls[1].AssignedSpeakerVoices["little fox"]);
-        Assert.Equal("Gentle dusk piano score", fakeAudio.Calls[1].PreviousMusicDescription);
+        Assert.False(string.IsNullOrWhiteSpace(fakeAudio.Calls[0].PreviousMusicDescription));
+        Assert.Equal(fakeAudio.Calls[0].PreviousMusicDescription, fakeAudio.Calls[1].PreviousMusicDescription);
+        var unifiedMusic = Assert.Single(result.Cues, c => c.Kind == "music");
+        Assert.Equal(0, unifiedMusic.ClipSlot);
+        Assert.Equal(30000, unifiedMusic.DurationMs);
         // Camera-only cue was filtered out deterministically
         Assert.DoesNotContain(result.Cues, c => c.Prompt.Contains("Establishing shot", StringComparison.OrdinalIgnoreCase));
         // Discrete SFX snapped to measured audio onset (4.10s / 6.30s)
@@ -559,6 +581,7 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         {
             services.AddSingleton<ISceneVideoCritic>(new SilentVisualFilteringCritic());
             services.AddSingleton<ISceneAudioEngineer>(new PartialSfxFakeAudioEngineer());
+            services.AddSingleton<ISceneMusicComposerLlm>(new DeterministicTestMusicComposerLlm());
         }));
         using var client = customFactory.CreateClient();
 
@@ -599,5 +622,295 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         Assert.Equal(-3.5, clip2Sfx.GainDb, 2);
         var clip2Amb = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.Kind == "ambience");
         Assert.Equal(-11.0, clip2Amb.GainDb, 2);
+    }
+
+    private sealed class HallucinatedNoneSpeechAudioEngineer : ISceneAudioEngineer
+    {
+        public Task<SceneAudioPlan> PlanAsync(string prompt, string model, CancellationToken ct) =>
+            Task.FromResult(new SceneAudioPlan(false, "ok"));
+
+        public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) =>
+            Task.FromResult(new SceneContinuityReport("passed", "ok", []));
+
+        public Task<SceneClipTimelinePlan?> ArrangeDirectorClipAsync(SceneDirectorClipContext context, string model, CancellationToken ct) =>
+            Task.FromResult<SceneClipTimelinePlan?>(new(
+            [
+                new("speech", 1, 0, 15000, "Baker: None", "speech", "None", "Baker"),
+                new("speech", 2, 0, 15000, "Baker: None", "speech", "None", "Baker"),
+                new("speech", 3, 0, 15000, "Baker: None", "speech", "No dialogue", "Baker"),
+                new("audio", 3, 250, 1000, "Ambience: Soft oven hum", "ambience", "Continuous soft oven hum and metal wheel sounds"),
+                new("audio", 2, 9650, 500, "SFX: Metal wheels", "sfx", "Metal wheels squeaking softly as the rack is rolled out"),
+            ], "Clip arranged with ambience and SFX."));
+    }
+
+    [Fact]
+    public async Task DirectorAudio_strips_hallucinated_placeholder_speech_tracks_on_silent_clips_and_cleans_stale_none_dialogue()
+    {
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneAudioEngineer>(new HallucinatedNoneSpeechAudioEngineer());
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("Bread2DoorSilentClip", "cynelo", Guid.NewGuid().ToString("N"), "story-bread-silent")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "Baker", "Character");
+        ws = await store.ApplyPromptAsync(w.Id, new(
+            "shot-1",
+            ScenePromptReducer.Revision(ws),
+            "Baker rolls the rack out of the oven. Open with metal wheels and a soft oven hum. Use no spoken dialogue.",
+            "Clip 1",
+            "test",
+            new([], [], [], []),
+            DurationSeconds: 15));
+        // Seed a stale placeholder dialogue event from a prior buggy run to confirm self-healing cleanup.
+        ws = await store.SaveTimedEventAsync(
+            w.Id,
+            "shot-1",
+            ScenePromptReducer.Revision(ws),
+            new SceneTimedEvent("cue-auto-dlg-t1", "dialogue", "Baker speaks", new SceneTimeRange(0, 15000), [], "confirmed", "t1", Dialogue: "None"));
+
+        var result = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: ScenePromptReducer.Revision(ws),
+                Mode: "all",
+                MusicAvailable: false,
+                Clips:
+                [
+                    new(1, "shot-1", "t1", 15.0,
+                        ExpectedDialogue: "None",
+                        ExpectedSfx: ["Continuous soft oven hum", "Metal wheels squeaking softly"]),
+                ])));
+
+        Assert.DoesNotContain(result.Cues, c => c.TrackKind == "speech");
+        Assert.Equal(2, result.Cues.Count);
+        Assert.Single(result.Cues, c => c.Kind == "ambience");
+        Assert.Single(result.Cues, c => c.Kind == "sfx");
+
+        var afterWs = await store.GetAsync(w.Id);
+        var shotAfter = Assert.Single(afterWs.Prompts!);
+        Assert.DoesNotContain(shotAfter.TimedEvents ?? [], e => string.Equals(e.Kind, "dialogue", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task MusicComposer_creates_saves_and_reuses_unified_60s_film_soundtrack_in_scene_memory()
+    {
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneMusicComposerLlm>(new DeterministicTestMusicComposerLlm());
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("Bread2DoorMusicUnified", "cynelo", Guid.NewGuid().ToString("N"), "story-bread-music")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.AddEntityAsync(w.Id, "Baker", "Character");
+        ws = await store.AddEntityAsync(w.Id, "Sourdough", "Object");
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-1", ScenePromptReducer.Revision(ws),
+            "Start close at rack height as Baker rolls the rack out. Open with metal wheels and a soft oven hum. Leave the first two seconds free of music.",
+            "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-2", ScenePromptReducer.Revision(ws),
+            "Baker lifts the Sourdough to the oak counter. Bring in a quiet, warm instrumental bed with no vocals.",
+            "Clip 2", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-3", ScenePromptReducer.Revision(ws),
+            "Buyer checks their phone by the window and enters the bakery with warm daylight.",
+            "Clip 3", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-4", ScenePromptReducer.Revision(ws),
+            "Baker hands the Sourdough in a kraft bag to Buyer. Hold end card and let the music resolve gently.",
+            "Clip 4", "test", new([], [], [], []), DurationSeconds: 15));
+
+        List<ComposeFilmMusicClipInput> fourClips =
+        [
+            new(1, "shot-1", "Clip 1", 15.0),
+            new(2, "shot-2", "Clip 2", 15.0),
+            new(3, "shot-3", "Clip 3", 15.0),
+            new(4, "shot-4", "Clip 4", 15.0),
+        ];
+
+        // 1) First call: no film music exists in Scene Memory yet -> Music Composer creates & saves it.
+        var first = await Read<ComposeFilmMusicResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/music/compose",
+            new ComposeFilmMusicRequest(
+                ExpectedRevision: ScenePromptReducer.Revision(ws),
+                Clips: fourClips,
+                StartMs: 0,
+                DurationMs: 60_000,
+                UpdateSceneMemory: true)));
+
+        Assert.True(first.CreatedInSceneMemory);
+        Assert.True(first.SavedToSceneMemory);
+        Assert.Equal([1, 2, 3, 4], first.CoveredClipSlots);
+        Assert.Equal(0, first.Cue.ClipSlot); // 0 = unified film-spanning cue
+        Assert.Equal("audio", first.Cue.TrackKind);
+        Assert.Equal(1, first.Cue.TrackIndex);
+        Assert.Equal("music", first.Cue.Kind);
+        Assert.Equal("acestep", first.Cue.Model);
+        // Honored "Leave the first two seconds free of music"
+        Assert.Equal(2_000, first.Cue.ClipLocalStartMs);
+        Assert.Equal(58_000, first.Cue.DurationMs);
+        Assert.Contains("instrumental", first.Cue.Prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(first.Profile);
+
+        // Verify Scene Memory persisted it and projects it on GET /timeline.
+        var timeline = await Read<SceneTimelineResponse>(await client.GetAsync($"/api/scene-memory/v1/workspaces/{w.Id}/timeline"));
+        Assert.NotNull(timeline.FilmMusic);
+        Assert.Equal(first.Profile.MusicPrompt, timeline.FilmMusic!.MusicPrompt);
+        Assert.Equal(2_000, timeline.FilmMusic.StartMs);
+        Assert.Equal(58_000, timeline.FilmMusic.DurationMs);
+
+        // 2) Second call with no new direction: reuses saved Scene Memory music without rewriting.
+        var second = await Read<ComposeFilmMusicResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/music/compose",
+            new ComposeFilmMusicRequest(
+                ExpectedRevision: timeline.Revision,
+                Clips: fourClips,
+                StartMs: 0,
+                DurationMs: 60_000,
+                UpdateSceneMemory: false)));
+
+        Assert.False(second.CreatedInSceneMemory);
+        Assert.False(second.SavedToSceneMemory);
+        Assert.Equal(first.Profile.MusicPrompt, second.Cue.Prompt);
+        Assert.Equal([1, 2, 3, 4], second.CoveredClipSlots);
+
+        // 3) Third call covering Clips 2-3 (30s) with explicit new direction updates Scene Memory.
+        var third = await Read<ComposeFilmMusicResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/music/compose",
+            new ComposeFilmMusicRequest(
+                ExpectedRevision: second.Timeline.Revision,
+                Clips: fourClips,
+                StartMs: 15_000,
+                DurationMs: 30_000,
+                Direction: "Warm acoustic cello and soft felt piano, intimate morning feel",
+                UpdateSceneMemory: true)));
+
+        Assert.False(third.CreatedInSceneMemory);
+        Assert.True(third.SavedToSceneMemory);
+        Assert.Equal([2, 3], third.CoveredClipSlots);
+        Assert.Equal(0, third.Cue.ClipSlot);
+        Assert.Equal(15_000, third.Cue.ClipLocalStartMs);
+        Assert.Equal(30_000, third.Cue.DurationMs);
+        Assert.Contains("cello", third.Cue.Prompt, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DirectorAudio_music_and_all_modes_emit_single_unified_music_cue_and_save_to_scene_memory()
+    {
+        using var customFactory = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+        {
+            services.AddSingleton<ISceneMusicComposerLlm>(new DeterministicTestMusicComposerLlm());
+            services.AddSingleton<ISceneAudioEngineer>(new FakeDirectorAudioEngineer());
+        }));
+        using var client = customFactory.CreateClient();
+
+        async Task<T> Read<T>(HttpResponseMessage r)
+        {
+            Assert.True(r.IsSuccessStatusCode, await r.Content.ReadAsStringAsync());
+            return (await r.Content.ReadFromJsonAsync<T>())!;
+        }
+
+        var w = await Read<SceneMemoryWorkspaceResponse>(await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("DirectorUnifiedMusic", "cynelo", Guid.NewGuid().ToString("N"), "story-dir-music")));
+
+        var store = customFactory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-1", ScenePromptReducer.Revision(ws), "Warm morning bakery opening.", "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-2", ScenePromptReducer.Revision(ws), "Golden sourdough loaf cools on oak table.", "Clip 2", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-3", ScenePromptReducer.Revision(ws), "Customer enters the sunny bakery.", "Clip 3", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(w.Id, new("shot-4", ScenePromptReducer.Revision(ws), "Baker hands over the kraft bag with a smile.", "Clip 4", "test", new([], [], [], []), DurationSeconds: 15));
+
+        List<DirectorAudioClipInput> clips =
+        [
+            new(1, "shot-1", "t1", 15.0),
+            new(2, "shot-2", "t2", 15.0),
+            new(3, "shot-3", "t3", 15.0),
+            new(4, "shot-4", "t4", 15.0),
+        ];
+
+        // Mode = "music" dispatches Music Composer once and persists Film Soundtrack to Scene Memory.
+        var musicOnly = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: ScenePromptReducer.Revision(ws),
+                Mode: "music",
+                MusicAvailable: true,
+                Clips: clips)));
+
+        var unifiedCue = Assert.Single(musicOnly.Cues);
+        Assert.Equal(0, unifiedCue.ClipSlot);
+        Assert.Equal("music", unifiedCue.Kind);
+        Assert.Equal(1, unifiedCue.TrackIndex);
+        Assert.Equal(60_000, unifiedCue.DurationMs);
+
+        var wsAfterMusic = await store.GetAsync(w.Id);
+        Assert.NotNull(SceneMusicMemory.Read(wsAfterMusic));
+
+        // Mode = "all" still emits ONLY ONE unified music cue (never 4 separate per-clip music cues).
+        var allAudio = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(
+                ExpectedRevision: ScenePromptReducer.Revision(wsAfterMusic),
+                Mode: "all",
+                MusicAvailable: true,
+                Clips: clips)));
+
+        var musicCuesInAll = allAudio.Cues.Where(c => c.Kind == "music").ToList();
+        var singleAllMusic = Assert.Single(musicCuesInAll);
+        Assert.Equal(0, singleAllMusic.ClipSlot);
+        Assert.Equal(60_000, singleAllMusic.DurationMs);
+    }
+
+    [Fact]
+    public async Task AiFixPlanner_film_music_prompt_plans_scene_memory_update_and_unified_music_generation()
+    {
+        using var client = factory.CreateClient();
+        var connectResp = await client.PostAsJsonAsync(
+            "/api/scene-memory/v1/workspaces/connect",
+            new ConnectStoryRequest("Bread2DoorAiFixMusic", "cynelo", Guid.NewGuid().ToString("N"), "story-aifix-music"));
+        Assert.True(connectResp.IsSuccessStatusCode, await connectResp.Content.ReadAsStringAsync());
+        var w = (await connectResp.Content.ReadFromJsonAsync<SceneMemoryWorkspaceResponse>())!;
+
+        var store = factory.Services.GetRequiredService<ISceneMemoryStore>();
+        var ws = await store.GetAsync(w.Id);
+        ws = await store.ApplyPromptAsync(ws.Id, new("s1", ScenePromptReducer.Revision(ws), "Oven opens", "Clip 1", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(ws.Id, new("s2", ScenePromptReducer.Revision(ws), "Loaf cools", "Clip 2", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(ws.Id, new("s3", ScenePromptReducer.Revision(ws), "Buyer walks in", "Clip 3", "test", new([], [], [], []), DurationSeconds: 15));
+        ws = await store.ApplyPromptAsync(ws.Id, new("s4", ScenePromptReducer.Revision(ws), "Handoff", "Clip 4", "test", new([], [], [], []), DurationSeconds: 15));
+
+        var plan = await SceneAiFixPlanner.PlanAsync(
+            ws,
+            new AiFixPlanRequest(
+                Instruction: "Update the film-wide music to a warm fingerpicked acoustic guitar and soft piano bed, instrumental only, and generate a new soundtrack"),
+            clients: null,
+            defaultModel: "qwen3:8b",
+            CancellationToken.None);
+
+        var smEdit = Assert.Single(plan.SceneMemoryEdits, e => e.Action == "update-film-music");
+        Assert.Contains("guitar", smEdit.NewPrompt ?? smEdit.Summary, StringComparison.OrdinalIgnoreCase);
+
+        var genMusic = Assert.Single(plan.TimelineActions, a => a.Action == "generate-music");
+        Assert.Equal(0, genMusic.StartMs);
+        Assert.Equal(60_000, genMusic.DurationMs);
     }
 }

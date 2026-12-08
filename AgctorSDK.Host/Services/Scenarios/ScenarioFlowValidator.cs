@@ -53,6 +53,8 @@ public static class ScenarioFlowValidator
 
         if (flow.Edges != null && Services.VideoWorkflow.SceneVideoScenario.Validate(flow) is { } loopError)
             errors.Add(loopError);
+        if (flow.Edges != null && Services.Stage3DWorkflow.SceneStage3DScenario.Validate(flow) is { } stage3dError)
+            errors.Add(stage3dError);
         var edgeList = flow.Edges ?? new List<ScenarioFlowEdge>();
         if (flow.Edges == null)
             errors.Add($"Scenario '{scenario.Id}' flow: edges is required (may be empty array).");

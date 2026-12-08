@@ -32,6 +32,9 @@ public interface ISceneMemoryStore
     /// <summary>Updates presentation metadata for an applied prompt without changing state or sequence order.</summary>
     Task<SceneWorkspace> UpdatePromptMetadataAsync(string workspaceId, string promptId, string? sceneLabel,
         string? shotLabel, double? durationSeconds, CancellationToken cancellationToken = default);
+    /// <summary>Updates one shot's saved prompt/script text after a revision check, preserving entities, history, and timed events.</summary>
+    Task<SceneWorkspace> UpdateShotPromptAsync(string workspaceId, string shotId, string expectedRevision,
+        string prompt, CancellationToken cancellationToken = default);
     /// <summary>Explicitly replaces only one shot's design snapshots after a revision-checked review.</summary>
     Task<SceneWorkspace> PinShotDesignsAsync(string workspaceId, string shotId, string expectedRevision, CancellationToken cancellationToken = default);
     /// <summary>Deletes one applied shot and its facts atomically, preserving entities and other shots.</summary>
@@ -40,6 +43,18 @@ public interface ISceneMemoryStore
     Task<SceneWorkspace> DeleteTimedEventAsync(string workspaceId, string shotId, string eventId, string expectedRevision, CancellationToken cancellationToken = default);
     Task SaveBoundaryAsync(string workspaceId, SceneBoundaryObservation observation, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SceneBoundaryObservation>> ReadBoundariesAsync(string workspaceId, string? shotId = null, string? renderKey = null, CancellationToken cancellationToken = default);
+    Task SaveSetBlueprintAsync(string workspaceId, SceneSetBlueprint blueprint, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Spatial set blueprints are not supported by this store.");
+    Task<IReadOnlyList<SceneSetBlueprint>> ReadSetBlueprintsAsync(string workspaceId, string? locationEntityId = null, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<SceneSetBlueprint>>(Array.Empty<SceneSetBlueprint>());
+    Task SaveEntitySpatialProfileAsync(string workspaceId, SceneEntitySpatialProfile profile, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Spatial entity profiles are not supported by this store.");
+    Task<IReadOnlyList<SceneEntitySpatialProfile>> ReadEntitySpatialProfilesAsync(string workspaceId, string? entityId = null, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<SceneEntitySpatialProfile>>(Array.Empty<SceneEntitySpatialProfile>());
+    Task SaveShotStagingAsync(string workspaceId, SceneShotStaging staging, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Spatial shot stagings are not supported by this store.");
+    Task<IReadOnlyList<SceneShotStaging>> ReadShotStagingsAsync(string workspaceId, string? shotId = null, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<SceneShotStaging>>(Array.Empty<SceneShotStaging>());
     /// <summary>Retrieves current or historical facts by entity ID or exact name mentioned in a question.</summary>
     Task<SceneQueryResult> QueryAsync(string workspaceId, SceneQuery query, CancellationToken cancellationToken = default);
 }

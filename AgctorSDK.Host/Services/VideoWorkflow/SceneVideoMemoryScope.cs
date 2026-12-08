@@ -27,6 +27,19 @@ public static class SceneVideoMemoryScope
             previousShots.Add(previous.Id);
             ids.UnionWith(SceneVideoPromptBuilder.Participants(workspace, previous.Id).Select(e => e.Id));
         }
+        // Mid-film replace keeping later clips: include the following anchor clip's participants
+        // (e.g. Clip 2 when replacing Clip 1, or Clip 3 when replacing Clip 2) so the replacement
+        // can legitimately reference and bridge into the kept clip's cast, props, and location.
+        if (state.Input.KeepLaterClips == true && state.NextFilmAnchor is { } nextAnchor)
+        {
+            var nextShot = !string.IsNullOrWhiteSpace(nextAnchor.ShotId)
+                ? allPrompts.FirstOrDefault(p => string.Equals(p.Id, nextAnchor.ShotId, StringComparison.Ordinal))
+                : (nextAnchor.FilmSlot - 1 >= 0 && nextAnchor.FilmSlot - 1 < allPrompts.Count ? allPrompts[nextAnchor.FilmSlot - 1] : null);
+            if (nextShot != null)
+            {
+                ids.UnionWith(SceneVideoPromptBuilder.Participants(workspace, nextShot.Id).Select(e => e.Id));
+            }
+        }
         var facts = workspace.History.Where(f => !f.IsEvent).GroupBy(f => (f.EntityId, f.Property))
             .Select(g => g.OrderBy(f => f.Sequence).Last()).Where(f => !f.Removed).ToArray();
         SceneVideoPromptBuilder.ExpandPhysicalParticipants(ids, facts);

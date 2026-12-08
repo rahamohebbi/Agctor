@@ -133,6 +133,30 @@ public sealed class SceneMemoryController(ISceneMemoryStore store, ISceneMemoryP
     public Task<IActionResult> Query(string id, SceneQuery body, CancellationToken ct) =>
         Execute(async () => Ok(await provider.QueryAsync(new SceneMemoryQueryRequest(id, body.Question, body.EntityId, body.AtSequence), ct)));
 
+    [HttpGet("workspaces/{id}/set-blueprints")]
+    public Task<IActionResult> GetSetBlueprints(string id, [FromQuery] string? locationEntityId, CancellationToken ct) =>
+        Execute(async () => Ok(await store.ReadSetBlueprintsAsync(id, locationEntityId, ct)));
+
+    [HttpPut("workspaces/{id}/set-blueprints")]
+    public Task<IActionResult> SaveSetBlueprint(string id, SceneSetBlueprint body, CancellationToken ct) =>
+        Execute(async () => { await store.SaveSetBlueprintAsync(id, body, ct); return Ok(body with { WorkspaceId = id }); });
+
+    [HttpGet("workspaces/{id}/spatial-profiles")]
+    public Task<IActionResult> GetSpatialProfiles(string id, [FromQuery] string? entityId, CancellationToken ct) =>
+        Execute(async () => Ok(await store.ReadEntitySpatialProfilesAsync(id, entityId, ct)));
+
+    [HttpPut("workspaces/{id}/spatial-profiles")]
+    public Task<IActionResult> SaveSpatialProfile(string id, SceneEntitySpatialProfile body, CancellationToken ct) =>
+        Execute(async () => { await store.SaveEntitySpatialProfileAsync(id, body, ct); return Ok(body with { WorkspaceId = id }); });
+
+    [HttpGet("workspaces/{id}/shot-stagings")]
+    public Task<IActionResult> GetShotStagings(string id, [FromQuery] string? shotId, CancellationToken ct) =>
+        Execute(async () => Ok(await store.ReadShotStagingsAsync(id, shotId, ct)));
+
+    [HttpPut("workspaces/{id}/shot-stagings")]
+    public Task<IActionResult> SaveShotStaging(string id, SceneShotStaging body, CancellationToken ct) =>
+        Execute(async () => { await store.SaveShotStagingAsync(id, body, ct); return Ok(body with { WorkspaceId = id }); });
+
     /// <summary>Lists live test agents attached to a workspace.</summary>
     [HttpGet("workspaces/{id}/agents")]
     public Task<IActionResult> Agents(string id, CancellationToken ct) => Execute(async () =>
