@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Workflows;
@@ -175,6 +176,55 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Contains(blocker.Orders, o => o.Any(f => f.Code == "backdrop_out_of_frame"));
         var graph = await _runs.GraphAsync(run.Id);
         Assert.Contains(graph.Edges, e => e.Operation == "repair-order" && e.From == SceneStage3DRoles.Director);
+    }
+
+    [Fact]
+    public void CloneDraft_ThirtySecondPromo_StampsFilmLengthNotDefaultTen()
+    {
+        const string prompt =
+            "cohesive 30-second photorealistic cinematic promo in 3 continuous 10-second shots. Clip 1 (0-10s), Clip 2 (10-20s), Clip 3 (20-30s).";
+        var state = new SceneStage3DState
+        {
+            StoryName = "Promo",
+            Input = new StartStage3DRun("req_30s", prompt, AutoDuration: true)
+        };
+        Assert.Equal(30, Stage3DOllamaHelper.ResolvedDurationSec(state));
+        Assert.True(Stage3DOllamaHelper.HasResolvedDuration(state));
+        var draft = Stage3DOllamaHelper.CloneDraftOrDefault(state);
+        Assert.Equal(30, draft["durationSec"]!.GetValue<double>());
+        Assert.False(draft["autoDuration"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Cinematographer_FallsBackToThreeTenSecondShots_ForThirtySecondPromo()
+    {
+        const string prompt =
+            "cohesive 30-second photorealistic cinematic promo in 3 continuous 10-second shots. Clip 1 (0-10s), Clip 2 (10-20s), Clip 3 (20-30s).";
+        var cine = new OllamaStage3DCinematographer(new ThrowingHttpFactory());
+        var ws = await _memory.CreateAsync("Thirty Second Promo");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_30s", prompt, WorkspaceId: ws.Id, DurationSeconds: 30, AutoDuration: false),
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Promo",
+                durationSec = 30.0,
+                originalPrompt = prompt,
+                entities = new object[] { new { id = "maya", name = "Maya", kind = "Character" } },
+                actionClips = Array.Empty<object>()
+            }, WebJson)
+        };
+
+        var doc = await cine.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = doc.GetProperty("shots").EnumerateArray().ToList();
+        Assert.Equal(3, shots.Count);
+        Assert.Equal(0, shots[0].GetProperty("startSec").GetDouble());
+        Assert.Equal(10, shots[0].GetProperty("endSec").GetDouble());
+        Assert.Equal(10, shots[1].GetProperty("startSec").GetDouble());
+        Assert.Equal(20, shots[1].GetProperty("endSec").GetDouble());
+        Assert.Equal(20, shots[2].GetProperty("startSec").GetDouble());
+        Assert.Equal(30, shots[2].GetProperty("endSec").GetDouble());
+        Assert.Equal(30, doc.GetProperty("durationSec").GetDouble());
     }
 
     [Fact]
@@ -936,6 +986,12 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
             };
             return Task.FromResult(JsonSerializer.SerializeToElement(doc, WebJson));
         }
+    }
+
+    private sealed class ThrowingHttpFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) =>
+            throw new HttpRequestException("Ollama unreachable in test.");
     }
 
     private sealed class ThrowingCynelo3DClient(Exception ex) : ICynelo3DClient
