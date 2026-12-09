@@ -61,3 +61,8 @@ jobs:
       # Skip Host after Core abort: hang dumps exhaust inotify and poison WebApplicationFactory.
       - name: Host integration tests
         run: dotnet test AgctorSDK.Host.IntegrationTests --no-build --configuration Release --verbosity normal
+
+      # Spec-first: these acceptance tests fail until A2A is implemented.
+      # They are last so the suites above still run and must stay green.
+      - name: A2A acceptance tests
+        run: dotnet test Agctor.A2A.Tests --no-build --configuration Release --verbosity normal

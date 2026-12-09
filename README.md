@@ -208,6 +208,7 @@ Ollama is required for interpretation; applying a preview and querying saved fac
 dotnet test AgctorSDK.Core.Tests
 dotnet test AgctorSDK.Core.IntegrationTests
 dotnet test AgctorSDK.Host.IntegrationTests
+dotnet test Agctor.A2A.Tests
 ```
 
 Tests tagged `RequiresOllama` need a running Ollama daemon. CI excludes those core integration tests. Multi-targeted tests run on both runtimes by default; use `--framework net10.0` to test only .NET 10. Host integration tests run on .NET 10 only.
@@ -229,6 +230,7 @@ AgctorSDK.Agents/               # Agent actors and in-memory runtime
 AgctorSDK.Tools/                # Tool actors (code, files)
 AgctorSDK.Extensions/           # DI: AddAgctor()
 AgctorSDK.Host/                 # HTTP + MCP gateway
+Agctor.A2A/                     # A2A v1 gateway (spec; behavior not built yet)
 AgctorCLI/                      # Command-line runner
 AgctorSDK.Core.Tests/           # Unit tests
 AgctorSDK.Core.IntegrationTests/

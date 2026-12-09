@@ -10,6 +10,7 @@ are tagged.
 
 ### Added
 
+- A2A v1 spec (`docs/specs/a2a.md`) and failing acceptance tests in `Agctor.A2A.Tests`. The gateway behavior is not implemented yet.
 - Elastic License 2.0 for newly published Agctor Cloud software under `cloud/`.
 
 - Scene-video Phase E docs/hardening: `docs/scene-video-workflow.md` topology +
