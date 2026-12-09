@@ -445,6 +445,82 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task Cinematographer_ClampsSteepPitch_AndZAxisDolly()
+    {
+        var ws = await _memory.CreateAsync("Studio");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_pitch", "Heroic close-up. Dolly in on Maya toward the projection wall.", WorkspaceId: ws.Id, DurationSeconds: 8.0),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Studio",
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Studio",
+                durationSec = 8.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                actionClips = new[] { new { entityId = "maya", startSec = 0, endSec = 6, action = "WalkTo" } },
+                shots = Array.Empty<object>()
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":4,\"shotSize\":\"WS\",\"angle\":\"EyeLevel\",\"movement\":\"DollyIn\",\"azimuthOffsetDeg\":90,\"pitchOffsetDeg\":8,\"heightOffsetMeters\":0.1,\"framingMode\":\"SubjectTrack\",\"targetEntityId\":\"maya\"},{\"id\":\"s2\",\"startSec\":4,\"endSec\":6,\"shotSize\":\"MCU\",\"angle\":\"HighAngle\",\"movement\":\"Follow\",\"pitchOffsetDeg\":70,\"heightOffsetMeters\":1.6,\"framingMode\":\"SubjectTrack\",\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"},{\"id\":\"s3\",\"startSec\":6,\"endSec\":8,\"shotSize\":\"CU\",\"angle\":\"Overhead\",\"movement\":\"Follow\",\"pitchOffsetDeg\":78,\"heightOffsetMeters\":2.0,\"framingMode\":\"SubjectTrack\",\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"}]}"}}
+            """
+        ]));
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Equal(3, shots.Length);
+        Assert.Equal("DollyIn", shots[0].GetProperty("movement").GetString());
+        Assert.True(Math.Abs(shots[0].GetProperty("azimuthOffsetDeg").GetDouble()) <= 18.1);
+        Assert.Equal("LowAngle", shots[2].GetProperty("angle").GetString());
+        Assert.True(shots[1].GetProperty("pitchOffsetDeg").GetDouble() <= 16.1);
+        Assert.True(shots[2].GetProperty("heightOffsetMeters").GetDouble() <= 0.36);
+        Assert.Equal("Blend", shots[1].GetProperty("continuityIn").GetString());
+    }
+
+    [Fact]
+    public async Task Blocker_PlacesProjectionWall_AgainstNorthWall()
+    {
+        var ws = await _memory.CreateAsync("Studio");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_wall", "Maya walks toward the projection wall.", WorkspaceId: ws.Id, DurationSeconds: 8.0),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Studio",
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Studio",
+                durationSec = 8.0,
+                set = new { name = "Studio", environmentType = "InteriorRoom", width = 12.0, depth = 10.0, height = 3.4 },
+                entities = new object[]
+                {
+                    new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" },
+                    new { id = "desk_1", name = "Desk", kind = "Furniture", shape = "Desk" },
+                    new { id = "wall_1", name = "Projection Wall", kind = "Prop", shape = "Screen" }
+                },
+                actionClips = Array.Empty<object>(),
+                shots = Array.Empty<object>()
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"entities\":[{\"id\":\"wall_1\",\"spatial\":{\"relation\":\"OnSurface\",\"anchorEntityId\":\"desk_1\"}}],\"actionClips\":[{\"entityId\":\"maya\",\"startSec\":0,\"endSec\":6,\"action\":\"WalkTo\"}]}"}}
+            """
+        ]));
+        var blocker = new OllamaStage3DSpatialBlocker(factory);
+        state.DraftDocument = await blocker.PlanBlockingAndActionsAsync(ws, [], state, CancellationToken.None);
+        var wall = state.DraftDocument.Value.GetProperty("entities").EnumerateArray()
+            .First(e => e.GetProperty("id").GetString() == "wall_1");
+        Assert.Equal("AgainstWall", wall.GetProperty("spatial").GetProperty("relation").GetString());
+        Assert.Equal("North", wall.GetProperty("spatial").GetProperty("wall").GetString());
+    }
+
+    [Fact]
     public void Stage3DVideoChoreographyCompiler_LocksRenderGuidance_ExtractsGroundedFoley_AndFlagsOppositeRenderedCameraMotion()
     {
         var bp = new SceneSetBlueprint(
