@@ -104,6 +104,13 @@ public sealed class SceneStage3DScenario(
         if (input.Prompt?.Length > 12000)
             throw new ArgumentException("Prompt must be at most 12,000 characters.");
 
+        // Honor an explicit film length in the prompt (e.g. 30s in three 10s shots) so CompileStage is not the 10s default.
+        var filmSec = SceneShotDuration.ResolveFilm(input.Prompt);
+        if (input.AutoDuration && input.DurationSeconds is not > 0 && filmSec is > 0)
+        {
+            input = input with { DurationSeconds = filmSec, AutoDuration = false };
+        }
+
         var scenario = catalog.Get(ScenarioId);
         var model = !string.IsNullOrWhiteSpace(input.Model)
             ? input.Model!.Trim()

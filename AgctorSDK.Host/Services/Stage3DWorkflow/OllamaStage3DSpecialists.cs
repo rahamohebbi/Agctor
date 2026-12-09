@@ -177,10 +177,30 @@ internal static partial class Stage3DOllamaHelper
         {
             ["title"] = string.IsNullOrWhiteSpace(state.StoryName) ? "3D Stage" : state.StoryName,
             ["originalPrompt"] = state.Input.Prompt,
-            ["durationSec"] = state.Input.DurationSeconds is > 0 ? state.Input.DurationSeconds.Value : 10.0,
-            ["autoDuration"] = state.Input.AutoDuration,
+            ["durationSec"] = ResolvedDurationSec(state),
+            ["autoDuration"] = !HasResolvedDuration(state) && state.Input.AutoDuration,
             ["aspectRatio"] = string.IsNullOrWhiteSpace(state.Input.AspectRatio) ? "16:9" : state.Input.AspectRatio
         };
+    }
+
+    /// <summary>True when the run has an explicit duration or the prompt states a film length (e.g. 30s in 3×10s shots).</summary>
+    public static bool HasResolvedDuration(SceneStage3DState state) =>
+        state.Input.DurationSeconds is > 0 || SceneShotDuration.ResolveFilm(state.Input.Prompt) is > 0;
+
+    public static double ResolvedDurationSec(SceneStage3DState state) =>
+        state.Input.DurationSeconds is > 0
+            ? state.Input.DurationSeconds.Value
+            : SceneShotDuration.ResolveFilm(state.Input.Prompt) ?? 10.0;
+
+    /// <summary>Keep specialist drafts on the prompt/metadata film length instead of the 10s default.</summary>
+    public static JsonElement StampResolvedDuration(SceneStage3DState state)
+    {
+        if (!HasResolvedDuration(state) || state.DraftDocument is not { ValueKind: JsonValueKind.Object })
+            return state.DraftDocument ?? default;
+        var draft = CloneDraftOrDefault(state);
+        draft["durationSec"] = ResolvedDurationSec(state);
+        draft["autoDuration"] = false;
+        return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), WebJson);
     }
 
     public static Stage3DCreativeBrief BuildOrUpdateCreativeBrief(
@@ -188,7 +208,7 @@ internal static partial class Stage3DOllamaHelper
         JsonObject? llmBrief = null)
     {
         var prompt = (state.Input.Prompt ?? "").Trim();
-        double dur = state.Input.DurationSeconds is > 0 ? state.Input.DurationSeconds.Value : 10.0;
+        double dur = ResolvedDurationSec(state);
         bool hasLayoutRef = state.Input.ReferenceImages?.Any(r => string.Equals(r.Role, "Layout", StringComparison.OrdinalIgnoreCase)) == true;
 
         bool camPosInferred = !HasExplicitCameraPosition(prompt) && !hasLayoutRef;
@@ -1197,7 +1217,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
 
     private static JsonArray SynthesizeCinematicDefaultShots(JsonObject draft, SceneStage3DState state)
     {
-        double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+        double dur = ReadNum(draft["durationSec"], Stage3DOllamaHelper.ResolvedDurationSec(state));
         var actorId = (draft["entities"] as JsonArray)?.OfType<JsonObject>()
             .FirstOrDefault(e => e["kind"]?.GetValue<string>() is "Character" or "Animal")?["id"]?.GetValue<string>();
         var prompt = state.Input.Prompt ?? "";
@@ -1210,6 +1230,38 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         bool hasTravel = DraftHasTravel(draft);
         // Layout stills may lock the room only while the subject is stationary.
         bool layoutLock = hasLayoutRef && !hasTravel && !explicitStatic;
+
+        var windows = SceneShotDuration.ShotWindows(prompt);
+        if (windows.Count >= 2)
+        {
+            var planned = new JsonArray();
+            for (int i = 0; i < windows.Count; i++)
+            {
+                double start = windows[i].StartSec;
+                double end = i == windows.Count - 1 ? dur : windows[i].EndSec;
+                bool first = i == 0;
+                planned.Add(new JsonObject
+                {
+                    ["id"] = $"shot_{i + 1}",
+                    ["startSec"] = start,
+                    ["endSec"] = end,
+                    ["promptSpan"] = first ? "establishing coverage for clip 1" : $"continuous coverage for clip {i + 1}",
+                    ["shotSize"] = first ? "WS" : i == windows.Count - 1 ? "MCU" : "MS",
+                    ["angle"] = lowAngle && first ? "LowAngle" : "EyeLevel",
+                    ["movement"] = explicitStatic ? "Static" : first ? "Follow" : "Follow",
+                    ["movementIntensity"] = 0.8,
+                    ["framingMode"] = layoutLock ? "ArchitecturalLock" : "SubjectTrack",
+                    ["targetScreenU"] = layoutLock ? null : 0.44,
+                    ["targetScreenV"] = layoutLock ? null : 0.38,
+                    ["azimuthOffsetDeg"] = first ? 0.0 : -12.0,
+                    ["lensMm"] = first ? 28.0 : i == windows.Count - 1 ? 50.0 : 35.0,
+                    ["targetEntityId"] = actorId,
+                    ["continuityIn"] = first ? "Cut" : "Blend",
+                    ["transitionDurationSec"] = first ? null : 1.4
+                });
+            }
+            return planned;
+        }
 
         if (layoutLock || explicitStatic || (dur < 6.5 && !hasTravel))
         {

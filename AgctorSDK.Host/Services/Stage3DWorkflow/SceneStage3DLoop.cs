@@ -228,6 +228,7 @@ public sealed class SceneStage3DLoop(
                 await ToolTraceAsync(lease, SceneStage3DRoles.Architect, "Ollama", "llm", "architect", "Design room set & Tier 1 3D assets", async () =>
                 {
                     state.DraftDocument = await architect.DesignSetAndAssetsAsync(workspace, blueprints, profiles, state, ct);
+                    state.DraftDocument = Stage3DOllamaHelper.StampResolvedDuration(state);
                 }, ct);
 
                 // If this was a targeted Attempt 2/3 architect fix and blocking/shots already exist, still re-verify blocking -> compile
@@ -243,6 +244,7 @@ public sealed class SceneStage3DLoop(
                 await ToolTraceAsync(lease, SceneStage3DRoles.Blocking, "Ollama", "llm", "blocking", "Solve relational placement & actor paths", async () =>
                 {
                     state.DraftDocument = await blocker.PlanBlockingAndActionsAsync(workspace, stagings, state, ct);
+                    state.DraftDocument = Stage3DOllamaHelper.StampResolvedDuration(state);
                 }, ct);
 
                 // On Attempt 2/3 targeted blocking patch where shots already exist and cinematography wasn't targeted, go straight to compile!
@@ -262,6 +264,7 @@ public sealed class SceneStage3DLoop(
                 await ToolTraceAsync(lease, SceneStage3DRoles.Cinematographer, "Ollama", "llm", "cinematography", "Compose 6-DOF camera shots & movement", async () =>
                 {
                     state.DraftDocument = await cinematographer.PlanCinematographyAsync(workspace, stagings, state, ct);
+                    state.DraftDocument = Stage3DOllamaHelper.StampResolvedDuration(state);
                 }, ct);
 
                 run.Phase = "compile";
