@@ -92,6 +92,10 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Equal(1.4, stagings[0].CameraShots[1].TransitionDurationSec);
         Assert.Equal(0, stagings[0].CameraShots[2].StartSec); // startSec JSON null
         Assert.Equal(35, stagings[0].CameraShots[1].LensMm); // sample lensMm JSON null
+        Assert.Equal("s1", stagings[0].CameraShots[0].CameraShotId); // shotId JSON null
+        Assert.Equal("MS", stagings[0].CameraShots[0].ShotSize); // shotSize JSON null
+        Assert.Equal("", stagings[0].CameraShots[0].CameraDescription); // measuredMotionDirection JSON null
+        Assert.Equal(new SceneVec3(0, 1.5, 4), stagings[0].CameraShots[0].StartPosition); // cameraPosition JSON null
     }
 
     [Fact]
@@ -1052,28 +1056,30 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
             var diag = JsonSerializer.SerializeToElement(new
             {
                 qualityScore = 92,
-                entities = new object[]
+                entities = new object?[]
                 {
-                    new { entityId = "mug_1", endPosition = new { x = 0.0, y = 0.78, z = -1.8 }, contactState = "on_surface:table_1" }
+                    null,
+                    new { entityId = "mug_1", endPosition = new { x = (double?)null, y = 0.78, z = -1.8 }, contactState = "on_surface:table_1" }
                 },
                 shots = new object[]
                 {
                     new
                     {
-                        shotId = "shot_1",
+                        shotId = (string?)null,
                         startSec = 0.0,
                         endSec = 10.0,
-                        shotSize = "WS",
-                        angle = "EyeLevel",
+                        shotSize = (string?)null,
+                        angle = (string?)null,
                         movement = "DollyIn",
                         framingMode = "ArchitecturalLock",
                         targetEntityId = "maya",
-                        measuredMotionDirection = "dolly-in",
+                        measuredMotionDirection = (string?)null,
                         // 30s timeline specialists write JSON null on the first shot's blend window.
                         transitionDurationSec = (double?)null,
-                        samples = new object[]
+                        samples = new object?[]
                         {
-                            new { label = "opening", lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = new { x = 0.0, y = 1.4, z = 2.2 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } }
+                            null,
+                            new { label = "opening", lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = (object?)null, cameraLookAt = new { x = (double?)null, y = 1.2, z = -1.0 } }
                         }
                     },
                     new
@@ -1117,6 +1123,19 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
             var returned = JsonNode.Parse(document.GetRawText()) as JsonObject ?? new JsonObject();
             // Agent compile can echo durationSec: null; commit must default instead of GetDouble on Null.
             returned["durationSec"] = null;
+            returned["title"] = null;
+            returned["actionClips"] = JsonNode.Parse("""[{"entityId":"maya","startSec":null,"endSec":2,"action":null}]""");
+            if (returned["set"] is JsonObject setObj)
+            {
+                setObj["name"] = null;
+                setObj["atmosphere"] = null;
+            }
+            if (returned["entities"] is JsonArray ents && ents.Count > 0 && ents[0] is JsonObject firstEnt)
+            {
+                firstEnt["kind"] = null;
+                firstEnt["name"] = null;
+                firstEnt["scale"] = JsonNode.Parse("""{"x":null,"y":1.75,"z":null}""");
+            }
             var returnedDoc = JsonSerializer.Deserialize<JsonElement>(returned.ToJsonString(), WebJson);
 
             return Task.FromResult(new Cynelo3DCompileOutcome(
@@ -1136,7 +1155,7 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
                 qualityScore = 92,
                 shots = new object[]
                 {
-                    new { shotId = "shot_1", startSec = 0.0, endSec = 10.0, transitionDurationSec = (double?)null, samples = new object[] { new { lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = new { x = 0.0, y = 1.4, z = 2.2 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } },
+                    new { shotId = (string?)null, startSec = 0.0, endSec = 10.0, shotSize = (string?)null, transitionDurationSec = (double?)null, samples = new object?[] { null, new { lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = (object?)null, cameraLookAt = new { x = (double?)null, y = 1.2, z = -1.0 } } } },
                     new { shotId = "shot_2", startSec = 10.0, endSec = 20.0, transitionDurationSec = 1.4, samples = new object[] { new { lensMm = (double?)null, pitchDeg = (double?)null, azimuthDeg = (double?)null, cameraPosition = new { x = 0.0, y = 1.4, z = 1.6 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } },
                     new { shotId = "shot_3", startSec = (double?)null, endSec = 30.0, transitionDurationSec = 1.4, samples = new object[] { new { lensMm = 50.0, pitchDeg = 4.0, azimuthDeg = -12.0, cameraPosition = new { x = 0.2, y = 1.3, z = 1.1 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } }
                 },

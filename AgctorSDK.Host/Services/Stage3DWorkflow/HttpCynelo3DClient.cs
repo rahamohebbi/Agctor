@@ -98,19 +98,22 @@ public sealed class HttpCynelo3DClient(
         await EnsureCynelo3DSuccess(res, url, ct);
         var body = await ReadObjectAsync(res, url, ct);
 
-        var revision = body.TryGetProperty("revision", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt32() : 1;
-        var diag = body.TryGetProperty("diagnostics", out var d) ? d.Clone() : default;
+        var revision = JsonElementValues.ReadInt(body, "revision", 1);
+        var diag = JsonElementValues.TryProperty(body, "diagnostics", out var d) && d.ValueKind != JsonValueKind.Null
+            ? d.Clone()
+            : default;
         var frames = new List<Cynelo3DDiagnosticFrame>();
-        if (body.TryGetProperty("visualFrames", out var vf) && vf.ValueKind == JsonValueKind.Array)
+        if (JsonElementValues.TryArray(body, "visualFrames", out var vf))
         {
             foreach (var item in vf.EnumerateArray())
             {
-                var b64 = item.TryGetProperty("base64", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString() : null;
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var b64 = JsonElementValues.ReadStringOrNull(item, "base64");
                 if (string.IsNullOrWhiteSpace(b64)) continue;
                 frames.Add(new Cynelo3DDiagnosticFrame(
-                    item.TryGetProperty("timeSec", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetDouble() : 0,
-                    item.TryGetProperty("pass", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "clay" : "clay",
-                    item.TryGetProperty("cameraDescription", out var cd) && cd.ValueKind == JsonValueKind.String ? cd.GetString() ?? "" : "",
+                    JsonElementValues.Read(item, "timeSec", 0),
+                    JsonElementValues.ReadString(item, "pass", "clay"),
+                    JsonElementValues.ReadString(item, "cameraDescription"),
                     b64!));
             }
         }

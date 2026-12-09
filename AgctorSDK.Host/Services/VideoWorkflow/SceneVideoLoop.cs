@@ -1534,31 +1534,32 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 var diagBundle = await cynelo3d.GetDiagnosticsAsync(stageId, includeSnapshots: false, null, ct);
                 if (stageJson is { ValueKind: System.Text.Json.JsonValueKind.Object } sObj)
                 {
-                    var doc = sObj.TryGetProperty("document", out var dEl) && dEl.ValueKind == System.Text.Json.JsonValueKind.Object ? dEl : sObj;
-                    int rev = JsonElementNumbers.ReadInt(sObj, "revision", 1);
-                    double dur = JsonElementNumbers.Read(doc, "durationSec", 10.0);
+                    var doc = JsonElementValues.TryObject(sObj, "document", out var dEl) ? dEl : sObj;
+                    int rev = JsonElementValues.ReadInt(sObj, "revision", 1);
+                    double dur = JsonElementValues.Read(doc, "durationSec", 10.0);
                     var cams = new List<SceneVerifiedCameraShot>();
                     if (diagBundle.Diagnostics.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                        diagBundle.Diagnostics.TryGetProperty("shots", out var dShots) && dShots.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        JsonElementValues.TryArray(diagBundle.Diagnostics, "shots", out var dShots))
                     {
                         foreach (var ds in dShots.EnumerateArray())
                         {
+                            if (ds.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
                             cams.Add(new SceneVerifiedCameraShot(
-                                ds.TryGetProperty("shotId", out var sid) ? sid.GetString() ?? "s1" : "s1",
-                                JsonElementNumbers.Read(ds, "startSec", 0),
-                                JsonElementNumbers.Read(ds, "endSec", dur),
-                                ds.TryGetProperty("shotSize", out var sz) ? sz.ToString() : "MS",
-                                ds.TryGetProperty("angle", out var ag) ? ag.ToString() : "EyeLevel",
-                                ds.TryGetProperty("movement", out var mv) ? mv.ToString() : "DollyIn",
-                                ds.TryGetProperty("framingMode", out var fm) ? fm.ToString() : "SubjectTrack",
+                                JsonElementValues.ReadString(ds, "shotId", "s1"),
+                                JsonElementValues.Read(ds, "startSec", 0),
+                                JsonElementValues.Read(ds, "endSec", dur),
+                                JsonElementValues.ReadString(ds, "shotSize", "MS"),
+                                JsonElementValues.ReadString(ds, "angle", "EyeLevel"),
+                                JsonElementValues.ReadString(ds, "movement", "DollyIn"),
+                                JsonElementValues.ReadString(ds, "framingMode", "SubjectTrack"),
                                 35.0,
                                 new(0, 1.5, 4), new(0, 1.2, 0), new(0, 1.5, 3), new(0, 1.2, 0),
                                 0, 0,
-                                ds.TryGetProperty("targetEntityId", out var tid) && tid.ValueKind == System.Text.Json.JsonValueKind.String ? tid.GetString() : null,
-                                ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : "",
-                                ds.TryGetProperty("continuityIn", out var ci) ? ci.ToString() : "Cut",
-                                JsonElementNumbers.ReadNullable(ds, "transitionDurationSec"),
-                                ds.TryGetProperty("screenTrajectorySummary", out var sts) && sts.ValueKind == System.Text.Json.JsonValueKind.String ? sts.GetString() : null));
+                                JsonElementValues.ReadStringOrNull(ds, "targetEntityId"),
+                                JsonElementValues.ReadString(ds, "measuredMotionDirection"),
+                                JsonElementValues.ReadString(ds, "continuityIn", "Cut"),
+                                JsonElementValues.ReadNullable(ds, "transitionDurationSec"),
+                                JsonElementValues.ReadStringOrNull(ds, "screenTrajectorySummary")));
                         }
                     }
 
