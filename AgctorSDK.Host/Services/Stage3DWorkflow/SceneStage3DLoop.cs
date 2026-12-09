@@ -8,8 +8,8 @@ namespace AgctorSDK.Host.Services.Stage3DWorkflow;
 /// <summary>
 /// Autonomous 3D Stage multi-agent orchestration loop (scene-stage-3d).
 /// Coordinates Set &amp; Asset Architect, Spatial Blocking agent, Cinematographer, Stage Render agent,
-/// Dual-View 3D Vision critic, and Scene Memory agent under 3D Director with a strict 3-attempt
-/// auto-iteration cap, non-blocking creator Intervene support, and Inter-Graph Director handoffs.
+/// Dual-View 3D Vision critic, and Scene Memory agent under 3D Director. Camera/wall critic
+/// findings become typed repair orders (self-heal) instead of escalating after a few weak attempts.
 /// </summary>
 public sealed class SceneStage3DLoop(
     IAgentRunStore runs,
@@ -363,32 +363,47 @@ public sealed class SceneStage3DLoop(
                 // Enable the non-blocking [Intervene] UI button as soon as Attempt 1 needs refinement!
                 state.CanIntervene = true;
 
-                if (state.Attempt < state.MaxAutoIterations)
+                var findings = critique.Findings is { Count: > 0 } listed
+                    ? listed
+                    : Stage3DDirectorRepairRouter.InferFromProse(critique.Issues, critique.ConcreteFixes, critique.TargetAgent);
+                var plan = Stage3DDirectorRepairRouter.Plan(
+                    findings,
+                    critique.TargetAgent,
+                    state.Attempt,
+                    state.MaxAutoIterations,
+                    state.SelfHealPasses,
+                    state.LastRepairSignature,
+                    state.PendingTargetAgent);
+
+                if (plan.Action == Stage3DDirectorRepairRouter.Escalate)
                 {
-                    state.Attempt++;
-                    state.PendingTargetAgent = critique.TargetAgent;
-                    run.Phase = critique.TargetAgent switch
-                    {
-                        SceneStage3DRoles.Architect => "architect",
-                        SceneStage3DRoles.Blocking => "blocking",
-                        _ => "cinematography"
-                    };
-                    var leadIssue = critique.Issues.FirstOrDefault() ?? critique.Summary;
-                    if (run.Phase == "cinematography")
-                    {
-                        state.GuidanceNote = AppendGuidance(state.GuidanceNote,
-                            "REQUIRED camera repair: continuityIn=Blend on every shot after the first (transitionDurationSec>=1.4); framingMode=SubjectTrack; Follow or Z-axis DollyIn (azimuthOffsetDeg between -12 and 12); EyeLevel/LowAngle pitchOffsetDeg<=12 and heightOffsetMeters<=0.3 (never 69–79° top-down); keep the projection wall AgainstWall North in frame.");
-                        if (critique.ConcreteFixes.Count > 0)
-                            state.GuidanceNote = AppendGuidance(state.GuidanceNote, string.Join(" ", critique.ConcreteFixes.Take(3)));
-                    }
-                    return $"Attempt {state.Attempt}/{state.MaxAutoIterations} · Routing feedback to {critique.TargetAgent}: {leadIssue}";
+                    var explanation = await critic.ExplainThreeAttemptFailureAsync(state, ct);
+                    state.FailureExplanation = explanation;
+                    Ask(run, "stage3d-escalation", explanation, BuildChoices(state, isEscalation: true), "max_attempts_reached");
+                    return explanation;
                 }
 
-                // Attempt 3 exhausted: synthesize short, crisp root-cause explanation and pause for creator choice!
-                var explanation = await critic.ExplainThreeAttemptFailureAsync(state, ct);
-                state.FailureExplanation = explanation;
-                Ask(run, "stage3d-escalation", explanation, BuildChoices(state, isEscalation: true), "max_attempts_reached");
-                return explanation;
+                state.PendingRepairs = plan.Repairs.ToList();
+                state.LastRepairSignature = plan.Signature;
+                state.PendingTargetAgent = plan.TargetAgent;
+                if (plan.Action == Stage3DDirectorRepairRouter.SelfHeal)
+                    state.SelfHealPasses++;
+                state.Attempt++;
+                run.Phase = plan.Phase;
+
+                var order = $"3D Director repair order → {plan.TargetAgent}: {plan.Guidance}";
+                state.GuidanceNote = AppendGuidance(state.GuidanceNote, order);
+                if (critique.ConcreteFixes.Count > 0)
+                    state.GuidanceNote = AppendGuidance(state.GuidanceNote, string.Join(" ", critique.ConcreteFixes.Take(3)));
+
+                var repairExchange = Guid.NewGuid().ToString("N");
+                await runs.ActivityAsync(lease, SceneStage3DRoles.Director, order, ct,
+                    new(SceneStage3DRoles.Director, plan.TargetAgent, "triage", repairExchange,
+                        Operation: "repair-order", Outcome: "dispatched"));
+
+                var leadIssue = critique.Issues.FirstOrDefault() ?? critique.Summary;
+                var healNote = plan.Action == Stage3DDirectorRepairRouter.SelfHeal ? " (self-heal)" : "";
+                return $"Attempt {state.Attempt}/{state.MaxAutoIterations}{healNote} · Routing repair to {plan.TargetAgent}: {leadIssue}";
             }
 
             case "commit":

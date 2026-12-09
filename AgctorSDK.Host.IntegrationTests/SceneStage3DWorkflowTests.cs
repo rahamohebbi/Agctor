@@ -139,6 +139,100 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task StructuredCriticFindings_DirectorRetriesSpecialists_WithoutAskingHuman()
+    {
+        var workspace = await _memory.CreateAsync("Self Heal Story");
+        var pitch = Stage3DDirectorRepairRouter.FromTelemetry("pitch_too_steep", SceneStage3DRoles.Cinematographer, "s2", "Camera pitch 72°");
+        var wall = Stage3DDirectorRepairRouter.FromTelemetry("backdrop_out_of_frame", SceneStage3DRoles.Blocking, "s3", "Projection wall out of frame");
+        var fail = new Stage3DCritiqueReport(
+            false, 38, SceneStage3DRoles.Cinematographer, "Steep pitch and missing wall.",
+            ["Camera pitch 72°", "Projection wall out of frame"],
+            [pitch.Fix, wall.Fix],
+            Findings: [pitch, wall]);
+        var pass = new Stage3DCritiqueReport(true, 92, SceneStage3DRoles.Cinematographer, "Camera and wall verified.", [], [], Findings: []);
+
+        var fakeCynelo3d = new FakeCynelo3DClient();
+        var cine = new RecordingCinematographer();
+        var blocker = new RecordingBlocker();
+        var loop = CreateLoop(fakeCynelo3d, new ScriptedVisionCritic([fail, fail, fail, pass]), cine, blocker);
+        var run = await CreateQueuedStage3DRunAsync(workspace.Id, "req-selfheal-1", "Heroic close-up of Maya by the projection wall.");
+
+        for (int i = 0; i < 40; i++)
+        {
+            var lease = await _runs.ClaimAsync(TimeSpan.FromSeconds(30));
+            if (lease == null) break;
+            await loop.StepAsync(lease, CancellationToken.None);
+            var snap = (await _runs.GetAsync(run.Id))!;
+            if (snap.IsTerminal || snap.Status == "waiting") break;
+        }
+
+        var done = (await _runs.GetAsync(run.Id))!;
+        Assert.Equal("completed", done.Status);
+        Assert.Null(done.Question);
+        Assert.True(fakeCynelo3d.CompileCalls >= 4, $"expected a self-heal compile, got {fakeCynelo3d.CompileCalls}");
+        Assert.Contains(cine.Orders, o => o.Any(f => f.Code == "pitch_too_steep"));
+        Assert.Contains(blocker.Orders, o => o.Any(f => f.Code == "backdrop_out_of_frame"));
+        var graph = await _runs.GraphAsync(run.Id);
+        Assert.Contains(graph.Edges, e => e.Operation == "repair-order" && e.From == SceneStage3DRoles.Director);
+    }
+
+    [Fact]
+    public async Task VisionCritic_TelemetryCodes_BecomeDirectorFindings()
+    {
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_findings", "Heroic close-up by the projection wall."),
+            Model = "gemma4:latest"
+        };
+        var diag = JsonSerializer.SerializeToElement(new
+        {
+            qualityScore = 38,
+            issues = new object[]
+            {
+                new { code = "pitch_too_steep", severity = "error", targetAgent = "Cinematographer", shotId = "s2", message = "pitch 72° top-down" },
+                new { code = "backdrop_out_of_frame", severity = "error", targetAgent = "Spatial Blocking agent", shotId = "s3", message = "projection wall out of frame" }
+            }
+        }, WebJson);
+        var critic = new OllamaStage3DVisionCritic(new QueuedOllamaHttpClientFactory(new Queue<string>()));
+        var report = await critic.EvaluateAsync(state, new Cynelo3DDiagnosticBundle("stage_1", 1, diag, []), CancellationToken.None);
+        Assert.False(report.Passed);
+        Assert.NotNull(report.Findings);
+        Assert.Contains(report.Findings!, f => f.Code == "pitch_too_steep" && f.TargetAgent == SceneStage3DRoles.Cinematographer);
+        Assert.Contains(report.Findings!, f => f.Code == "backdrop_out_of_frame" && f.TargetAgent == SceneStage3DRoles.Blocking);
+        Assert.Contains(report.ConcreteFixes, f => f.Contains("pitchOffsetDeg", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Cinematographer_AppliesDirectorDollyRepairFinding()
+    {
+        var ws = await _memory.CreateAsync("Studio");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_repair_dolly", "Dolly in on Maya.", WorkspaceId: ws.Id, DurationSeconds: 5.0),
+            Model = "qwen4:35b-a3b",
+            PendingRepairs =
+            [
+                Stage3DDirectorRepairRouter.FromTelemetry("dolly_not_forward", SceneStage3DRoles.Cinematographer, "s1")
+            ],
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                durationSec = 5.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                shots = Array.Empty<object>()
+            }, WebJson)
+        };
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """{"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":5,\"shotSize\":\"WS\",\"movement\":\"TruckRight\",\"azimuthOffsetDeg\":90,\"framingMode\":\"SubjectTrack\",\"targetEntityId\":\"maya\"}]}"}}"""
+        ]));
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shot = state.DraftDocument.Value.GetProperty("shots")[0];
+        Assert.Equal("DollyIn", shot.GetProperty("movement").GetString());
+        Assert.Equal(0, shot.GetProperty("azimuthOffsetDeg").GetDouble());
+    }
+
+    [Fact]
     public async Task ThreeFailedAttempts_StopsWithoutLooping_ExplainsWhy_AndRestoresBestAttempt()
     {
         var workspace = await _memory.CreateAsync("Escalation Story");
@@ -617,15 +711,19 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         }
     }
 
-    private SceneStage3DLoop CreateLoop(FakeCynelo3DClient cynelo3d, ScriptedVisionCritic critic)
+    private SceneStage3DLoop CreateLoop(
+        FakeCynelo3DClient cynelo3d,
+        ScriptedVisionCritic critic,
+        IStage3DCinematographer? cinematographer = null,
+        IStage3DSpatialBlocker? blocker = null)
     {
         var opts = new StaticOptionsMonitor<Stage3DOptions>(new Stage3DOptions { MaxAutoIterations = 3, RequestVisualSnapshots = false });
         return new SceneStage3DLoop(
             _runs,
             _memory,
             new StubArchitect(),
-            new StubBlocker(),
-            new StubCinematographer(),
+            blocker ?? new StubBlocker(),
+            cinematographer ?? new StubCinematographer(),
             cynelo3d,
             critic,
             opts,
@@ -686,6 +784,31 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
     {
         public Task<JsonElement> PlanBlockingAndActionsAsync(SceneWorkspace w, IReadOnlyList<SceneShotStaging> p, SceneStage3DState s, CancellationToken ct) =>
             Task.FromResult(s.DraftDocument ?? JsonSerializer.SerializeToElement(new { }, WebJson));
+    }
+
+    private sealed class RecordingBlocker : IStage3DSpatialBlocker
+    {
+        public List<IReadOnlyList<Stage3DRepairFinding>> Orders { get; } = [];
+
+        public Task<JsonElement> PlanBlockingAndActionsAsync(SceneWorkspace w, IReadOnlyList<SceneShotStaging> p, SceneStage3DState s, CancellationToken ct)
+        {
+            if (s.PendingRepairs.Count > 0)
+                Orders.Add(s.PendingRepairs.ToList());
+            return Task.FromResult(s.DraftDocument ?? JsonSerializer.SerializeToElement(new { }, WebJson));
+        }
+    }
+
+    private sealed class RecordingCinematographer : IStage3DCinematographer
+    {
+        public List<IReadOnlyList<Stage3DRepairFinding>> Orders { get; } = [];
+        private readonly StubCinematographer _inner = new();
+
+        public Task<JsonElement> PlanCinematographyAsync(SceneWorkspace w, IReadOnlyList<SceneShotStaging> p, SceneStage3DState s, CancellationToken ct)
+        {
+            if (s.PendingRepairs.Count > 0)
+                Orders.Add(s.PendingRepairs.ToList());
+            return _inner.PlanCinematographyAsync(w, p, s, ct);
+        }
     }
 
     private sealed class StubCinematographer : IStage3DCinematographer

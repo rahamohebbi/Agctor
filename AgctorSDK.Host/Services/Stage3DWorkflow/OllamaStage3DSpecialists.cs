@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.Stage3DWorkflow;
 
@@ -289,6 +290,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             guidance = state.GuidanceNote,
             directorCreativeBrief = state.CreativeBrief,
             criticFeedbackToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
+            directorRepairOrder = state.PendingRepairs,
             currentDraft = state.DraftDocument,
             sceneMemoryEntities = workspace.Entities.Select(e => new { e.Id, e.Name, e.Kind }),
             savedSetBlueprints = existingBlueprints,
@@ -643,6 +645,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             directorCreativeBrief = state.CreativeBrief,
             annotations = state.Input.Annotations,
             criticIssuesToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
+            directorRepairOrder = state.PendingRepairs,
             set = draft["set"],
             entities = draft["entities"],
             priorShotEndingTransforms = priorEnd?.EntityTransforms
@@ -963,6 +966,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             directorCreativeBrief = state.CreativeBrief,
             annotations = state.Input.Annotations,
             criticCameraFixes = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
+            directorRepairOrder = state.PendingRepairs,
             set = draft["set"],
             entities = draft["entities"],
             actionClips = draft["actionClips"],
@@ -1121,7 +1125,53 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                 shot["azimuthOffsetDeg"] = prevAz + Math.Clamp(delta, -42, 42);
         }
 
+        ApplyDirectorRepairs(result, state.PendingRepairs);
         return result;
+    }
+
+    /// <summary>Honor the 3D Director's typed repair order (pitch / Z-dolly / framing / continuity).</summary>
+    private static void ApplyDirectorRepairs(JsonArray shots, List<Stage3DRepairFinding>? repairs)
+    {
+        if (repairs is not { Count: > 0 }) return;
+        foreach (var shot in shots.OfType<JsonObject>())
+        {
+            var id = shot["id"]?.GetValue<string>();
+            foreach (var finding in repairs)
+            {
+                if (!string.IsNullOrWhiteSpace(finding.ShotId) &&
+                    !string.IsNullOrWhiteSpace(id) &&
+                    !string.Equals(finding.ShotId, id, StringComparison.OrdinalIgnoreCase) &&
+                    repairs.Any(r => string.Equals(r.ShotId, id, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                switch (finding.Code.ToLowerInvariant())
+                {
+                    case "pitch_too_steep":
+                        shot["pitchOffsetDeg"] = 4.0;
+                        shot["heightOffsetMeters"] = 0.2;
+                        var ang = shot["angle"]?.GetValue<string>() ?? "";
+                        if (ang.Equals("HighAngle", StringComparison.OrdinalIgnoreCase) ||
+                            ang.Equals("Overhead", StringComparison.OrdinalIgnoreCase))
+                            shot["angle"] = "EyeLevel";
+                        break;
+                    case "dolly_not_forward":
+                        shot["azimuthOffsetDeg"] = 0.0;
+                        if ((shot["movement"]?.GetValue<string>() ?? "").StartsWith("Truck", StringComparison.OrdinalIgnoreCase))
+                            shot["movement"] = "DollyIn";
+                        break;
+                    case "target_out_of_frame":
+                    case "abrupt_camera_jump":
+                    case "shot_camera_jump":
+                        shot["framingMode"] = "SubjectTrack";
+                        if (shot["continuityIn"] is not null || shots.IndexOf(shot) > 0)
+                            shot["continuityIn"] = "Blend";
+                        var mv = shot["movement"]?.GetValue<string>() ?? "";
+                        if (mv.Equals("Static", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(mv))
+                            shot["movement"] = "Follow";
+                        break;
+                }
+            }
+        }
     }
 
     private static bool DraftHasTravel(JsonObject draft) =>
@@ -1247,7 +1297,8 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         - While the subject walks, is she still framed (framingMode=SubjectTrack + Follow)? Fail the stage if telemetry shows camera jumped between shots or the subject left the viewport.
         - Eye-level and heroic close-ups must NOT be top-down (pitch > 22° or 69–79°). Fail on pitch_too_steep. DollyIn must move on world Z, not truck. A projection wall / Screen must stay in frame (AgainstWall North).
         If any real defect exists, set "passed": false, pick the single primary "targetAgent" responsible ("Set & Asset Architect" for room dimensions/openings/missing props/shapes, "Spatial Blocking agent" for object positions/surfaces/actor paths, or "Cinematographer" for camera angle/framingMode/lens/distance/movement/transition), and give specific numeric/relational "concreteFixes".
-        Return ONLY valid JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "rootCauseExplanation": string }.
+        Also emit "findings": [{ "code": "pitch_too_steep|dolly_not_forward|backdrop_out_of_frame|target_out_of_frame|abrupt_camera_jump", "targetAgent": "...", "shotId": string|null, "fix": string }] so the 3D Director can dispatch a repair order to that agent. Do not ask a human. Stay on local Ollama — never call frontier APIs.
+        Return ONLY valid JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "findings": [object], "rootCauseExplanation": string }.
         """;
 
     public async Task<Stage3DCritiqueReport> EvaluateAsync(
@@ -1255,7 +1306,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         Cynelo3DDiagnosticBundle bundle,
         CancellationToken ct)
     {
-        var detIssues = new List<(string Severity, string TargetAgent, string Message)>();
+        var detIssues = new List<(string Severity, string TargetAgent, string Message, string? Code, string? ShotId)>();
         int detScore = 92;
 
         if (bundle.Diagnostics.ValueKind == JsonValueKind.Object)
@@ -1269,8 +1320,10 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                     var sev = item.TryGetProperty("severity", out var sv) ? sv.GetString() ?? "warning" : "warning";
                     var target = item.TryGetProperty("targetAgent", out var ta) ? ta.GetString() ?? "Spatial Blocking agent" : "Spatial Blocking agent";
                     var msg = item.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
-                    if (!string.IsNullOrWhiteSpace(msg))
-                        detIssues.Add((sev, target, msg));
+                    var code = item.TryGetProperty("code", out var cEl) ? cEl.GetString() : null;
+                    var shotId = item.TryGetProperty("shotId", out var sEl) ? sEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(msg) || !string.IsNullOrWhiteSpace(code))
+                        detIssues.Add((sev, target, msg, code, shotId));
                 }
             }
         }
@@ -1312,11 +1365,13 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                     ? fa.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
                     : [];
 
-                foreach (var (sev, detTarget, msg) in detIssues)
+                foreach (var (sev, detTarget, msg, code, _) in detIssues)
                 {
-                    if (!issues.Any(i => i.Contains(msg[..Math.Min(24, msg.Length)], StringComparison.OrdinalIgnoreCase)))
+                    if (!string.IsNullOrWhiteSpace(msg) &&
+                        !issues.Any(i => i.Contains(msg[..Math.Min(24, msg.Length)], StringComparison.OrdinalIgnoreCase)))
                         issues.Add(msg);
                     bool continuityFail = sev == "error"
+                        || (!string.IsNullOrWhiteSpace(code) && Stage3DDirectorRepairRouter.SelfHealCodes.Contains(code))
                         || msg.Contains("jumped", StringComparison.OrdinalIgnoreCase)
                         || msg.Contains("outside the viewport", StringComparison.OrdinalIgnoreCase)
                         || msg.Contains("pitch", StringComparison.OrdinalIgnoreCase)
@@ -1334,6 +1389,10 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                 if (issues.Count > 0 && !llmPassed && fixes.Count == 0)
                     fixes.AddRange(issues);
 
+                var findings = MergeFindings(detIssues, reply, target);
+                if (findings.Count > 0)
+                    target = findings[0].TargetAgent;
+
                 var summary = Stage3DOllamaHelper.GetNodeCI(reply, "summary")?.GetValue<string>();
                 if (string.IsNullOrWhiteSpace(summary))
                     summary = llmPassed
@@ -1346,9 +1405,10 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                     TargetAgent: target,
                     Summary: summary!,
                     Issues: issues,
-                    ConcreteFixes: fixes,
+                    ConcreteFixes: findings.Count > 0 ? findings.Select(f => f.Fix).ToList() : fixes,
                     RootCauseExplanation: Stage3DOllamaHelper.GetNodeCI(reply, "rootCauseExplanation")?.GetValue<string>(),
-                    ModelUsed: OllamaRuntimeConfiguration.GetVisionModel());
+                    ModelUsed: OllamaRuntimeConfiguration.GetVisionModel(),
+                    Findings: findings);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -1361,18 +1421,22 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         string primaryTarget = detIssues.FirstOrDefault().TargetAgent is { Length: > 0 } dt
             ? NormalizeTargetAgent(dt)
             : "Cinematographer";
-        var issueStrings = detIssues.Select(i => i.Message).ToList();
+        var issueStrings = detIssues.Select(i => i.Message).Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+        var detFindings = MergeFindings(detIssues, null, primaryTarget);
+        if (detFindings.Count > 0)
+            primaryTarget = detFindings[0].TargetAgent;
         return new Stage3DCritiqueReport(
             Passed: detPassed,
             Score: detScore,
             TargetAgent: primaryTarget,
             Summary: detPassed
                 ? "Deterministic spatial contact and camera frustum checks passed."
-                : issueStrings.FirstOrDefault() ?? "Spatial or camera framing constraints require adjustment.",
-            Issues: issueStrings,
-            ConcreteFixes: issueStrings,
-            RootCauseExplanation: detPassed ? null : string.Join(" ", issueStrings.Take(2)),
-            ModelUsed: "deterministic-frustum-telemetry");
+                : issueStrings.FirstOrDefault() ?? detFindings.FirstOrDefault()?.Message ?? "Spatial or camera framing constraints require adjustment.",
+            Issues: issueStrings.Count > 0 ? issueStrings : detFindings.Select(f => f.Message ?? f.Fix).ToList(),
+            ConcreteFixes: detFindings.Count > 0 ? detFindings.Select(f => f.Fix).ToList() : issueStrings,
+            RootCauseExplanation: detPassed ? null : string.Join(" ", (issueStrings.Count > 0 ? issueStrings : detFindings.Select(f => f.Fix)).Take(2)),
+            ModelUsed: "deterministic-frustum-telemetry",
+            Findings: detFindings);
     }
 
     public async Task<string> ExplainThreeAttemptFailureAsync(SceneStage3DState state, CancellationToken ct)
@@ -1437,5 +1501,48 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         if (raw.Contains("Block", StringComparison.OrdinalIgnoreCase) || raw.Contains("Spatial", StringComparison.OrdinalIgnoreCase) || raw.Contains("Layout", StringComparison.OrdinalIgnoreCase))
             return "Spatial Blocking agent";
         return "Cinematographer";
+    }
+
+    private static List<Stage3DRepairFinding> MergeFindings(
+        List<(string Severity, string TargetAgent, string Message, string? Code, string? ShotId)> detIssues,
+        JsonObject? llmReply,
+        string fallbackTarget)
+    {
+        var merged = new List<Stage3DRepairFinding>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(Stage3DRepairFinding finding)
+        {
+            if (string.IsNullOrWhiteSpace(finding.Code) || !seen.Add(finding.Code)) return;
+            merged.Add(finding);
+        }
+
+        foreach (var issue in detIssues)
+        {
+            var code = issue.Code;
+            if (string.IsNullOrWhiteSpace(code))
+                code = Stage3DDirectorRepairRouter.InferFromProse([issue.Message], [], issue.TargetAgent).FirstOrDefault()?.Code;
+            if (string.IsNullOrWhiteSpace(code)) continue;
+            Add(Stage3DDirectorRepairRouter.FromTelemetry(code, issue.TargetAgent, issue.ShotId, issue.Message));
+        }
+
+        if (llmReply != null && Stage3DOllamaHelper.GetNodeCI(llmReply, "findings", "repairFindings") is JsonArray llmFindings)
+        {
+            foreach (var node in llmFindings.OfType<JsonObject>())
+            {
+                var code = node["code"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(code)) continue;
+                Add(Stage3DDirectorRepairRouter.FromTelemetry(
+                    code,
+                    node["targetAgent"]?.GetValue<string>() ?? fallbackTarget,
+                    node["shotId"]?.GetValue<string>(),
+                    node["fix"]?.GetValue<string>() ?? node["message"]?.GetValue<string>()));
+            }
+        }
+
+        if (merged.Count == 0)
+            merged.AddRange(Stage3DDirectorRepairRouter.InferFromProse(detIssues.Select(i => i.Message), [], fallbackTarget));
+
+        return merged;
     }
 }
