@@ -54,6 +54,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
             priorClipEnding = priorEnding, priorCamera,
             nextClipAnchor = nextAnchor,
             starterReferences = starterReferences.Length == 0 ? null : starterReferences,
+            stage3DChoreographyLock = Stage3DVideoChoreographyCompiler.BuildPlannerDirectives(state, durations),
             verified3DSetBlueprints = state.VerifiedSetBlueprints,
             verified3DShotStagings = state.VerifiedShotStagings,
             entities = workspace.Entities, facts = current, recentEvents = workspace.History.Where(f => f.IsEvent).TakeLast(20) });
@@ -72,6 +73,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
             called for by the requested story or its explicit continuation. A linked library design alone is never
             permission to introduce it. Do not import unrelated earlier scenes, dialogue, animals or weapons.
             REFERENCE BINDING RULE: When starterReferences (tagged creator reference photos) are provided, connect every relevant story element to its matching reference asset and write that reference asset's EXACT name verbatim in every clip where it appears visually or physically (never substitute synonyms or paraphrases for tagged names). Conversely, mention a reference asset ONLY in the specific clips where it is actually present so per-clip video rendering receives the exact reference images for that shot alone.
+            3D PREVISUALIZATION FIDELITY RULE: When stage3DChoreographyLock is non-null, the creator first built and approved a 3D animation in Cynelo3D. Every planned clip MUST faithfully mimic and follow its matching ClipNumber directive in stage3DChoreographyLock: preserve the exact set architecture & furniture placement, character screen-side start-to-end trajectory (e.g. screen-right to left-third), timed physical action beats, starting camera focal length/angle/framing, and smooth camera transition direction/pace. Translate the 3D choreography into vivid, photorealistic, filmable prose for the video diffusion generator — never dump raw JSON keys, and never invent conflicting camera angles, reversed movement directions, jump cuts, or unexpected actions that contradict the 3D animation.
             For participating entities, reuse their Scene Memory identity and applicable continuity. Changes must follow the requested story.
             A dead character or destroyed object cannot return without an explicit story transition.
             Keep each action feasible within its allotted seconds. The last clip completes the requested story.
@@ -224,6 +226,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
             expectedDialogue = string.IsNullOrWhiteSpace(expectedDialogue) ? null : expectedDialogue,
             forbidSpeech,
             starterReferences = starterReferences.Length == 0 ? null : starterReferences,
+            stage3DClipDirective = Stage3DVideoChoreographyCompiler.BuildPlannerDirectives(state, state.Clips.Select(c => Math.Max(1, c.DurationSeconds)).ToArray()) is { } dirs && state.Current >= 0 && state.Current < dirs.Count ? dirs[state.Current] : null,
             entities = workspace.Entities,
             facts = current,
         });
@@ -238,7 +241,8 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients) : IScene
                - If composition, framing, subject position, handoff, or lighting drifted, anchor frame 1 tightly to priorClipEnding (and ease cleanly into nextClipAnchor at the end when present).
             2. ELEVATE VISUAL QUALITY: Write vivid, concrete, filmable visual direction for a modern video diffusion model — specify camera lens feel, smooth physical motion beats across the {{clip.DurationSeconds}}s duration, motivated natural lighting, depth, surface textures, and natural human/object motion. Avoid vague meta-commentary or "fix the previous take" phrasing; write a clean, self-contained director's shot prompt.
             3. PRESERVE TAGGED REFERENCES VERBATIM: Keep the exact name of every participating starterReference/entity verbatim (never paraphrase or drop tagged character, prop, or location names).
-            4. PRESERVE STORY & DIALOGUE CONTRACT:
+            4. LOCK TO 3D ANIMATION WHEN PRESENT: When stage3DClipDirective is provided, ensure the rewritten prompt strictly honors its SetArchitectureSummary, CameraTrajectoryDirective, SubjectBlockingDirective, and SoundAndSpeechDirective so the regenerated video faithfully mimics the Cynelo3D animation.
+            5. PRESERVE STORY & DIALOGUE CONTRACT:
                - Keep the clip's story beat and chronological continuity intact without replaying completed actions from previousClipPrompt.
                - When forbidSpeech is true, do NOT add any spoken dialogue, voiceover, narration, or <d> tags; keep on-screen characters' mouths closed / silent.
                - When forbidSpeech is false and expectedDialogue is provided, preserve the exact spoken words verbatim inside <d>[Language] ...</d>.

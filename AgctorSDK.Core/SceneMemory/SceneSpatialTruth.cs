@@ -94,7 +94,10 @@ public sealed record SceneVerifiedCameraShot(
     double PitchDeg,
     double AzimuthDeg,
     string? TargetEntityId,
-    string CameraDescription);
+    string CameraDescription,
+    string ContinuityIn = "Cut",
+    double? TransitionDurationSec = null,
+    string? ScreenTrajectorySummary = null);
 
 /// <summary>
 /// Verified 3D shot blocking and 6-DOF camera trajectory committed to Scene Memory after 3D Vision Critic approval.
@@ -112,4 +115,6 @@ public sealed record SceneShotStaging(
     IReadOnlyList<SceneVerifiedCameraShot> CameraShots,
     IReadOnlyList<string>? CapturedPassAssetIds,
     string Summary,
-    DateTimeOffset VerifiedAt);
+    DateTimeOffset VerifiedAt,
+    IReadOnlyList<string>? ActionBeats = null,
+    IReadOnlyList<string>? SoundCues = null);

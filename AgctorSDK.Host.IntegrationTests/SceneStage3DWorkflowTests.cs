@@ -248,6 +248,159 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Contains(videoGraph.Nodes, n => n.Id == "3D Stage Graph" && n.Kind == "peer-graph");
     }
 
+    [Fact]
+    public async Task LocalLlmSpecialists_StripQwenThinkBlocks_RecoverAliases_AndFillIncompletePromptCameraAndTransition()
+    {
+        var ws = await _memory.CreateAsync("Detective Office");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_30b", "A detective enters an office", WorkspaceId: ws.Id, DurationSeconds: 9.0),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Detective Office"
+        };
+
+        // Simulate a 30B local LLM (qwen4:35b-a3b / gemma4:31b) emitting <think> tags, ```json fences,
+        // aliased keys (objects / actions / cameraShots), bare 1-character entity list, and unrequested Static camera
+        var responses = new Queue<string>(
+        [
+            """
+            {"message":{"content":"<think>Let me think about the office set...</think>\n```json\n{\"title\":\"Noir Office\",\"set\":{\"name\":\"Detective Office\",\"environmentType\":\"InteriorRoom\",\"width\":5.4,\"depth\":6.0,\"height\":3.1},\"objects\":[{\"id\":\"det_1\",\"name\":\"Detective\",\"type\":\"human\"}]}\n```"}}
+            """,
+            """
+            {"message":{"content":"```json\n{\"actions\":[]}\n```"}}
+            """,
+            """
+            {"message":{"content":"<think>Picking camera</think>{\"cameraShots\":[{\"startSec\":0,\"endSec\":9,\"shotSize\":\"MS\",\"movement\":\"Static\"}]}"}}
+            """
+        ]);
+        var factory = new QueuedOllamaHttpClientFactory(responses);
+
+        var architect = new OllamaStage3DSetArchitect(factory);
+        var blocker = new OllamaStage3DSpatialBlocker(factory);
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+
+        state.DraftDocument = await architect.DesignSetAndAssetsAsync(ws, [], [], state, CancellationToken.None);
+        Assert.NotNull(state.CreativeBrief);
+        Assert.True(state.CreativeBrief!.CameraPositionWasInferred);
+        Assert.True(state.CreativeBrief.CameraTransitionWasInferred);
+        Assert.True(state.CreativeBrief.SoundWasInferred);
+
+        // Architect filled missing office openings & supporting furniture (Desk, Chair, Lamp, Laptop)
+        Assert.True(state.DraftDocument.Value.GetProperty("set").GetProperty("openings").GetArrayLength() >= 2);
+        var entitiesAfterArch = state.DraftDocument.Value.GetProperty("entities").EnumerateArray().ToArray();
+        Assert.Contains(entitiesAfterArch, e => e.GetProperty("shape").GetString() == "Desk");
+        Assert.Contains(entitiesAfterArch, e => e.GetProperty("shape").GetString() == "Mannequin");
+
+        // Blocker filled multi-beat character choreography and relational OnSurface contacts
+        state.DraftDocument = await blocker.PlanBlockingAndActionsAsync(ws, [], state, CancellationToken.None);
+        var actionClips = state.DraftDocument.Value.GetProperty("actionClips").EnumerateArray().ToArray();
+        Assert.True(actionClips.Length >= 2);
+
+        // Cinematographer replaced unrequested single Static shot with a 2-shot smooth Blend transition & ScreenSpaceCompose rule-of-thirds start
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Equal(2, shots.Length);
+        Assert.Equal("ScreenSpaceCompose", shots[0].GetProperty("framingMode").GetString());
+        Assert.Equal("Blend", shots[1].GetProperty("continuityIn").GetString());
+    }
+
+    [Fact]
+    public void Stage3DVideoChoreographyCompiler_LocksRenderGuidance_ExtractsGroundedFoley_AndFlagsOppositeRenderedCameraMotion()
+    {
+        var bp = new SceneSetBlueprint(
+            "ws_1", "loc_1", "Detective Office", "InteriorRoom", 5.4, 6.0, 3.1, "noir",
+            [new SceneWallOpening("Window", "West", -0.3, 1.5, 1.4, 0.95)],
+            [new SceneAnchoredFurniture("desk_1", "Writing Desk", "Desk", new(0, 0, -2.2), 0, new(1.4, 0.76, 0.75))],
+            DateTimeOffset.UtcNow);
+
+        var staging = new SceneShotStaging(
+            "ws_1", "shot_stage_1", "stage_noir_1", 2, 10.0, 1, 95,
+            [new SceneEntityShotTransform("det_1", "Detective", new(1.8, 0, 1.2), -1.57, new(0.1, 0, -1.3), 3.14, "standing", null, null, null, null)],
+            [
+                new SceneVerifiedCameraShot("s1", 0, 5.5, "WS", "EyeLevel", "TruckRight", "ScreenSpaceCompose", 28.0,
+                    new(0, 1.5, 3.2), new(0, 1.2, -1.0), new(1.1, 1.5, 2.8), new(0, 1.2, -1.0), 2.0, -24.0, "det_1", "truck-right",
+                    "Cut", null, "28mm eye-level WS (truck-right); Detective moves screen-right (u=0.72) to center-frame (u=0.48)."),
+                new SceneVerifiedCameraShot("s2", 5.5, 10.0, "MCU", "EyeLevel", "DollyIn", "ScreenSpaceCompose", 50.0,
+                    new(0.4, 1.5, 2.0), new(0.1, 1.3, -1.2), new(0.2, 1.5, 1.4), new(0.1, 1.3, -1.2), 1.0, -10.0, "det_1", "dolly-in",
+                    "Blend", 1.3, "Smooth blend transition (1.3s) into 50mm eye-level MCU (dolly-in); Detective stays left-third (u=0.42).")
+            ],
+            null,
+            "Verified noir office 3D animation",
+            DateTimeOffset.UtcNow,
+            ActionBeats: ["0.0s-5.5s: Detective approaches Writing Desk", "5.5s-10.0s: Detective inspects dossier"],
+            SoundCues:
+            [
+                "0.0s-10.0s [dialogue_policy]: No spoken dialogue requested — keep character mouths closed.",
+                "0.0s-5.5s [foley]: Natural paced footsteps from Detective",
+                "5.8s-7.4s [foley]: Gentle solid placement of dossier onto Writing Desk"
+            ]);
+
+        var videoState = new AgctorSDK.Host.Services.VideoWorkflow.SceneVideoState
+        {
+            Input = new AgctorSDK.Host.Services.VideoWorkflow.StartSceneVideoRun(
+                "req_vid", "ws_1", "A detective enters an office", TotalSeconds: 10, ClipSeconds: 5, Stage3DStageId: "stage_noir_1"),
+            ExpectedSpeechLanguage = "none",
+            VerifiedSetBlueprints = [bp],
+            VerifiedShotStagings = [staging],
+            Current = 0,
+            Clips =
+            [
+                new AgctorSDK.Host.Services.VideoWorkflow.SceneVideoClip { ShotId = "c1", DurationSeconds = 5, Prompt = "Detective enters office." },
+                new AgctorSDK.Host.Services.VideoWorkflow.SceneVideoClip { ShotId = "c2", DurationSeconds = 5, Prompt = "Detective inspects desk." }
+            ]
+        };
+
+        // 1. Render guidance injects 3D PREVISUALIZATION CHOREOGRAPHY LOCK with layout, trajectory, and silent-mouth discipline
+        var clip1Guidance = AgctorSDK.Host.Services.VideoWorkflow.SceneBoundaryGuidance.Instruction(videoState, videoState.Clips[0]);
+        Assert.NotNull(clip1Guidance);
+        Assert.Contains("3D PREVISUALIZATION CHOREOGRAPHY LOCK", clip1Guidance!);
+        Assert.Contains("Detective Office", clip1Guidance);
+        Assert.Contains("truck-right", clip1Guidance);
+        Assert.Contains("No spoken dialogue", clip1Guidance);
+
+        videoState.Current = 1;
+        var clip2Guidance = AgctorSDK.Host.Services.VideoWorkflow.SceneBoundaryGuidance.Instruction(videoState, videoState.Clips[1]);
+        Assert.Contains("Smooth blend transition (1.3s)", clip2Guidance!);
+
+        // 2. Grounded 3D foley cues slice cleanly per clip (0.0-0.5s trailing footsteps + 0.8-2.4s dossier placement)
+        var foleyClip2 = AgctorSDK.Host.Services.VideoWorkflow.Stage3DVideoChoreographyCompiler.ExtractGrounded3DFoleyCues(videoState, 1, 5);
+        Assert.Equal(2, foleyClip2.Count);
+        Assert.All(foleyClip2, c => Assert.Equal("action-hit", c.Kind));
+        Assert.Contains(foleyClip2, c => c.Description.Contains("dossier", StringComparison.OrdinalIgnoreCase));
+
+        // 3. Visual Critic 3D-vs-Video check passes matching camera motion and flags reversed camera motion!
+        videoState.Current = 0;
+        var matchingEvidence = new AgctorSDK.Host.Services.VideoWorkflow.SceneVideoEvidence(
+            ["a", "b", "c"],
+            OpeningCamera: new SceneCameraMotionEvidence("pan-right", 0.04, 0.0, 0.0, "moderate", 0.85, true));
+        Assert.Null(AgctorSDK.Host.Services.VideoWorkflow.Stage3DVideoChoreographyCompiler.VerifyRenderedCameraAgainst3D(videoState, 0, matchingEvidence));
+
+        var conflictingEvidence = new AgctorSDK.Host.Services.VideoWorkflow.SceneVideoEvidence(
+            ["a", "b", "c"],
+            OpeningCamera: new SceneCameraMotionEvidence("pan-left", -0.05, 0.0, 0.0, "moderate", 0.88, true));
+        var mismatch = AgctorSDK.Host.Services.VideoWorkflow.Stage3DVideoChoreographyCompiler.VerifyRenderedCameraAgainst3D(videoState, 0, conflictingEvidence);
+        Assert.NotNull(mismatch);
+        Assert.Contains("truck-right", mismatch!);
+        Assert.Contains("pan-left", mismatch);
+    }
+
+    private sealed class QueuedOllamaHttpClientFactory(Queue<string> responses) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new QueuedHandler(responses)) { BaseAddress = new Uri("http://127.0.0.1:11434/") };
+
+        private sealed class QueuedHandler(Queue<string> q) : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var body = q.Count > 0 ? q.Dequeue() : "{\"message\":{\"content\":\"{}\"}}";
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+                });
+            }
+        }
+    }
+
     private SceneStage3DLoop CreateLoop(FakeCynelo3DClient cynelo3d, ScriptedVisionCritic critic)
     {
         var opts = new StaticOptionsMonitor<Stage3DOptions>(new Stage3DOptions { MaxAutoIterations = 3, RequestVisualSnapshots = false });

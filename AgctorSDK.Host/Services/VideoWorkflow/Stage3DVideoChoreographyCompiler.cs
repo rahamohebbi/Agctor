@@ -1,0 +1,356 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using AgctorSDK.Core.SceneMemory;
+
+namespace AgctorSDK.Host.Services.VideoWorkflow;
+
+public sealed record Stage3DClipChoreographyDirective(
+    int ClipNumber,
+    double SourceStartSec,
+    double SourceEndSec,
+    string SetArchitectureSummary,
+    string CameraTrajectoryDirective,
+    string SubjectBlockingDirective,
+    string SoundAndSpeechDirective,
+    string? ExpectedPrimaryCameraMotion);
+
+/// <summary>
+/// Slices verified Cynelo3D spatial truth (<see cref="SceneSetBlueprint"/> and <see cref="SceneShotStaging"/>)
+/// from Scene Memory into per-clip choreographic directives for the Video Planner, Render Boundary Guidance,
+/// Audio/Foley cue alignment, and Visual Critic 3D-vs-Video verification.
+/// </summary>
+public static partial class Stage3DVideoChoreographyCompiler
+{
+    [GeneratedRegex(@"^(?<start>\d+(?:\.\d+)?)s-(?<end>\d+(?:\.\d+)?)s(?:\s*\[(?<kind>[^\]]+)\])?:\s*(?<desc>.+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex TimedLineRegex();
+
+    public static SceneShotStaging? SelectActiveStaging(SceneVideoState state)
+    {
+        if (state.VerifiedShotStagings is not { Count: > 0 } stagings)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(state.Input?.Stage3DStageId))
+        {
+            var matched = stagings.LastOrDefault(s =>
+                string.Equals(s.StageId, state.Input.Stage3DStageId, StringComparison.OrdinalIgnoreCase));
+            if (matched != null) return matched;
+        }
+
+        return stagings[^1];
+    }
+
+    public static IReadOnlyList<Stage3DClipChoreographyDirective>? BuildPlannerDirectives(
+        SceneVideoState state,
+        IReadOnlyList<int> durations)
+    {
+        var staging = SelectActiveStaging(state);
+        if (staging == null || durations.Count == 0)
+            return null;
+
+        var setSummary = BuildSetSummary(state.VerifiedSetBlueprints?.FirstOrDefault());
+        double totalVideoSec = Math.Max(1.0, durations.Sum());
+        double stageDur = staging.DurationSeconds > 0.5 ? staging.DurationSeconds : totalVideoSec;
+        double scale = stageDur / totalVideoSec;
+
+        var directives = new List<Stage3DClipChoreographyDirective>(durations.Count);
+        double videoCursor = 0.0;
+
+        for (int i = 0; i < durations.Count; i++)
+        {
+            double clipVideoStart = videoCursor;
+            double clipVideoEnd = videoCursor + durations[i];
+            videoCursor = clipVideoEnd;
+
+            double srcStart = Math.Round(clipVideoStart * scale, 2);
+            double srcEnd = Math.Round(clipVideoEnd * scale, 2);
+
+            var overlappingShots = staging.CameraShots
+                .Where(s => s.EndSec > srcStart + 0.05 && s.StartSec < srcEnd - 0.05)
+                .OrderBy(s => s.StartSec)
+                .ToList();
+            if (overlappingShots.Count == 0 && staging.CameraShots.Count > 0)
+                overlappingShots.Add(staging.CameraShots[^1]);
+
+            var camDirective = BuildCameraDirective(overlappingShots);
+            var blockingDirective = BuildBlockingDirective(staging, srcStart, srcEnd, stageDur);
+            var soundDirective = BuildSoundDirective(staging, state, srcStart, srcEnd);
+            var primaryMotion = InferPrimaryCameraMotion(overlappingShots);
+
+            directives.Add(new Stage3DClipChoreographyDirective(
+                ClipNumber: i + 1,
+                SourceStartSec: srcStart,
+                SourceEndSec: srcEnd,
+                SetArchitectureSummary: setSummary,
+                CameraTrajectoryDirective: camDirective,
+                SubjectBlockingDirective: blockingDirective,
+                SoundAndSpeechDirective: soundDirective,
+                ExpectedPrimaryCameraMotion: primaryMotion));
+        }
+
+        return directives;
+    }
+
+    public static string? BuildRenderGuidanceBlock(SceneVideoState state, int clipZeroIndex)
+    {
+        if (state.Clips.Count == 0)
+        {
+            var single = BuildPlannerDirectives(state, [Math.Max(5, state.Input?.ClipSeconds ?? 10)]);
+            return single is { Count: > 0 } ? FormatRenderBlock(single[0]) : null;
+        }
+
+        var durations = state.Clips.Select(c => Math.Max(1, c.DurationSeconds)).ToArray();
+        var directives = BuildPlannerDirectives(state, durations);
+        if (directives == null || clipZeroIndex < 0 || clipZeroIndex >= directives.Count)
+            return null;
+
+        return FormatRenderBlock(directives[clipZeroIndex]);
+    }
+
+    private static string FormatRenderBlock(Stage3DClipChoreographyDirective d)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine();
+        sb.AppendLine();
+        sb.AppendLine("3D PREVISUALIZATION CHOREOGRAPHY LOCK");
+        sb.AppendLine("Follow the approved Cynelo3D animation layout, subject screen trajectory, and camera transition closely (do not invent conflicting camera angles or reversed movements):");
+        if (!string.IsNullOrWhiteSpace(d.SetArchitectureSummary))
+            sb.AppendLine("- Set & Spatial Layout: " + d.SetArchitectureSummary);
+        if (!string.IsNullOrWhiteSpace(d.CameraTrajectoryDirective))
+            sb.AppendLine("- Camera Position & Transition: " + d.CameraTrajectoryDirective);
+        if (!string.IsNullOrWhiteSpace(d.SubjectBlockingDirective))
+            sb.AppendLine("- Character & Object Blocking: " + d.SubjectBlockingDirective);
+        if (!string.IsNullOrWhiteSpace(d.SoundAndSpeechDirective))
+            sb.AppendLine("- Audio / Lip Discipline: " + d.SoundAndSpeechDirective);
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Deterministically checks whether measured camera motion in the rendered AI video blatantly
+    /// contradicts the Cynelo3D camera movement direction (e.g., 3D trucks right while video pans left,
+    /// or 3D dollies in while video zooms/pulls out).
+    /// </summary>
+    public static string? VerifyRenderedCameraAgainst3D(
+        SceneVideoState state,
+        int clipZeroIndex,
+        SceneVideoEvidence? evidence)
+    {
+        if (evidence == null || state.Clips.Count == 0) return null;
+        var durations = state.Clips.Select(c => Math.Max(1, c.DurationSeconds)).ToArray();
+        var directives = BuildPlannerDirectives(state, durations);
+        if (directives == null || clipZeroIndex < 0 || clipZeroIndex >= directives.Count)
+            return null;
+
+        var expected = directives[clipZeroIndex].ExpectedPrimaryCameraMotion;
+        if (string.IsNullOrWhiteSpace(expected)) return null;
+
+        var measured = evidence.OpeningCamera ?? evidence.EndingCamera;
+        if (measured == null || measured.Stability < 0.45 || string.Equals(measured.Speed, "still", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var m = (measured.Movement ?? "").Trim().ToLowerInvariant();
+        bool conflict = expected switch
+        {
+            "truck-right" or "orbit-right" => m is "pan-left" or "truck-left",
+            "truck-left" or "orbit-left" => m is "pan-right" or "truck-right",
+            "dolly-in" => m is "zoom-out" or "dolly-out" && measured.ZoomRate < -0.02,
+            "dolly-out" => m is "zoom-in" or "dolly-in" && measured.ZoomRate > 0.02,
+            "crane-up" => m is "tilt-down" or "crane-down" && measured.TiltY < -0.02,
+            "crane-down" => m is "tilt-up" or "crane-up" && measured.TiltY > 0.02,
+            _ => false
+        };
+
+        return conflict
+            ? $"3D animation camera mismatch: Cynelo3D specified '{expected}', but the generated video camera moved '{m}'."
+            : null;
+    }
+
+    /// <summary>
+    /// Converts 3D foley cues overlapping this clip into grounded <see cref="SceneVisualCue"/> items
+    /// when VLM cue sampling found no action-hit foley cues (especially helpful when sound was unspecified).
+    /// </summary>
+    public static IReadOnlyList<SceneVisualCue> ExtractGrounded3DFoleyCues(
+        SceneVideoState state,
+        int clipZeroIndex,
+        int clipDurationSeconds)
+    {
+        var staging = SelectActiveStaging(state);
+        if (staging?.SoundCues is not { Count: > 0 } rawCues || state.Clips.Count == 0)
+            return [];
+
+        double totalVideoSec = Math.Max(1.0, state.Clips.Sum(c => Math.Max(1, c.DurationSeconds)));
+        double stageDur = staging.DurationSeconds > 0.5 ? staging.DurationSeconds : totalVideoSec;
+        double scale = stageDur / totalVideoSec;
+
+        double videoStart = state.Clips.Take(clipZeroIndex).Sum(c => Math.Max(1, c.DurationSeconds));
+        double srcStart = videoStart * scale;
+        double srcEnd = (videoStart + clipDurationSeconds) * scale;
+
+        var cues = new List<SceneVisualCue>();
+        foreach (var line in rawCues)
+        {
+            var m = TimedLineRegex().Match(line);
+            if (!m.Success) continue;
+            var kind = m.Groups["kind"].Value;
+            if (!string.Equals(kind, "foley", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!double.TryParse(m.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture, out var cs)) continue;
+            if (!double.TryParse(m.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture, out var ce)) continue;
+
+            double ovStart = Math.Max(srcStart, cs);
+            double ovEnd = Math.Min(srcEnd, ce);
+            if (ovEnd <= ovStart + 0.1) continue;
+
+            double localStart = Math.Clamp((ovStart - srcStart) / Math.Max(0.01, scale), 0, Math.Max(0.2, clipDurationSeconds - 0.25));
+            double localEnd = Math.Clamp((ovEnd - srcStart) / Math.Max(0.01, scale), localStart + 0.25, clipDurationSeconds);
+            cues.Add(new SceneVisualCue(
+                Math.Round(localStart, 2),
+                Math.Round(localEnd, 2),
+                "action-hit",
+                "3d-stage",
+                m.Groups["desc"].Value.Trim(),
+                0.85));
+        }
+        return cues;
+    }
+
+    private static string BuildSetSummary(SceneSetBlueprint? bp)
+    {
+        if (bp == null) return "";
+        var parts = new List<string>
+        {
+            $"{bp.Name} ({bp.EnvironmentType}, {bp.WidthMeters:0.#}m x {bp.DepthMeters:0.#}m, {bp.Atmosphere} atmosphere)"
+        };
+        if (bp.Openings is { Count: > 0 })
+        {
+            parts.Add("openings: " + string.Join(", ", bp.Openings.Select(o => $"{o.Kind} on {o.Wall} wall")));
+        }
+        if (bp.AnchoredFurniture is { Count: > 0 })
+        {
+            parts.Add("anchored set pieces: " + string.Join(", ", bp.AnchoredFurniture.Take(6).Select(f =>
+                $"{f.Name} ({DescribeRoomZone(f.Position, bp.WidthMeters, bp.DepthMeters)})")));
+        }
+        return string.Join("; ", parts) + ".";
+    }
+
+    private static string BuildCameraDirective(IReadOnlyList<SceneVerifiedCameraShot> shots)
+    {
+        if (shots.Count == 0) return "Smooth eye-level 35mm dolly-in maintaining clear three-quarter subject framing.";
+        var pieces = new List<string>(shots.Count);
+        foreach (var s in shots)
+        {
+            if (!string.IsNullOrWhiteSpace(s.ScreenTrajectorySummary))
+            {
+                pieces.Add($"{s.StartSec:0.#}s-{s.EndSec:0.#}s: {s.ScreenTrajectorySummary}");
+            }
+            else
+            {
+                var blend = string.Equals(s.ContinuityIn, "Blend", StringComparison.OrdinalIgnoreCase)
+                    ? $"smooth {s.TransitionDurationSec ?? 1.2:0.1}s blend transition into "
+                    : "";
+                var motion = !string.IsNullOrWhiteSpace(s.CameraDescription) ? s.CameraDescription : s.Movement;
+                pieces.Add($"{s.StartSec:0.#}s-{s.EndSec:0.#}s: {blend}{s.LensMm:0}mm {s.Angle} {s.ShotSize} ({motion}, pitch {s.PitchDeg:0.#}°, azimuth {s.AzimuthDeg:0.#}°)");
+            }
+        }
+        return string.Join(" -> ", pieces);
+    }
+
+    private static string BuildBlockingDirective(SceneShotStaging staging, double srcStart, double srcEnd, double stageDur)
+    {
+        var segments = new List<string>();
+        if (staging.ActionBeats is { Count: > 0 })
+        {
+            foreach (var beat in staging.ActionBeats)
+            {
+                var m = TimedLineRegex().Match(beat);
+                if (m.Success &&
+                    double.TryParse(m.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture, out var bs) &&
+                    double.TryParse(m.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture, out var be))
+                {
+                    if (be > srcStart + 0.05 && bs < srcEnd - 0.05)
+                        segments.Add(beat);
+                }
+                else
+                {
+                    segments.Add(beat);
+                }
+            }
+        }
+
+        foreach (var et in staging.EntityTransforms.Take(6))
+        {
+            double dx = et.EndPosition.X - et.StartPosition.X;
+            double dz = et.EndPosition.Z - et.StartPosition.Z;
+            double dist = Math.Sqrt(dx * dx + dz * dz);
+            if (dist > 0.35)
+            {
+                string dir = Math.Abs(dx) >= Math.Abs(dz)
+                    ? (dx < 0 ? "right-to-left (-X)" : "left-to-right (+X)")
+                    : (dz < 0 ? "foreground-toward-back-wall (-Z)" : "back-toward-foreground (+Z)");
+                segments.Add($"{et.Name} travels {dist:0.1}m {dir}");
+            }
+            else if (!string.IsNullOrWhiteSpace(et.StartSurfaceEntityId))
+            {
+                segments.Add($"{et.Name} rests on surface '{et.StartSurfaceEntityId}'");
+            }
+        }
+
+        return segments.Count > 0 ? string.Join("; ", segments.Distinct()) : staging.Summary;
+    }
+
+    private static string BuildSoundDirective(SceneShotStaging staging, SceneVideoState state, double srcStart, double srcEnd)
+    {
+        bool silentSpeech = state.ExpectedSpeechLanguage == "none" ||
+                            (staging.SoundCues?.Any(c => c.Contains("[dialogue_policy]", StringComparison.OrdinalIgnoreCase)) == true &&
+                             !SceneNativeSpeech.HasExplicitSpokenLines(state.Input?.Prompt));
+
+        var notes = new List<string>();
+        if (silentSpeech)
+            notes.Add("No spoken dialogue — keep character mouths closed (no hallucinated speech)");
+
+        if (staging.SoundCues is { Count: > 0 })
+        {
+            foreach (var sc in staging.SoundCues)
+            {
+                if (sc.Contains("[dialogue_policy]", StringComparison.OrdinalIgnoreCase)) continue;
+                var m = TimedLineRegex().Match(sc);
+                if (m.Success &&
+                    double.TryParse(m.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture, out var ss) &&
+                    double.TryParse(m.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture, out var se) &&
+                    se > srcStart + 0.05 && ss < srcEnd - 0.05)
+                {
+                    notes.Add(m.Groups["desc"].Value.Trim());
+                }
+            }
+        }
+        return string.Join("; ", notes.Take(4));
+    }
+
+    private static string? InferPrimaryCameraMotion(IReadOnlyList<SceneVerifiedCameraShot> shots)
+    {
+        if (shots.Count == 0) return null;
+        var primary = shots[0];
+        var desc = (primary.CameraDescription ?? "").Trim().ToLowerInvariant();
+        if (desc is "dolly-in" or "dolly-out" or "truck-left" or "truck-right" or "orbit-left" or "orbit-right" or "crane-up" or "crane-down" or "static")
+            return desc;
+
+        return (primary.Movement ?? "").Trim().ToLowerInvariant() switch
+        {
+            "dollyin" => "dolly-in",
+            "dollyout" => "dolly-out",
+            "truckleft" => "truck-left",
+            "truckright" => "truck-right",
+            "orbitleft" => "orbit-left",
+            "orbitright" => "orbit-right",
+            "craneup" => "crane-up",
+            "cranedown" => "crane-down",
+            "static" => "static",
+            _ => null
+        };
+    }
+
+    private static string DescribeRoomZone(SceneVec3 p, double w, double d)
+    {
+        string ns = p.Z < -d * 0.22 ? "back/north" : p.Z > d * 0.22 ? "front/south" : "mid-depth";
+        string ew = p.X < -w * 0.22 ? "left/west" : p.X > w * 0.22 ? "right/east" : "center";
+        return $"{ns} {ew}".Trim();
+    }
+}

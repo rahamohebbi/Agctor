@@ -1,14 +1,50 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Core.SceneMemory;
 
 namespace AgctorSDK.Host.Services.Stage3DWorkflow;
 
-internal static class Stage3DOllamaHelper
+internal static partial class Stage3DOllamaHelper
 {
     public static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+    [GeneratedRegex(@"\b(?:camera|angle|low[- ]angle|high[- ]angle|eye[- ]level|overhead|bird'?s[- ]eye|dutch[- ]tilt|close[- ]up|wide[- ]shot|medium[- ]shot|over[- ]the[- ]shoulder|ots|pov|rule of thirds|lens|\d{2,3}\s*mm|symmetrical|dead[- ]on)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitCameraPositionRegex();
+
+    [GeneratedRegex(@"\b(?:dolly|truck|orbit|arc|crane|pan|tilt|zoom|whip[- ]pan|handheld|tracking|follow[- ]shot|push[- ]in|pull[- ]back|pull[- ]out|static|locked[- ]off|tripod|hard[- ]cut|jump[- ]cut|cut to|transition)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitCameraTransitionRegex();
+
+    [GeneratedRegex(@"\b(?:hard[- ]cut|jump[- ]cut|smash[- ]cut|cut to|shot[- ]reverse[- ]shot)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitHardCutRegex();
+
+    [GeneratedRegex(@"\b(?:static|locked[- ]off|stationary camera|still camera|fixed camera|architectural lock)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitStaticCameraRegex();
+
+    [GeneratedRegex(@"(?:<d>|""[^""]{2,}""|\b(?:says?|speaks?|speaking|whispers?|shouts?|yells?|asks?|replies?|monologue|dialogue|narration|narrator|voice[- ]?over|sings?)\b)", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitSpeechRegex();
+
+    [GeneratedRegex(@"\b(?:no\s+(?:speech|dialogue|voice|talking|sound)|silent|mute|without\s+(?:speech|dialogue|sound))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitSilenceRegex();
+
+    public static bool HasExplicitCameraPosition(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) && ExplicitCameraPositionRegex().IsMatch(prompt);
+
+    public static bool HasExplicitCameraTransition(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) && ExplicitCameraTransitionRegex().IsMatch(prompt);
+
+    public static bool HasExplicitHardCut(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) && ExplicitHardCutRegex().IsMatch(prompt);
+
+    public static bool HasExplicitStaticCamera(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) && ExplicitStaticCameraRegex().IsMatch(prompt);
+
+    public static bool HasExplicitSpeechRequest(string? prompt) =>
+        !string.IsNullOrWhiteSpace(prompt) &&
+        !ExplicitSilenceRegex().IsMatch(prompt) &&
+        ExplicitSpeechRegex().IsMatch(prompt);
 
     public static string[] ExtractImages(IReadOnlyList<Stage3DReferenceImage>? refs, int maxCount = 4)
     {
@@ -30,6 +66,58 @@ internal static class Stage3DOllamaHelper
             : trimmed;
     }
 
+    /// <summary>
+    /// Extracts a clean JsonObject from 30B local LLM outputs (qwen4:35b-a3b / gemma4:31b),
+    /// stripping accidental &lt;think&gt;...&lt;/think&gt; blocks or markdown fences.
+    /// </summary>
+    public static JsonObject? SanitizeAndParseJsonObject(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var text = raw.Trim();
+
+        // Strip <think>...</think> blocks if emitted by a Qwen reasoning template
+        int thinkEnd = text.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+        if (thinkEnd >= 0)
+            text = text[(thinkEnd + 8)..].Trim();
+
+        // Strip markdown ```json ... ``` fences
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            int firstNl = text.IndexOf('\n');
+            if (firstNl >= 0) text = text[(firstNl + 1)..];
+            int endFence = text.LastIndexOf("```", StringComparison.Ordinal);
+            if (endFence >= 0) text = text[..endFence];
+            text = text.Trim();
+        }
+
+        int openBrace = text.IndexOf('{');
+        int closeBrace = text.LastIndexOf('}');
+        if (openBrace >= 0 && closeBrace > openBrace)
+            text = text[openBrace..(closeBrace + 1)];
+
+        try
+        {
+            return JsonNode.Parse(text) as JsonObject;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static JsonNode? GetNodeCI(JsonObject obj, params string[] candidateNames)
+    {
+        foreach (var candidate in candidateNames)
+        {
+            if (obj.TryGetPropertyValue(candidate, out var exact) && exact != null)
+                return exact;
+            var ci = obj.FirstOrDefault(kv => string.Equals(kv.Key, candidate, StringComparison.OrdinalIgnoreCase));
+            if (ci.Key != null && ci.Value != null)
+                return ci.Value;
+        }
+        return null;
+    }
+
     public static async Task<JsonObject?> ChatJsonAsync(
         IHttpClientFactory clients,
         string model,
@@ -37,7 +125,8 @@ internal static class Stage3DOllamaHelper
         string userPrompt,
         string[]? base64Images,
         int timeoutSeconds,
-        CancellationToken ct)
+        CancellationToken ct,
+        object? formatSchema = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 15, 240)));
@@ -60,7 +149,7 @@ internal static class Stage3DOllamaHelper
                 model = effectiveModel,
                 stream = false,
                 think = false,
-                format = "json",
+                format = formatSchema ?? (object)"json",
                 messages = new object[]
                 {
                     new { role = "system", content = systemPrompt },
@@ -73,7 +162,7 @@ internal static class Stage3DOllamaHelper
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, deadline.Token);
         var content = body.GetProperty("message").GetProperty("content").GetString() ?? "{}";
-        return JsonNode.Parse(content) as JsonObject;
+        return SanitizeAndParseJsonObject(content);
     }
 
     public static JsonObject CloneDraftOrDefault(SceneStage3DState state)
@@ -92,19 +181,95 @@ internal static class Stage3DOllamaHelper
             ["aspectRatio"] = string.IsNullOrWhiteSpace(state.Input.AspectRatio) ? "16:9" : state.Input.AspectRatio
         };
     }
+
+    public static Stage3DCreativeBrief BuildOrUpdateCreativeBrief(
+        SceneStage3DState state,
+        JsonObject? llmBrief = null)
+    {
+        var prompt = (state.Input.Prompt ?? "").Trim();
+        double dur = state.Input.DurationSeconds is > 0 ? state.Input.DurationSeconds.Value : 10.0;
+        bool hasLayoutRef = state.Input.ReferenceImages?.Any(r => string.Equals(r.Role, "Layout", StringComparison.OrdinalIgnoreCase)) == true;
+
+        bool camPosInferred = !HasExplicitCameraPosition(prompt) && !hasLayoutRef;
+        bool camTransInferred = !HasExplicitCameraTransition(prompt);
+        bool hasSpeech = HasExplicitSpeechRequest(prompt);
+        bool soundInferred = !hasSpeech && !ExplicitSilenceRegex().IsMatch(prompt);
+
+        string ReadBriefField(string key, string fallback)
+        {
+            if (llmBrief != null && GetNodeCI(llmBrief, key)?.GetValue<string>() is { Length: > 2 } s)
+                return s.Trim();
+            return fallback;
+        }
+
+        var defaultStartCam = hasLayoutRef
+            ? "ArchitecturalLock symmetrical room framing matching the attached layout reference."
+            : camPosInferred
+                ? "Inferred three-quarter key-side starting camera (ScreenSpaceCompose rule-of-thirds lead room u=0.38/0.62, v=0.38) framing both subject silhouette and destination depth."
+                : "Honor the creator's requested camera angle and framing directly.";
+
+        var defaultTrans = camTransInferred
+            ? (dur >= 6.5
+                ? "Inferred smooth 2-phase ContinuityIn='Blend' camera transition (establishing 28-35mm tracking move gliding smoothly over ~1.3s into a 45-50mm MCU/MS character payoff — zero hard jump cuts for AI Video coherence)."
+                : "Inferred smooth continuous DollyIn parallax move (intensity 0.85) providing clean 3D depth parallax for AI Video generation.")
+            : "Honor the creator's requested camera movement and transition timing.";
+
+        var defaultSound = hasSpeech
+            ? "dialogue_present: Preserve requested spoken dialogue timing and natural lip/gesture phrasing."
+            : "silent_with_3d_foley: No spoken dialogue requested — keep character mouths closed during AI Video generation and derive grounded ambient + action-hit foley cues from 3D blocking.";
+
+        return new Stage3DCreativeBrief(
+            StoryIntention: ReadBriefField("storyIntention", string.IsNullOrWhiteSpace(prompt) ? "Cinematic 3D previsualization for AI Video generation." : prompt),
+            AiVideoConditioningGoal: ReadBriefField("aiVideoConditioningGoal",
+                "Produce crisp 3D silhouettes, clear foreground/midground/background depth separation, accurate tabletop surface contacts, and smooth non-jarring camera parallax so the AI Video generator accurately mimics the 3D animation."),
+            GapFilledSetAndProps: ReadBriefField("gapFilledSetAndProps",
+                "Fill any unspecified architectural openings (window key light / entrance doorway) and context-appropriate Tier 1 furniture or multi-part Kitbash props while keeping actor walk lanes unobstructed."),
+            GapFilledPerformanceArc: ReadBriefField("gapFilledPerformanceArc",
+                "Choreograph a complete, motivated performance arc (purposeful entrance/approach -> prop or furniture interaction / expressive gesture -> settled closing hold) instead of static poses."),
+            StartingCameraPlan: ReadBriefField("startingCameraPlan", defaultStartCam),
+            CameraTransitionPlan: ReadBriefField("cameraTransitionPlan", defaultTrans),
+            SoundAndDialoguePolicy: ReadBriefField("soundAndDialoguePolicy", defaultSound),
+            CameraPositionWasInferred: camPosInferred,
+            CameraTransitionWasInferred: camTransInferred,
+            SoundWasInferred: soundInferred);
+    }
 }
 
 public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : IStage3DSetArchitect
 {
     private const string SystemPrompt = """
-        You are the Set & Asset Architect in AGCTOR's 3D Stage Graph (scene-stage-3d).
-        Your responsibility: design an accurate architectural room/set (dimensions in meters + exact window/door openings matching any reference images)
-        and declare all participating 3D entities with real-world scales and rich Tier 1 semantic shapes or multi-part kitbash recipes.
-        Supported entity shapes: Mannequin, Quadruped, Bird, Table, Desk, Chair, Sofa, Armchair, Bed, Counter, KitchenIsland, Bookshelf, Appliance, Doorway, Window, Stairs, Mug, Bottle, Bowl, Laptop, Screen, Lamp, Plant, Car, Pillar, Tree, Kitbash, Box, Cylinder, Sphere.
-        When an object is novel (not covered by standard shapes), set "shape": "Kitbash" and populate "asset": { "sourceKind": "ParametricKitbash", "kitbashParts": [{ "name": "base", "primitive": "Box|Cylinder|Sphere", "localCenter": {"x":0,"y":0.2,"z":0}, "size": {"x":0.8,"y":0.4,"z":0.8} }] }.
-        When reference images show an interior room, match its realistic proportions (e.g. 4.5m x 5.5m x 3.0m for a small studio room, not 10m x 10m) and place wall openings ("openings": [{"kind":"Window|Doorway","wall":"North|South|East|West","offsetMeters":0,"widthMeters":1.4,"heightMeters":1.4,"sillHeightMeters":0.95}]).
-        Reuse Scene Memory entity IDs verbatim when provided! Never include unrelated catalog characters not mentioned in the prompt.
-        Return JSON: { "title": string, "durationSec": number, "set": { "name": string, "environmentType": "InteriorRoom|ExteriorStreet|Corridor|OpenStage", "width": number, "depth": number, "height": number, "atmosphere": string, "openings": [...] }, "entities": [ { "id": string, "name": string, "kind": "Character|Animal|Bird|Furniture|Prop|Vehicle|Landmark", "shape": string, "scale": {"x":number,"y":number,"z":number}, "asset": {...} } ] }.
+        You are the Set & Asset Architect in AGCTOR's 3D Stage Graph (scene-stage-3d), optimized for local 30B models (qwen4:35b-a3b / gemma4:31b).
+        FINAL GOAL: Your 3D models and architectural set will render conditioning passes (clay, depth, keyframes) and choreography instructions for an AI Video generator!
+        Therefore:
+        1. INTERPRET & FILL GAPS: If the creator's prompt is short or incomplete (e.g. missing room details, lighting windows, or supporting furniture/props), fill in realistic, story-appropriate 3D furniture, tabletop props, and wall openings (Window for natural key light, Doorway for entrances) that create rich foreground/midground/background depth for AI Video generation.
+        2. HIGH-QUALITY 3D MODELS:
+           - Supported shapes: Mannequin, Quadruped, Bird, Table, Desk, Chair, Sofa, Armchair, Bed, Counter, KitchenIsland, Bookshelf, Appliance, Doorway, Window, Stairs, Mug, Bottle, Bowl, Laptop, Screen, Lamp, Plant, Car, Pillar, Tree, Kitbash, Box, Cylinder, Sphere.
+           - Whenever the story mentions a distinctive or novel object not in the standard list (e.g. sword, pedestal, lantern, treasure chest, camera rig, altar, telescope, fountain), set "shape": "Kitbash" and build a multi-part 3D assembly in "asset": { "sourceKind": "ParametricKitbash", "kitbashParts": [ { "name": "base", "primitive": "Box|Cylinder|Sphere|TaperedCylinder", "localCenter": {"x":0,"y":0.2,"z":0}, "size": {"x":0.5,"y":0.4,"z":0.5} }, ... ] } (2 to 5 parts with realistic meter proportions).
+        3. SCENE MEMORY DISCIPLINE: Reuse provided Scene Memory entity IDs verbatim. Never inject unrelated catalog characters not called for by this prompt.
+        Return ONLY valid JSON:
+        {
+          "title": string,
+          "durationSec": number,
+          "creativeBrief": {
+            "storyIntention": string,
+            "gapFilledSetAndProps": string,
+            "gapFilledPerformanceArc": string,
+            "startingCameraPlan": string,
+            "cameraTransitionPlan": string
+          },
+          "set": {
+            "name": string,
+            "environmentType": "InteriorRoom|ExteriorStreet|Corridor|OpenStage",
+            "width": number,
+            "depth": number,
+            "height": number,
+            "atmosphere": string,
+            "openings": [ { "kind": "Window|Doorway|Archway", "wall": "North|South|East|West", "offsetMeters": number, "widthMeters": number, "heightMeters": number, "sillHeightMeters": number } ]
+          },
+          "entities": [
+            { "id": string, "name": string, "kind": "Character|Animal|Bird|Furniture|Prop|Vehicle|Landmark", "shape": string, "scale": {"x":number,"y":number,"z":number}, "asset": object|null }
+          ]
+        }
         """;
 
     public async Task<JsonElement> DesignSetAndAssetsAsync(
@@ -114,6 +279,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
         SceneStage3DState state,
         CancellationToken ct)
     {
+        state.CreativeBrief ??= Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state);
         var draft = Stage3DOllamaHelper.CloneDraftOrDefault(state);
         var images = Stage3DOllamaHelper.ExtractImages(state.Input.ReferenceImages);
         var context = JsonSerializer.Serialize(new
@@ -121,6 +287,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             prompt = state.Input.Prompt,
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
+            directorCreativeBrief = state.CreativeBrief,
             criticFeedbackToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             currentDraft = state.DraftDocument,
             sceneMemoryEntities = workspace.Entities.Select(e => new { e.Id, e.Name, e.Kind }),
@@ -134,11 +301,18 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
             if (reply != null)
             {
-                if (reply["title"] != null) draft["title"] = reply["title"]!.DeepClone();
-                if (reply["durationSec"] != null) draft["durationSec"] = reply["durationSec"]!.DeepClone();
-                if (reply["set"] is JsonObject setObj) draft["set"] = setObj.DeepClone();
-                if (reply["entities"] is JsonArray entArr && entArr.Count > 0)
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "creativeBrief", "brief") is JsonObject briefObj)
+                    state.CreativeBrief = Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state, briefObj);
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "title") is { } titleNode)
+                    draft["title"] = titleNode.DeepClone();
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "durationSec", "duration") is { } durNode)
+                    draft["durationSec"] = durNode.DeepClone();
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "set", "room", "environment") is JsonObject setObj)
+                    draft["set"] = setObj.DeepClone();
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "objects", "assets", "actors") is JsonArray entArr && entArr.Count > 0)
                     draft["entities"] = MergeEntitiesPreservingSpatial(draft["entities"] as JsonArray, entArr);
+
+                EnsureRichSetAndEntitiesForIncompletePrompt(draft, workspace, existingBlueprints, state);
                 return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
             }
         }
@@ -148,34 +322,56 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             // Fall through to deterministic architect synthesis below when Ollama is unreachable
         }
 
-        SynthesizeFallbackSetAndEntities(draft, workspace, existingBlueprints, state);
+        EnsureRichSetAndEntitiesForIncompletePrompt(draft, workspace, existingBlueprints, state);
         return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
     }
 
     private static JsonArray MergeEntitiesPreservingSpatial(JsonArray? existing, JsonArray incoming)
     {
-        if (existing == null || existing.Count == 0) return (JsonArray)incoming.DeepClone();
-        var byId = existing.OfType<JsonObject>()
-            .Where(o => o["id"]?.GetValue<string>() is { Length: > 0 })
-            .ToDictionary(o => o["id"]!.GetValue<string>(), o => o, StringComparer.OrdinalIgnoreCase);
+        var byId = (existing ?? []).OfType<JsonObject>()
+            .Where(o => Stage3DOllamaHelper.GetNodeCI(o, "id")?.GetValue<string>() is { Length: > 0 })
+            .ToDictionary(o => Stage3DOllamaHelper.GetNodeCI(o, "id")!.GetValue<string>(), o => o, StringComparer.OrdinalIgnoreCase);
 
         var merged = new JsonArray();
+        int idx = 1;
         foreach (var node in incoming.OfType<JsonObject>())
         {
-            var clone = (JsonObject)node.DeepClone();
-            var id = clone["id"]?.GetValue<string>();
-            if (id != null && byId.TryGetValue(id, out var prev))
+            var clone = new JsonObject();
+            var id = Stage3DOllamaHelper.GetNodeCI(node, "id")?.GetValue<string>() ?? $"ent_{idx}";
+            var name = Stage3DOllamaHelper.GetNodeCI(node, "name")?.GetValue<string>() ?? id;
+            var kind = NormalizeEntityKind(Stage3DOllamaHelper.GetNodeCI(node, "kind", "type")?.GetValue<string>(), name);
+            var shape = NormalizeShape(Stage3DOllamaHelper.GetNodeCI(node, "shape", "archetype")?.GetValue<string>(), name, kind);
+
+            clone["id"] = id;
+            clone["name"] = name;
+            clone["kind"] = kind;
+            clone["shape"] = shape;
+            if (Stage3DOllamaHelper.GetNodeCI(node, "scale", "size") is JsonObject sc)
+                clone["scale"] = sc.DeepClone();
+            if (Stage3DOllamaHelper.GetNodeCI(node, "asset") is JsonObject asset)
+                clone["asset"] = asset.DeepClone();
+            if (Stage3DOllamaHelper.GetNodeCI(node, "spatial") is JsonObject sp)
+                clone["spatial"] = sp.DeepClone();
+            if (Stage3DOllamaHelper.GetNodeCI(node, "placementHint") is { } ph)
+                clone["placementHint"] = ph.DeepClone();
+            if (Stage3DOllamaHelper.GetNodeCI(node, "initialPosition") is JsonObject ip)
+                clone["initialPosition"] = ip.DeepClone();
+            if (Stage3DOllamaHelper.GetNodeCI(node, "initialSurfaceEntityId") is { } isurf)
+                clone["initialSurfaceEntityId"] = isurf.DeepClone();
+
+            if (byId.TryGetValue(id, out var prev))
             {
                 if (clone["spatial"] == null && prev["spatial"] != null) clone["spatial"] = prev["spatial"]!.DeepClone();
                 if (clone["initialPosition"] == null && prev["initialPosition"] != null) clone["initialPosition"] = prev["initialPosition"]!.DeepClone();
                 if (clone["initialSurfaceEntityId"] == null && prev["initialSurfaceEntityId"] != null) clone["initialSurfaceEntityId"] = prev["initialSurfaceEntityId"]!.DeepClone();
             }
             merged.Add(clone);
+            idx++;
         }
         return merged;
     }
 
-    private static void SynthesizeFallbackSetAndEntities(
+    private static void EnsureRichSetAndEntitiesForIncompletePrompt(
         JsonObject draft,
         SceneWorkspace workspace,
         IReadOnlyList<SceneSetBlueprint> blueprints,
@@ -183,12 +379,12 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
     {
         var p = state.Input.Prompt ?? "";
         var lower = p.ToLowerInvariant();
-        if (draft["set"] is not JsonObject)
+        if (draft["set"] is not JsonObject setObj)
         {
             if (blueprints.Count > 0)
             {
                 var bp = blueprints[0];
-                draft["set"] = JsonNode.Parse(JsonSerializer.Serialize(new
+                setObj = (JsonObject)JsonNode.Parse(JsonSerializer.Serialize(new
                 {
                     locationEntityId = bp.LocationEntityId,
                     name = bp.Name,
@@ -198,26 +394,60 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
                     height = bp.HeightMeters,
                     atmosphere = bp.Atmosphere,
                     openings = bp.Openings
-                }, Stage3DOllamaHelper.WebJson));
+                }, Stage3DOllamaHelper.WebJson))!;
             }
             else
             {
-                bool outdoor = lower.Contains("street") || lower.Contains("park") || lower.Contains("outside") || lower.Contains("forest");
-                draft["set"] = new JsonObject
+                bool outdoor = lower.Contains("street") || lower.Contains("park") || lower.Contains("outside") ||
+                               lower.Contains("forest") || lower.Contains("courtyard") || lower.Contains("beach");
+                setObj = new JsonObject
                 {
                     ["name"] = outdoor ? "Exterior Set" : "Studio Room",
                     ["environmentType"] = outdoor ? "ExteriorStreet" : "InteriorRoom",
-                    ["width"] = outdoor ? 14.0 : 5.6,
-                    ["depth"] = outdoor ? 14.0 : 6.0,
+                    ["width"] = outdoor ? 14.0 : 5.8,
+                    ["depth"] = outdoor ? 14.0 : 6.2,
                     ["height"] = 3.2,
                     ["atmosphere"] = "cinematic"
                 };
             }
+            draft["set"] = setObj;
         }
 
-        if (draft["entities"] is not JsonArray arr || arr.Count == 0)
+        // Ensure InteriorRoom has motivated lighting/entrance openings if LLM omitted them
+        var envType = setObj["environmentType"]?.GetValue<string>() ?? "InteriorRoom";
+        if (string.Equals(envType, "InteriorRoom", StringComparison.OrdinalIgnoreCase) &&
+            (setObj["openings"] is not JsonArray opArr || opArr.Count == 0))
         {
-            var entities = new JsonArray();
+            var openings = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["kind"] = "Window",
+                    ["wall"] = "West",
+                    ["offsetMeters"] = -0.3,
+                    ["widthMeters"] = 1.5,
+                    ["heightMeters"] = 1.4,
+                    ["sillHeightMeters"] = 0.95
+                }
+            };
+            if (lower.Contains("enter") || lower.Contains("walk in") || lower.Contains("door"))
+            {
+                openings.Add(new JsonObject
+                {
+                    ["kind"] = "Doorway",
+                    ["wall"] = "East",
+                    ["offsetMeters"] = 0.6,
+                    ["widthMeters"] = 1.0,
+                    ["heightMeters"] = 2.15,
+                    ["sillHeightMeters"] = 0.0
+                });
+            }
+            setObj["openings"] = openings;
+        }
+
+        var entities = draft["entities"] as JsonArray ?? new JsonArray();
+        if (entities.Count == 0)
+        {
             foreach (var we in workspace.Entities.Where(e => e.Kind is "Character" or "Object"))
             {
                 if (!lower.Contains(we.Name.ToLowerInvariant()) && workspace.Entities.Count > 3) continue;
@@ -226,35 +456,151 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
                     ["id"] = we.Id,
                     ["name"] = we.Name,
                     ["kind"] = we.Kind == "Character" ? "Character" : "Prop",
-                    ["shape"] = we.Kind == "Character" ? "Mannequin" : InferFallbackShape(we.Name)
+                    ["shape"] = we.Kind == "Character" ? "Mannequin" : NormalizeShape(null, we.Name, "Prop")
                 });
             }
             if (!entities.OfType<JsonObject>().Any(e => e["kind"]?.GetValue<string>() == "Character"))
             {
-                entities.Add(new JsonObject { ["id"] = "actor_1", ["name"] = lower.Contains("maya") ? "Maya" : "Protagonist", ["kind"] = "Character", ["shape"] = "Mannequin" });
+                entities.Add(new JsonObject
+                {
+                    ["id"] = "actor_1",
+                    ["name"] = lower.Contains("maya") ? "Maya" : lower.Contains("detective") ? "Detective" : lower.Contains("knight") ? "Knight" : "Protagonist",
+                    ["kind"] = "Character",
+                    ["shape"] = "Mannequin"
+                });
             }
-            if (lower.Contains("table") || lower.Contains("desk"))
-                entities.Add(new JsonObject { ["id"] = "table_1", ["name"] = lower.Contains("desk") ? "Desk" : "Table", ["kind"] = "Furniture", ["shape"] = lower.Contains("desk") ? "Desk" : "Table" });
-            if (lower.Contains("chair") || lower.Contains("sit"))
-                entities.Add(new JsonObject { ["id"] = "chair_1", ["name"] = "Chair", ["kind"] = "Furniture", ["shape"] = "Chair" });
-            if (lower.Contains("mug") || lower.Contains("coffee") || lower.Contains("cup"))
-                entities.Add(new JsonObject { ["id"] = "mug_1", ["name"] = "Mug", ["kind"] = "Prop", ["shape"] = "Mug" });
-            if (lower.Contains("sofa") || lower.Contains("couch"))
-                entities.Add(new JsonObject { ["id"] = "sofa_1", ["name"] = "Sofa", ["kind"] = "Furniture", ["shape"] = "Sofa" });
-            draft["entities"] = entities;
         }
+
+        // Gap-fill supporting 3D furniture & props if the scene only has a bare character
+        bool hasSetPieces = entities.OfType<JsonObject>().Any(e =>
+            e["kind"]?.GetValue<string>() is "Furniture" or "Landmark" or "Prop" or "Vehicle");
+        if (!hasSetPieces)
+        {
+            if (lower.Contains("office") || lower.Contains("detective") || lower.Contains("desk") || lower.Contains("study"))
+            {
+                entities.Add(new JsonObject { ["id"] = "desk_1", ["name"] = "Writing Desk", ["kind"] = "Furniture", ["shape"] = "Desk" });
+                entities.Add(new JsonObject { ["id"] = "chair_1", ["name"] = "Desk Chair", ["kind"] = "Furniture", ["shape"] = "Chair" });
+                entities.Add(new JsonObject { ["id"] = "lamp_1", ["name"] = "Desk Lamp", ["kind"] = "Prop", ["shape"] = "Lamp" });
+                entities.Add(new JsonObject { ["id"] = "laptop_1", ["name"] = "Laptop", ["kind"] = "Prop", ["shape"] = "Laptop" });
+            }
+            else if (lower.Contains("temple") || lower.Contains("altar") || lower.Contains("sword") || lower.Contains("relic"))
+            {
+                entities.Add(new JsonObject { ["id"] = "pillar_1", ["name"] = "Stone Pillar", ["kind"] = "Landmark", ["shape"] = "Pillar" });
+                entities.Add(new JsonObject
+                {
+                    ["id"] = "altar_1",
+                    ["name"] = "Stone Pedestal Altar",
+                    ["kind"] = "Furniture",
+                    ["shape"] = "Kitbash",
+                    ["scale"] = new JsonObject { ["x"] = 0.9, ["y"] = 1.05, ["z"] = 0.9 },
+                    ["asset"] = new JsonObject
+                    {
+                        ["sourceKind"] = "ParametricKitbash",
+                        ["kitbashParts"] = new JsonArray
+                        {
+                            new JsonObject { ["name"] = "plinth", ["primitive"] = "Box", ["localCenter"] = new JsonObject { ["x"] = 0, ["y"] = 0.15, ["z"] = 0 }, ["size"] = new JsonObject { ["x"] = 0.9, ["y"] = 0.3, ["z"] = 0.9 } },
+                            new JsonObject { ["name"] = "column", ["primitive"] = "TaperedCylinder", ["localCenter"] = new JsonObject { ["x"] = 0, ["y"] = 0.55, ["z"] = 0 }, ["size"] = new JsonObject { ["x"] = 0.55, ["y"] = 0.5, ["z"] = 0.55 } },
+                            new JsonObject { ["name"] = "artifact", ["primitive"] = "Sphere", ["localCenter"] = new JsonObject { ["x"] = 0, ["y"] = 0.95, ["z"] = 0 }, ["size"] = new JsonObject { ["x"] = 0.28, ["y"] = 0.28, ["z"] = 0.28 } }
+                        }
+                    }
+                });
+            }
+            else if (string.Equals(envType, "InteriorRoom", StringComparison.OrdinalIgnoreCase))
+            {
+                bool sofaRoom = lower.Contains("living") || lower.Contains("sofa") || lower.Contains("couch") || lower.Contains("lounge");
+                entities.Add(new JsonObject
+                {
+                    ["id"] = sofaRoom ? "sofa_1" : "table_1",
+                    ["name"] = sofaRoom ? "Lounge Sofa" : "Table",
+                    ["kind"] = "Furniture",
+                    ["shape"] = sofaRoom ? "Sofa" : "Table"
+                });
+                if (!sofaRoom)
+                {
+                    entities.Add(new JsonObject { ["id"] = "chair_1", ["name"] = "Chair", ["kind"] = "Furniture", ["shape"] = "Chair" });
+                    entities.Add(new JsonObject { ["id"] = "mug_1", ["name"] = "Ceramic Mug", ["kind"] = "Prop", ["shape"] = "Mug" });
+                }
+                else
+                {
+                    entities.Add(new JsonObject { ["id"] = "plant_1", ["name"] = "Floor Plant", ["kind"] = "Prop", ["shape"] = "Plant" });
+                }
+            }
+            else
+            {
+                bool natural = lower.Contains("forest") || lower.Contains("park") || lower.Contains("tree");
+                entities.Add(new JsonObject
+                {
+                    ["id"] = "landmark_1",
+                    ["name"] = natural ? "Tree" : "Street Lamp Pillar",
+                    ["kind"] = "Landmark",
+                    ["shape"] = natural ? "Tree" : "Pillar"
+                });
+            }
+        }
+
+        draft["entities"] = entities;
     }
 
-    private static string InferFallbackShape(string name)
+    private static string NormalizeEntityKind(string? raw, string name)
     {
+        var l = (raw ?? "").Trim().ToLowerInvariant();
+        if (l.Contains("char") || l.Contains("human") || l.Contains("person") || l.Contains("actor")) return "Character";
+        if (l.Contains("animal") || l.Contains("dog") || l.Contains("cat") || l.Contains("horse")) return "Animal";
+        if (l.Contains("bird")) return "Bird";
+        if (l.Contains("veh") || l.Contains("car")) return "Vehicle";
+        if (l.Contains("furn")) return "Furniture";
+        if (l.Contains("land") || l.Contains("arch")) return "Landmark";
+        if (l.Contains("prop") || l.Contains("obj")) return "Prop";
+
+        var nl = name.ToLowerInvariant();
+        if (nl.Contains("table") || nl.Contains("desk") || nl.Contains("chair") || nl.Contains("sofa") || nl.Contains("couch") || nl.Contains("bed") || nl.Contains("counter") || nl.Contains("shelf"))
+            return "Furniture";
+        if (nl.Contains("tree") || nl.Contains("pillar") || nl.Contains("door"))
+            return "Landmark";
+        return "Prop";
+    }
+
+    private static string NormalizeShape(string? raw, string name, string kind)
+    {
+        string[] valid =
+        [
+            "Mannequin", "Quadruped", "Bird", "Table", "Desk", "Chair", "Sofa", "Armchair", "Bed",
+            "Counter", "KitchenIsland", "Bookshelf", "Appliance", "Doorway", "Window", "Stairs",
+            "Mug", "Bottle", "Bowl", "Laptop", "Screen", "Lamp", "Plant", "Car", "Pillar", "Tree",
+            "Kitbash", "Box", "Cylinder", "Sphere"
+        ];
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            var match = valid.FirstOrDefault(v => string.Equals(v, raw.Trim().Replace("_", "").Replace("-", ""), StringComparison.OrdinalIgnoreCase));
+            if (match != null) return match;
+        }
+        if (kind == "Character") return "Mannequin";
+        if (kind == "Animal") return "Quadruped";
+        if (kind == "Bird") return "Bird";
+
         var l = name.ToLowerInvariant();
-        if (l.Contains("mug") || l.Contains("cup")) return "Mug";
-        if (l.Contains("laptop")) return "Laptop";
-        if (l.Contains("lamp")) return "Lamp";
-        if (l.Contains("chair")) return "Chair";
+        if (l.Contains("mug") || l.Contains("cup") || l.Contains("coffee")) return "Mug";
+        if (l.Contains("bottle")) return "Bottle";
+        if (l.Contains("bowl") || l.Contains("plate")) return "Bowl";
+        if (l.Contains("laptop") || l.Contains("notebook")) return "Laptop";
+        if (l.Contains("screen") || l.Contains("monitor") || l.Contains("tv")) return "Screen";
+        if (l.Contains("lamp") || l.Contains("lantern")) return "Lamp";
+        if (l.Contains("plant") || l.Contains("flower")) return "Plant";
+        if (l.Contains("armchair")) return "Armchair";
+        if (l.Contains("chair") || l.Contains("stool")) return "Chair";
         if (l.Contains("sofa") || l.Contains("couch")) return "Sofa";
+        if (l.Contains("bed")) return "Bed";
         if (l.Contains("desk")) return "Desk";
+        if (l.Contains("island")) return "KitchenIsland";
+        if (l.Contains("counter") || l.Contains("bar")) return "Counter";
+        if (l.Contains("shelf") || l.Contains("bookcase")) return "Bookshelf";
         if (l.Contains("table")) return "Table";
+        if (l.Contains("car") || l.Contains("vehicle")) return "Car";
+        if (l.Contains("tree")) return "Tree";
+        if (l.Contains("pillar") || l.Contains("column")) return "Pillar";
+        if (l.Contains("door")) return "Doorway";
+        if (l.Contains("window")) return "Window";
+        if (l.Contains("stair")) return "Stairs";
         return "Box";
     }
 }
@@ -262,14 +608,19 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
 public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IStage3DSpatialBlocker
 {
     private const string SystemPrompt = """
-        You are the Spatial Blocking Agent in AGCTOR's 3D Stage Graph (scene-stage-3d).
-        Your responsibility: place every entity accurately using structured relational constraints ("spatial") and choreograph timed character actions ("actionClips").
-        NEVER leave tabletop props (mugs, laptops, lamps, bowls, bottles) on the floor — attach them with "spatial": { "relation": "OnSurface", "anchorEntityId": "<table_or_counter_id>", "surfaceU": 0.0, "surfaceV": 0.2 } and "initialSurfaceEntityId": "<table_or_counter_id>"!
-        Place wall furniture with "spatial": { "relation": "AgainstWall", "wall": "North|South|East|West", "alongWallNormalized": 0.0, "wallGapMeters": 0.2 }.
-        Place companion seating with "spatial": { "relation": "Beside", "anchorEntityId": "<table_id>", "side": "Left|Right|Front|Back", "distanceMeters": 0.15, "facingEntityId": "<table_id>" }.
-        If 3D viewport grease-pencil annotations (pins / floor path arrows) are supplied, honor their exact entityId, worldPos, and waypoints via "placementHint": "explicit" + "initialPosition" or actionClip "targetPosition"!
+        You are the Spatial Blocking Agent in AGCTOR's 3D Stage Graph (scene-stage-3d), optimized for local 30B models (qwen4:35b-a3b / gemma4:31b).
+        FINAL GOAL: Place every 3D object with physical accuracy and choreograph compelling, natural character animation ("actionClips") so an AI Video generator can follow the 3D render accurately.
+        RULES:
+        1. TABLETOP CONTACTS: NEVER leave mugs, laptops, lamps, bowls, or bottles on the floor — attach them with "spatial": { "relation": "OnSurface", "anchorEntityId": "<table_or_desk_id>", "surfaceU": 0.0, "surfaceV": 0.2 } and "initialSurfaceEntityId": "<table_or_desk_id>".
+        2. ROOM LAYOUT: Place wall furniture with "spatial": { "relation": "AgainstWall", "wall": "North|South|East|West", "alongWallNormalized": 0.0, "wallGapMeters": 0.25 } and companion seating with "spatial": { "relation": "Beside", "anchorEntityId": "<table_id>", "side": "Left|Right|Front|Back", "distanceMeters": 0.16, "facingEntityId": "<table_id>" }.
+        3. FILL INCOMPLETE ANIMATION GAPS: If the creator's prompt gives incomplete movement details, choreograph an impressive multi-beat performance across [0, durationSec] (e.g. purposeful WalkTo/SneakTo entrance -> PickUp/PlaceOn/Sit/Gesture interaction -> expressive closing hold) with clear unobstructed sightlines to the camera.
+        4. VIEWPORT ANNOTATIONS: Honor any supplied 3D viewport pins/arrows via "placementHint": "explicit" + "initialPosition" or actionClip "targetPosition".
         Supported actions: Idle, WalkTo, SneakTo, RunTo, JumpTo, FlyTo, GlideTo, DriveTo, TurnToward, Sit, PickUp, PlaceOn, Gesture, Reach, Fall.
-        Return JSON: { "entities": [ { "id": string, "placementHint": string, "initialPosition": {"x":number,"y":number,"z":number}, "initialRotationY": number, "initialHolderEntityId": string|null, "initialSurfaceEntityId": string|null, "spatial": { "relation": "AgainstWall|OnSurface|Beside|AtRoomNormalized|CenterOfRoom", ... } } ], "actionClips": [ { "entityId": string, "startSec": number, "endSec": number, "promptSpan": string, "action": string, "targetEntityId": string|null, "targetPosition": {"x":number,"y":number,"z":number}|null, "heldObjectId": string|null, "destinationSurfaceId": string|null } ] }.
+        Return ONLY valid JSON:
+        {
+          "entities": [ { "id": string, "placementHint": string, "initialPosition": {"x":number,"y":number,"z":number}|null, "initialRotationY": number, "initialHolderEntityId": string|null, "initialSurfaceEntityId": string|null, "spatial": { "relation": "AgainstWall|OnSurface|Beside|AtRoomNormalized|CenterOfRoom", "wall": string|null, "anchorEntityId": string|null, "side": string|null, "distanceMeters": number, "surfaceU": number, "surfaceV": number } } ],
+          "actionClips": [ { "entityId": string, "startSec": number, "endSec": number, "promptSpan": string, "action": string, "targetEntityId": string|null, "targetPosition": {"x":number,"y":number,"z":number}|null, "heldObjectId": string|null, "destinationSurfaceId": string|null } ]
+        }
         """;
 
     public async Task<JsonElement> PlanBlockingAndActionsAsync(
@@ -278,6 +629,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         SceneStage3DState state,
         CancellationToken ct)
     {
+        state.CreativeBrief ??= Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state);
         var draft = Stage3DOllamaHelper.CloneDraftOrDefault(state);
         var images = Stage3DOllamaHelper.ExtractImages(state.Input.ReferenceImages);
         var priorEnd = priorStagings.LastOrDefault();
@@ -285,8 +637,10 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         var context = JsonSerializer.Serialize(new
         {
             prompt = state.Input.Prompt,
+            durationSec = draft["durationSec"],
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
+            directorCreativeBrief = state.CreativeBrief,
             annotations = state.Input.Annotations,
             criticIssuesToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             set = draft["set"],
@@ -299,11 +653,16 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
             if (reply != null)
             {
-                if (reply["entities"] is JsonArray incomingPlacements && draft["entities"] is JsonArray existingEntities)
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "placements", "objects") is JsonArray incomingPlacements &&
+                    draft["entities"] is JsonArray existingEntities)
+                {
                     ApplyPlacementUpdates(existingEntities, incomingPlacements);
-                if (reply["actionClips"] is JsonArray clips)
+                }
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "actionClips", "actions", "animations", "choreography") is JsonArray clips && clips.Count > 0)
+                {
                     draft["actionClips"] = clips.DeepClone();
-                EnsureRelationalDefaults(draft);
+                }
+                EnsureRelationalDefaults(draft, state.Input.Prompt);
                 return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
             }
         }
@@ -313,15 +672,15 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             // Fall through to deterministic relational blocking below
         }
 
-        EnsureRelationalDefaults(draft);
+        EnsureRelationalDefaults(draft, state.Input.Prompt);
         return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
     }
 
     private static void ApplyPlacementUpdates(JsonArray existingEntities, JsonArray incomingPlacements)
     {
         var byId = incomingPlacements.OfType<JsonObject>()
-            .Where(o => o["id"]?.GetValue<string>() is { Length: > 0 })
-            .ToDictionary(o => o["id"]!.GetValue<string>(), o => o, StringComparer.OrdinalIgnoreCase);
+            .Where(o => Stage3DOllamaHelper.GetNodeCI(o, "id")?.GetValue<string>() is { Length: > 0 })
+            .ToDictionary(o => Stage3DOllamaHelper.GetNodeCI(o, "id")!.GetValue<string>(), o => o, StringComparer.OrdinalIgnoreCase);
 
         foreach (var ent in existingEntities.OfType<JsonObject>())
         {
@@ -329,28 +688,53 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             if (id == null || !byId.TryGetValue(id, out var patch)) continue;
             foreach (var key in new[] { "placementHint", "initialPosition", "initialRotationY", "initialHolderEntityId", "initialSurfaceEntityId", "spatial" })
             {
-                if (patch[key] != null) ent[key] = patch[key]!.DeepClone();
+                if (Stage3DOllamaHelper.GetNodeCI(patch, key) is { } val)
+                    ent[key] = val.DeepClone();
             }
         }
     }
 
-    private static void EnsureRelationalDefaults(JsonObject draft)
+    private static void EnsureRelationalDefaults(JsonObject draft, string? rawPrompt)
     {
         if (draft["entities"] is not JsonArray entities) return;
         string? primaryTableId = null;
+        string? focalFurnitureId = null;
 
         foreach (var ent in entities.OfType<JsonObject>())
         {
             var shape = ent["shape"]?.GetValue<string>() ?? "";
+            var kind = ent["kind"]?.GetValue<string>() ?? "";
             if (shape is "Table" or "Desk" or "Counter" or "KitchenIsland")
             {
                 primaryTableId ??= ent["id"]?.GetValue<string>();
+                focalFurnitureId ??= primaryTableId;
                 ent["spatial"] ??= new JsonObject
                 {
                     ["relation"] = "AgainstWall",
                     ["wall"] = "North",
                     ["alongWallNormalized"] = 0.0,
-                    ["wallGapMeters"] = shape is "Table" or "KitchenIsland" ? 0.55 : 0.18
+                    ["wallGapMeters"] = shape is "Table" or "KitchenIsland" ? 0.55 : 0.25
+                };
+            }
+            else if (kind == "Furniture" && shape != "Chair")
+            {
+                focalFurnitureId ??= ent["id"]?.GetValue<string>();
+                ent["spatial"] ??= new JsonObject
+                {
+                    ["relation"] = "AgainstWall",
+                    ["wall"] = "North",
+                    ["alongWallNormalized"] = 0.0,
+                    ["wallGapMeters"] = 0.25
+                };
+            }
+            else if (kind == "Landmark" && ent["spatial"] == null)
+            {
+                focalFurnitureId ??= ent["id"]?.GetValue<string>();
+                ent["spatial"] = new JsonObject
+                {
+                    ["relation"] = "AtRoomNormalized",
+                    ["normalizedRoomX"] = -0.55,
+                    ["normalizedRoomZ"] = -0.50
                 };
             }
         }
@@ -367,11 +751,11 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
                         ["relation"] = "Beside",
                         ["anchorEntityId"] = primaryTableId,
                         ["side"] = "Right",
-                        ["distanceMeters"] = 0.14,
+                        ["distanceMeters"] = 0.15,
                         ["facingEntityId"] = primaryTableId
                     };
                 }
-                else if (shape is "Mug" or "Laptop" or "Lamp" or "Bottle" or "Bowl" &&
+                else if (shape is "Mug" or "Laptop" or "Lamp" or "Bottle" or "Bowl" or "Screen" &&
                          ent["spatial"] == null &&
                          ent["initialSurfaceEntityId"] == null &&
                          ent["initialHolderEntityId"] == null)
@@ -381,8 +765,8 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
                     {
                         ["relation"] = "OnSurface",
                         ["anchorEntityId"] = primaryTableId,
-                        ["surfaceU"] = 0.0,
-                        ["surfaceV"] = 0.22
+                        ["surfaceU"] = shape == "Lamp" ? -0.32 : 0.04,
+                        ["surfaceV"] = shape == "Lamp" ? -0.15 : 0.22
                     };
                 }
             }
@@ -390,32 +774,93 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
 
         if (draft["actionClips"] is not JsonArray clips || clips.Count == 0)
         {
-            var actorId = entities.OfType<JsonObject>()
-                .FirstOrDefault(e => e["kind"]?.GetValue<string>() == "Character")?["id"]?.GetValue<string>();
+            var actorObj = entities.OfType<JsonObject>()
+                .FirstOrDefault(e => e["kind"]?.GetValue<string>() is "Character" or "Animal");
+            var actorId = actorObj?["id"]?.GetValue<string>();
             double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+            var lower = (rawPrompt ?? "").ToLowerInvariant();
             var fallbackClips = new JsonArray();
-            if (actorId != null && primaryTableId != null)
+
+            if (actorId != null)
             {
-                fallbackClips.Add(new JsonObject
+                if (actorObj!["placementHint"] == null && actorObj["initialPosition"] == null)
+                    actorObj["placementHint"] = "southeast";
+
+                var chairId = entities.OfType<JsonObject>()
+                    .FirstOrDefault(e => e["shape"]?.GetValue<string>() is "Chair" or "Armchair")?["id"]?.GetValue<string>();
+                var propId = entities.OfType<JsonObject>()
+                    .FirstOrDefault(e => e["shape"]?.GetValue<string>() is "Mug" or "Bottle" or "Bowl")?["id"]?.GetValue<string>();
+                var targetId = primaryTableId ?? focalFurnitureId;
+
+                if (targetId != null)
                 {
-                    ["entityId"] = actorId,
-                    ["startSec"] = 0.0,
-                    ["endSec"] = Math.Round(dur * 0.5, 1),
-                    ["promptSpan"] = "walks toward table",
-                    ["action"] = "WalkTo",
-                    ["targetEntityId"] = primaryTableId
-                });
-                var chairId = entities.OfType<JsonObject>().FirstOrDefault(e => e["shape"]?.GetValue<string>() == "Chair")?["id"]?.GetValue<string>();
-                if (chairId != null)
-                {
+                    double walkEnd = Math.Round(dur * 0.52, 1);
                     fallbackClips.Add(new JsonObject
                     {
                         ["entityId"] = actorId,
-                        ["startSec"] = Math.Round(dur * 0.5, 1),
+                        ["startSec"] = 0.0,
+                        ["endSec"] = walkEnd,
+                        ["promptSpan"] = "approaches purposefully across the room",
+                        ["action"] = lower.Contains("run") ? "RunTo" : lower.Contains("sneak") ? "SneakTo" : "WalkTo",
+                        ["targetEntityId"] = targetId
+                    });
+
+                    if (propId != null && (lower.Contains("pick") || lower.Contains("mug") || lower.Contains("cup") || lower.Contains("clue")))
+                    {
+                        fallbackClips.Add(new JsonObject
+                        {
+                            ["entityId"] = actorId,
+                            ["startSec"] = walkEnd,
+                            ["endSec"] = dur,
+                            ["promptSpan"] = "picks up the object attentively",
+                            ["action"] = "PickUp",
+                            ["heldObjectId"] = propId
+                        });
+                    }
+                    else if (chairId != null && (lower.Contains("sit") || !lower.Contains("stand")))
+                    {
+                        fallbackClips.Add(new JsonObject
+                        {
+                            ["entityId"] = actorId,
+                            ["startSec"] = walkEnd,
+                            ["endSec"] = dur,
+                            ["promptSpan"] = "settles smoothly into the chair",
+                            ["action"] = "Sit",
+                            ["targetEntityId"] = chairId
+                        });
+                    }
+                    else
+                    {
+                        fallbackClips.Add(new JsonObject
+                        {
+                            ["entityId"] = actorId,
+                            ["startSec"] = walkEnd,
+                            ["endSec"] = dur,
+                            ["promptSpan"] = "pauses and gestures expressively",
+                            ["action"] = "Gesture",
+                            ["targetEntityId"] = targetId
+                        });
+                    }
+                }
+                else
+                {
+                    double walkEnd = Math.Round(dur * 0.58, 1);
+                    fallbackClips.Add(new JsonObject
+                    {
+                        ["entityId"] = actorId,
+                        ["startSec"] = 0.0,
+                        ["endSec"] = walkEnd,
+                        ["promptSpan"] = "walks forward into the key light",
+                        ["action"] = "WalkTo",
+                        ["targetPosition"] = new JsonObject { ["x"] = 0.0, ["y"] = 0.0, ["z"] = 0.6 }
+                    });
+                    fallbackClips.Add(new JsonObject
+                    {
+                        ["entityId"] = actorId,
+                        ["startSec"] = walkEnd,
                         ["endSec"] = dur,
-                        ["promptSpan"] = "sits in chair",
-                        ["action"] = "Sit",
-                        ["targetEntityId"] = chairId
+                        ["promptSpan"] = "holds an expressive cinematic stance",
+                        ["action"] = "Gesture"
                     });
                 }
             }
@@ -427,20 +872,51 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
 public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : IStage3DCinematographer
 {
     private const string SystemPrompt = """
-        You are the Cinematographer Agent in AGCTOR's 3D Stage Graph (scene-stage-3d).
-        Your responsibility: design accurate 6-DOF camera shots ("shots") matching the creator's prompt, reference images, and critic feedback.
-        Key capabilities:
-        - "framingMode":
-          * "ArchitecturalLock" — symmetrical dead-on room composition (azimuth 0°) matching a room/layout reference image while actors enter or cross the frame!
-          * "ScreenSpaceCompose" — places targetEntityId at exact rule-of-thirds screen coordinates ("targetScreenU": 0.33 or 0.67, "targetScreenV": 0.38).
-          * "SubjectTrack" — follows targetEntityId smoothly.
-          * "TwoPointSpline" — interpolates explicit 3D camera keyframes ("explicitStartPos", "explicitStartLookAt", "explicitEndPos", "explicitEndLookAt").
+        You are the Cinematographer Agent in AGCTOR's 3D Stage Graph (scene-stage-3d), optimized for local 30B models (qwen4:35b-a3b / gemma4:31b).
+        FINAL GOAL: Design 6-DOF camera framing and smooth camera transitions that look breathtaking AND give an AI Video diffusion model clean, continuous 3D parallax and unmistakable subject framing!
+        CRITICAL CINEMATOGRAPHY RULES:
+        1. UNKNOWN STARTING CAMERA POSITION (when creativeBrief.cameraPositionWasInferred is true):
+           - Choose a striking three-quarter key-side starting camera position ("azimuthOffsetDeg": 24 to 36 when subject moves right, or -24 to -36 when subject moves left) with Rule-of-Thirds lead room ("framingMode": "ScreenSpaceCompose", "targetScreenU": 0.38 or 0.62, "targetScreenV": 0.38) so BOTH the character and their destination/prop are cleanly visible without occlusion.
+        2. UNKNOWN CAMERA TRANSITION (when creativeBrief.cameraTransitionWasInferred is true):
+           - NEVER output a dead frozen Static shot unless the creator explicitly requested static/locked-off, and NEVER use jarring hard jump cuts ("continuityIn": "Cut") inside a clip meant for AI Video generation!
+           - For durations >= 6.5s with multi-beat action, design a 2-shot smooth transition: Shot 1 (28-35mm WS/MS tracking/dolly establishing the move) -> Shot 2 ("continuityIn": "Blend", "transitionDurationSec": 1.3, 45-50mm MS/MCU smoothly gliding into the character's interaction or expression).
+           - For shorter durations (< 6.5s), use 1 smooth continuous move ("DollyIn", "TruckLeft", "TruckRight", or gentle "OrbitRight" with "movementIntensity": 0.85).
+        3. EXPLICIT CREATOR / REFERENCE LOCK:
+           - If a Layout reference image is attached, use "ArchitecturalLock" to match room perspective.
+           - If the creator requested a specific angle (e.g. LowAngle, HighAngle, Overhead) or movement, honor it accurately!
+        Supported enums:
+        - "framingMode": SubjectTrack | ArchitecturalLock | ScreenSpaceCompose | TwoPointSpline
         - "shotSize": EWS | WS | MS | MCU | CU | ECU | OTS | POV | TwoShot
-        - "angle": EyeLevel | LowAngle | HighAngle | DutchTilt | Overhead (plus optional "pitchOffsetDeg": negative looks up, positive looks down)
+        - "angle": EyeLevel | LowAngle | HighAngle | DutchTilt | Overhead
         - "movement": Static | DollyIn | DollyOut | TruckLeft | TruckRight | OrbitLeft | OrbitRight | CraneUp | CraneDown | Follow | WhipPan | DollyZoom | Handheld
-        - Fine controls: "lensMm" (18..135), "distanceMultiplier" (0.5..2.4), "azimuthOffsetDeg" (-180..180), "heightOffsetMeters" (-1.2..2.5).
+        - "continuityIn": Cut | Blend
         Ensure shots cover [0, durationSec] continuously without gaps!
-        Return JSON: { "shots": [ { "id": string, "startSec": number, "endSec": number, "promptSpan": string, "shotSize": string, "angle": string, "movement": string, "framingMode": string, "lensMm": number, "targetEntityId": string|null, "distanceMultiplier": number, "azimuthOffsetDeg": number, "heightOffsetMeters": number, "pitchOffsetDeg": number|null, "targetScreenU": number|null, "targetScreenV": number|null } ] }.
+        Return ONLY valid JSON:
+        {
+          "shots": [
+            {
+              "id": string,
+              "startSec": number,
+              "endSec": number,
+              "promptSpan": string,
+              "shotSize": string,
+              "angle": string,
+              "movement": string,
+              "movementIntensity": number,
+              "framingMode": string,
+              "lensMm": number,
+              "targetEntityId": string|null,
+              "distanceMultiplier": number,
+              "azimuthOffsetDeg": number,
+              "heightOffsetMeters": number,
+              "pitchOffsetDeg": number|null,
+              "targetScreenU": number|null,
+              "targetScreenV": number|null,
+              "continuityIn": "Cut|Blend",
+              "transitionDurationSec": number|null
+            }
+          ]
+        }
         """;
 
     public async Task<JsonElement> PlanCinematographyAsync(
@@ -449,6 +925,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         SceneStage3DState state,
         CancellationToken ct)
     {
+        state.CreativeBrief ??= Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state);
         var draft = Stage3DOllamaHelper.CloneDraftOrDefault(state);
         var images = Stage3DOllamaHelper.ExtractImages(state.Input.ReferenceImages);
         var priorCam = priorStagings.LastOrDefault()?.CameraShots.LastOrDefault();
@@ -459,6 +936,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             durationSec = draft["durationSec"],
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
+            directorCreativeBrief = state.CreativeBrief,
             annotations = state.Input.Annotations,
             criticCameraFixes = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             set = draft["set"],
@@ -472,59 +950,184 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         try
         {
             var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
-            if (reply?["shots"] is JsonArray shots && shots.Count > 0)
+            if (reply != null && Stage3DOllamaHelper.GetNodeCI(reply, "shots", "cameraShots", "cameras") is JsonArray shots && shots.Count > 0)
             {
-                draft["shots"] = shots.DeepClone();
+                draft["shots"] = NormalizeAndEnrichShots(shots, draft, state);
                 return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch
         {
-            // Fall through to deterministic cinematography fallback below
+            // Fall through to smart cinematic autocomposer fallback below
         }
 
         if (draft["shots"] is not JsonArray existing || existing.Count == 0)
         {
-            double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
-            var actorId = (draft["entities"] as JsonArray)?.OfType<JsonObject>()
-                .FirstOrDefault(e => e["kind"]?.GetValue<string>() == "Character")?["id"]?.GetValue<string>();
-            bool hasLayoutRef = state.Input.ReferenceImages?.Any(r => string.Equals(r.Role, "Layout", StringComparison.OrdinalIgnoreCase)) == true ||
-                                (state.Input.Prompt?.Contains("reference", StringComparison.OrdinalIgnoreCase) == true);
+            draft["shots"] = SynthesizeCinematicDefaultShots(draft, state);
+        }
+        else
+        {
+            draft["shots"] = NormalizeAndEnrichShots(existing, draft, state);
+        }
 
-            draft["shots"] = new JsonArray
+        return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
+    }
+
+    private static JsonArray NormalizeAndEnrichShots(JsonArray rawShots, JsonObject draft, SceneStage3DState state)
+    {
+        var prompt = state.Input.Prompt ?? "";
+        bool explicitHardCut = Stage3DOllamaHelper.HasExplicitHardCut(prompt);
+        bool explicitStatic = Stage3DOllamaHelper.HasExplicitStaticCamera(prompt);
+        bool explicitTransition = Stage3DOllamaHelper.HasExplicitCameraTransition(prompt);
+        bool explicitPos = Stage3DOllamaHelper.HasExplicitCameraPosition(prompt);
+        bool hasLayoutRef = state.Input.ReferenceImages?.Any(r => string.Equals(r.Role, "Layout", StringComparison.OrdinalIgnoreCase)) == true;
+
+        var actorId = (draft["entities"] as JsonArray)?.OfType<JsonObject>()
+            .FirstOrDefault(e => e["kind"]?.GetValue<string>() is "Character" or "Animal")?["id"]?.GetValue<string>();
+
+        var result = new JsonArray();
+        int idx = 0;
+        foreach (var s in rawShots.OfType<JsonObject>())
+        {
+            var clone = (JsonObject)s.DeepClone();
+            clone["id"] ??= $"shot_{idx + 1}";
+            if (clone["targetEntityId"] == null && actorId != null)
+                clone["targetEntityId"] = actorId;
+
+            if (idx > 0 && !explicitHardCut)
+            {
+                clone["continuityIn"] = "Blend";
+                clone["transitionDurationSec"] ??= 1.25;
+            }
+            idx++;
+            result.Add(clone);
+        }
+
+        // If a 30B LLM emitted 1 plain unmotivated Static shot when neither position nor transition was specified,
+        // upgrade to a smooth parallax move or 2-phase Blend transition!
+        if (result.Count == 1 && !explicitTransition && !explicitStatic && !hasLayoutRef)
+        {
+            var only = (JsonObject)result[0]!;
+            var move = only["movement"]?.GetValue<string>() ?? "";
+            if (string.Equals(move, "Static", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(move))
+            {
+                double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+                bool hasActions = (draft["actionClips"] as JsonArray)?.Count > 1;
+                if (dur >= 6.5 && hasActions && !explicitPos)
+                    return SynthesizeCinematicDefaultShots(draft, state);
+
+                only["movement"] = "DollyIn";
+                only["movementIntensity"] = 0.85;
+                if (!explicitPos && only["targetScreenU"] == null)
+                {
+                    only["framingMode"] = "ScreenSpaceCompose";
+                    only["targetScreenU"] = 0.38;
+                    only["targetScreenV"] = 0.38;
+                    only["azimuthOffsetDeg"] ??= 24.0;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static JsonArray SynthesizeCinematicDefaultShots(JsonObject draft, SceneStage3DState state)
+    {
+        double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+        var actorId = (draft["entities"] as JsonArray)?.OfType<JsonObject>()
+            .FirstOrDefault(e => e["kind"]?.GetValue<string>() is "Character" or "Animal")?["id"]?.GetValue<string>();
+        var prompt = state.Input.Prompt ?? "";
+        bool hasLayoutRef = state.Input.ReferenceImages?.Any(r => string.Equals(r.Role, "Layout", StringComparison.OrdinalIgnoreCase)) == true ||
+                            prompt.Contains("reference", StringComparison.OrdinalIgnoreCase);
+        bool lowAngle = prompt.Contains("low angle", StringComparison.OrdinalIgnoreCase) ||
+                        prompt.Contains("low-angle", StringComparison.OrdinalIgnoreCase) ||
+                        prompt.Contains("heroic", StringComparison.OrdinalIgnoreCase);
+        bool explicitStatic = Stage3DOllamaHelper.HasExplicitStaticCamera(prompt);
+
+        if (hasLayoutRef || explicitStatic || dur < 6.5)
+        {
+            return new JsonArray
             {
                 new JsonObject
                 {
                     ["id"] = "shot_1",
                     ["startSec"] = 0.0,
                     ["endSec"] = dur,
-                    ["promptSpan"] = "establishing dolly-in",
-                    ["shotSize"] = "WS",
-                    ["angle"] = state.Input.Prompt?.Contains("low angle", StringComparison.OrdinalIgnoreCase) == true ? "LowAngle" : "EyeLevel",
-                    ["movement"] = "DollyIn",
-                    ["framingMode"] = hasLayoutRef ? "ArchitecturalLock" : "SubjectTrack",
-                    ["lensMm"] = 28.0,
+                    ["promptSpan"] = hasLayoutRef ? "architectural reference lock" : "three-quarter rule-of-thirds dolly-in",
+                    ["shotSize"] = hasLayoutRef ? "WS" : "MS",
+                    ["angle"] = lowAngle ? "LowAngle" : "EyeLevel",
+                    ["movement"] = explicitStatic ? "Static" : "DollyIn",
+                    ["movementIntensity"] = 0.85,
+                    ["framingMode"] = hasLayoutRef ? "ArchitecturalLock" : "ScreenSpaceCompose",
+                    ["targetScreenU"] = hasLayoutRef ? null : 0.38,
+                    ["targetScreenV"] = hasLayoutRef ? null : 0.38,
+                    ["azimuthOffsetDeg"] = hasLayoutRef ? 0.0 : 24.0,
+                    ["lensMm"] = hasLayoutRef ? 28.0 : 35.0,
                     ["targetEntityId"] = actorId
                 }
             };
         }
 
-        return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
+        double split = Math.Round(dur * 0.56, 1);
+        return new JsonArray
+        {
+            new JsonObject
+            {
+                ["id"] = "shot_1",
+                ["startSec"] = 0.0,
+                ["endSec"] = split,
+                ["promptSpan"] = "establishing three-quarter tracking frame with lead room",
+                ["shotSize"] = "WS",
+                ["angle"] = lowAngle ? "LowAngle" : "EyeLevel",
+                ["movement"] = "DollyIn",
+                ["movementIntensity"] = 0.85,
+                ["framingMode"] = "ScreenSpaceCompose",
+                ["targetScreenU"] = 0.60,
+                ["targetScreenV"] = 0.40,
+                ["azimuthOffsetDeg"] = -26.0,
+                ["lensMm"] = 28.0,
+                ["targetEntityId"] = actorId,
+                ["continuityIn"] = "Cut",
+                ["continuityOut"] = "Blend"
+            },
+            new JsonObject
+            {
+                ["id"] = "shot_2",
+                ["startSec"] = split,
+                ["endSec"] = dur,
+                ["promptSpan"] = "smooth continuous blend transition into character medium close-up",
+                ["shotSize"] = "MCU",
+                ["angle"] = "EyeLevel",
+                ["movement"] = "DollyIn",
+                ["movementIntensity"] = 0.70,
+                ["framingMode"] = "ScreenSpaceCompose",
+                ["targetScreenU"] = 0.44,
+                ["targetScreenV"] = 0.38,
+                ["azimuthOffsetDeg"] = -12.0,
+                ["lensMm"] = 50.0,
+                ["targetEntityId"] = actorId,
+                ["continuityIn"] = "Blend",
+                ["transitionDurationSec"] = 1.3
+            }
+        };
     }
 }
 
 public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : IStage3DVisionCritic
 {
     private const string CriticSystemPrompt = """
-        You are the 3D Vision Critic in AGCTOR's 3D Stage Graph (scene-stage-3d).
+        You are the 3D Vision Critic in AGCTOR's 3D Stage Graph (scene-stage-3d), optimized for local 30B vision models (qwen4:35b-a3b / gemma4:31b).
         You inspect THREE sources of evidence for the compiled 3D stage:
         1. Creator reference images (if provided)
         2. Rendered 3D viewport frames (Camera Perspective Clay frames + Top-Down Orthographic Blueprint floorplan with grid & camera wedge, if attached)
-        3. Deterministic 3D Frustum & Contact Telemetry JSON (exact entity positions, surface contacts, camera pitch/azimuth/lens, screen-space [u,v] projections, and physics/occlusion issues).
-        Evaluate whether object placement, surface contacts, room proportions, camera angle, framing, and camera movement accurately match the prompt and reference images.
-        If any issue exists, set "passed": false, choose the single primary "targetAgent" responsible ("Set & Asset Architect" for room dimensions/openings/missing props/shapes, "Spatial Blocking agent" for object positions/surfaces/actor paths, or "Cinematographer" for camera angle/framingMode/lens/distance/movement), and provide specific numeric/relational "concreteFixes".
-        Return JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "rootCauseExplanation": string }.
+        3. Deterministic 3D Frustum & Contact Telemetry JSON (exact entity positions, surface contacts, camera pitch/azimuth/lens, screen-space [u,v] projections, screenTrajectorySummary, and physics/occlusion issues).
+        EVALUATION CRITERIA (BOTH CREATOR INTENT & AI-VIDEO USEFULNESS):
+        - Does the 3D scene capture the creator's movie scenario and emotional intention (filling missing props/actions sensibly when the prompt was sparse)?
+        - Are object placement, tabletop surface contacts, and room proportions physically clean?
+        - Is the starting camera position well-composed (clear subject silhouette, no obstacle blocking the actor, rule-of-thirds or requested framing) and is the camera transition smooth (no abrupt unrequested jump cuts or dead unmotivated static camera)?
+        If any real defect exists, set "passed": false, pick the single primary "targetAgent" responsible ("Set & Asset Architect" for room dimensions/openings/missing props/shapes, "Spatial Blocking agent" for object positions/surfaces/actor paths, or "Cinematographer" for camera angle/framingMode/lens/distance/movement/transition), and give specific numeric/relational "concreteFixes".
+        Return ONLY valid JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "rootCauseExplanation": string }.
         """;
 
     public async Task<Stage3DCritiqueReport> EvaluateAsync(
@@ -532,7 +1135,6 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         Cynelo3DDiagnosticBundle bundle,
         CancellationToken ct)
     {
-        // 1. Extract deterministic physics/frustum issues first
         var detIssues = new List<(string Severity, string TargetAgent, string Message)>();
         int detScore = 92;
 
@@ -553,7 +1155,6 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
             }
         }
 
-        // 2. Assemble multimodal image evidence: Creator Refs + Top-Down Blueprint + Clay Perspective Shots
         var refImages = Stage3DOllamaHelper.ExtractImages(state.Input.ReferenceImages, maxCount: 2);
         var renderImages = bundle.VisualFrames
             .Select(f => f.Base64)
@@ -565,6 +1166,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         {
             prompt = state.Input.Prompt,
             guidance = state.GuidanceNote,
+            directorCreativeBrief = state.CreativeBrief,
             attempt = state.Attempt,
             maxAttempts = state.MaxAutoIterations,
             attachedImageOrder = new
@@ -580,17 +1182,16 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
             var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, CriticSystemPrompt, evidenceContext, allImages, 120, ct);
             if (reply != null)
             {
-                bool llmPassed = reply["passed"]?.GetValue<bool>() ?? (detIssues.Count == 0);
-                int llmScore = Math.Clamp(reply["score"]?.GetValue<int>() ?? detScore, 0, 100);
-                string target = NormalizeTargetAgent(reply["targetAgent"]?.GetValue<string>());
-                var issues = reply["issues"] is JsonArray ia
+                bool llmPassed = Stage3DOllamaHelper.GetNodeCI(reply, "passed")?.GetValue<bool>() ?? (detIssues.Count == 0);
+                int llmScore = Math.Clamp(Stage3DOllamaHelper.GetNodeCI(reply, "score")?.GetValue<int>() ?? detScore, 0, 100);
+                string target = NormalizeTargetAgent(Stage3DOllamaHelper.GetNodeCI(reply, "targetAgent")?.GetValue<string>());
+                var issues = Stage3DOllamaHelper.GetNodeCI(reply, "issues") is JsonArray ia
                     ? ia.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
                     : [];
-                var fixes = reply["concreteFixes"] is JsonArray fa
+                var fixes = Stage3DOllamaHelper.GetNodeCI(reply, "concreteFixes", "fixes") is JsonArray fa
                     ? fa.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
                     : [];
 
-                // Never pass silently if deterministic frustum/physics errors exist!
                 foreach (var (sev, detTarget, msg) in detIssues)
                 {
                     if (!issues.Any(i => i.Contains(msg[..Math.Min(24, msg.Length)], StringComparison.OrdinalIgnoreCase)))
@@ -606,9 +1207,11 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                 if (issues.Count > 0 && !llmPassed && fixes.Count == 0)
                     fixes.AddRange(issues);
 
-                var summary = reply["summary"]?.GetValue<string>();
+                var summary = Stage3DOllamaHelper.GetNodeCI(reply, "summary")?.GetValue<string>();
                 if (string.IsNullOrWhiteSpace(summary))
-                    summary = llmPassed ? "3D layout, surface contacts, and camera framing verified." : issues.FirstOrDefault() ?? "3D stage needs refinement.";
+                    summary = llmPassed
+                        ? "3D layout, surface contacts, and smooth AI-video camera choreography verified."
+                        : issues.FirstOrDefault() ?? "3D stage needs refinement.";
 
                 return new Stage3DCritiqueReport(
                     Passed: llmPassed,
@@ -617,7 +1220,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                     Summary: summary!,
                     Issues: issues,
                     ConcreteFixes: fixes,
-                    RootCauseExplanation: reply["rootCauseExplanation"]?.GetValue<string>(),
+                    RootCauseExplanation: Stage3DOllamaHelper.GetNodeCI(reply, "rootCauseExplanation")?.GetValue<string>(),
                     ModelUsed: OllamaRuntimeConfiguration.GetVisionModel());
             }
         }
@@ -669,7 +1272,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
             }, Stage3DOllamaHelper.WebJson);
 
             var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, explainSystem, payload, null, 30, ct);
-            var text = reply?["explanation"]?.GetValue<string>()?.Trim();
+            var text = Stage3DOllamaHelper.GetNodeCI(reply ?? new JsonObject(), "explanation")?.GetValue<string>()?.Trim();
             if (!string.IsNullOrWhiteSpace(text) && text.Length <= 650)
                 return text;
         }

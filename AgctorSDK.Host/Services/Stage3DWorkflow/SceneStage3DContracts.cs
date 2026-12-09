@@ -66,6 +66,23 @@ public sealed record Stage3DCritiqueReport(
     string? RootCauseExplanation = null,
     string? ModelUsed = null);
 
+/// <summary>
+/// Shared collaborative director treatment synthesized from the creator's prompt (even when incomplete).
+/// Aligns Set &amp; Asset Architect, Spatial Blocking, Cinematographer, and 3D Vision Critic around a cohesive
+/// 3D animation specifically engineered to condition downstream AI Video generation.
+/// </summary>
+public sealed record Stage3DCreativeBrief(
+    string StoryIntention,
+    string AiVideoConditioningGoal,
+    string GapFilledSetAndProps,
+    string GapFilledPerformanceArc,
+    string StartingCameraPlan,
+    string CameraTransitionPlan,
+    string SoundAndDialoguePolicy,
+    bool CameraPositionWasInferred,
+    bool CameraTransitionWasInferred,
+    bool SoundWasInferred);
+
 public sealed class SceneStage3DState
 {
     public StartStage3DRun Input { get; set; } = new("", "");
@@ -81,6 +98,7 @@ public sealed class SceneStage3DState
     public string? CurrentGlbUrl { get; set; }
     public string? PendingTargetAgent { get; set; }
     public string? GuidanceNote { get; set; }
+    public Stage3DCreativeBrief? CreativeBrief { get; set; }
     public JsonElement? DraftDocument { get; set; }
     public JsonElement? LatestDiagnostics { get; set; }
     public Stage3DCritiqueReport? LatestCritique { get; set; }

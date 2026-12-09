@@ -25,7 +25,11 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     /// <summary>With <see cref="ReplaceClipIndex"/>: true keeps film clips after that slot; omit/false asks Cynelo to trim from N onward (delete-from-here).</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null,
     /// <summary>Creator-supplied Characters, Things (Object), and Locations with uploaded reference photos attached in Agentic modal.</summary>
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SceneStarterReference>? References = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SceneStarterReference>? References = null,
+    /// <summary>Optional Cynelo3D stage ID whose compiled 3D animation, camera trajectory, and sound cues this video sequence must mimic.</summary>
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Stage3DStageId = null,
+    /// <summary>Optional AGCTOR scene-stage-3d run ID linked via IGraphBridge and Scene Memory.</summary>
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null);
 public sealed class SceneVideoState
 {
     public StartSceneVideoRun Input { get; set; } = null!;

@@ -54,6 +54,12 @@ public sealed class SceneStage3DLoop(
     {
         var run = lease.Run;
         var state = State(run);
+        if (string.IsNullOrWhiteSpace(state.Input.Model))
+        {
+            var liveDefault = AgctorSDK.Core.Ollama.OllamaRuntimeConfiguration.GetDefaultModel();
+            if (!string.IsNullOrWhiteSpace(liveDefault))
+                state.Model = liveDefault;
+        }
         state.MaxAutoIterations = Math.Clamp(state.MaxAutoIterations <= 0 ? 3 : state.MaxAutoIterations, 1, 3);
         var role = Role(run);
 
@@ -534,6 +540,7 @@ public sealed class SceneStage3DLoop(
 
         var anchoredFurniture = new List<SceneAnchoredFurniture>();
         var entityTransforms = new List<SceneEntityShotTransform>();
+        var entityNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         if (doc.TryGetProperty("entities", out var entArr) && entArr.ValueKind == JsonValueKind.Array)
         {
@@ -544,12 +551,36 @@ public sealed class SceneStage3DLoop(
                 var ekind = ent.TryGetProperty("kind", out var kdEl) ? kdEl.GetString() ?? "Prop" : "Prop";
                 var eshape = ent.TryGetProperty("shape", out var shEl) ? shEl.GetString() ?? "Box" : "Box";
                 if (string.IsNullOrWhiteSpace(eid)) continue;
+                entityNames[eid] = ename;
 
                 var scale = ReadVec3(ent, "scale", new SceneVec3(0.5, 0.5, 0.5));
                 var pos = ReadVec3(ent, "initialPosition", new SceneVec3(0, 0, 0));
                 double rotY = ent.TryGetProperty("initialRotationY", out var ry) && ry.TryGetDouble(out var ryd) ? ryd : 0;
                 string? holder = ent.TryGetProperty("initialHolderEntityId", out var hld) && hld.ValueKind == JsonValueKind.String ? hld.GetString() : null;
                 string? surf = ent.TryGetProperty("initialSurfaceEntityId", out var srf) && srf.ValueKind == JsonValueKind.String ? srf.GetString() : null;
+
+                string assetSource = "parametric_kit";
+                List<SceneKitbashPart>? kitbashParts = null;
+                string? extGlb = null;
+                if (ent.TryGetProperty("asset", out var assetEl) && assetEl.ValueKind == JsonValueKind.Object)
+                {
+                    if (assetEl.TryGetProperty("sourceKind", out var skEl) && skEl.ValueKind == JsonValueKind.String)
+                        assetSource = skEl.GetString() ?? assetSource;
+                    if (assetEl.TryGetProperty("externalGlbUri", out var glbEl) && glbEl.ValueKind == JsonValueKind.String)
+                        extGlb = glbEl.GetString();
+                    if (assetEl.TryGetProperty("kitbashParts", out var kpArr) && kpArr.ValueKind == JsonValueKind.Array)
+                    {
+                        kitbashParts = [];
+                        foreach (var kp in kpArr.EnumerateArray())
+                        {
+                            kitbashParts.Add(new SceneKitbashPart(
+                                kp.TryGetProperty("name", out var kpn) ? kpn.GetString() ?? "part" : "part",
+                                kp.TryGetProperty("primitive", out var kpp) ? kpp.GetString() ?? "Box" : "Box",
+                                ReadVec3(kp, "localCenter", new SceneVec3(0, 0.5, 0)),
+                                ReadVec3(kp, "size", new SceneVec3(0.3, 0.3, 0.3))));
+                        }
+                    }
+                }
 
                 await memory.SaveEntitySpatialProfileAsync(run.WorkspaceId, new SceneEntitySpatialProfile(
                     run.WorkspaceId,
@@ -560,9 +591,9 @@ public sealed class SceneStage3DLoop(
                     Math.Max(0.05, scale.X),
                     Math.Max(0.05, scale.Y),
                     Math.Max(0.05, scale.Z),
-                    "parametric_kit",
-                    null,
-                    null,
+                    assetSource,
+                    kitbashParts,
+                    extGlb,
                     null,
                     null,
                     DateTimeOffset.UtcNow), ct);
@@ -608,6 +639,12 @@ public sealed class SceneStage3DLoop(
                 var lastS = samples.LastOrDefault();
                 var midS = samples.Length > 1 ? samples[1] : firstS;
 
+                var traj = ds.TryGetProperty("screenTrajectorySummary", out var sts) && sts.ValueKind == JsonValueKind.String
+                    ? sts.GetString()
+                    : null;
+                var contIn = ds.TryGetProperty("continuityIn", out var ciEl) ? ciEl.ToString() : "Cut";
+                double? transDur = ds.TryGetProperty("transitionDurationSec", out var tdEl) && tdEl.TryGetDouble(out var tdd) ? tdd : null;
+
                 verifiedCameras.Add(new SceneVerifiedCameraShot(
                     sid,
                     sStart,
@@ -624,7 +661,52 @@ public sealed class SceneStage3DLoop(
                     midS.ValueKind == JsonValueKind.Object && midS.TryGetProperty("pitchDeg", out var pd) && pd.TryGetDouble(out var pdd) ? pdd : 0,
                     midS.ValueKind == JsonValueKind.Object && midS.TryGetProperty("azimuthDeg", out var ad) && ad.TryGetDouble(out var add) ? add : 0,
                     ds.TryGetProperty("targetEntityId", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null,
-                    ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : ""));
+                    ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : "",
+                    contIn,
+                    transDur,
+                    traj));
+            }
+        }
+
+        // 3. Extract chronological 3D action beats & grounded sound/foley cues for AI Video Graph lock
+        string ResolveEntityLabel(string? id) =>
+            !string.IsNullOrWhiteSpace(id) && entityNames.TryGetValue(id, out var nm) ? nm : (id ?? "");
+
+        var actionBeats = new List<string>();
+        if (doc.TryGetProperty("actionClips", out var acArr) && acArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ac in acArr.EnumerateArray())
+            {
+                double aStart = ac.TryGetProperty("startSec", out var asEl) && asEl.TryGetDouble(out var asd) ? asd : 0;
+                double aEnd = ac.TryGetProperty("endSec", out var aeEl) && aeEl.TryGetDouble(out var aed) ? aed : aStart;
+                var actor = ResolveEntityLabel(ac.TryGetProperty("entityId", out var aeId) ? aeId.GetString() : null);
+                var action = ac.TryGetProperty("action", out var actEl) ? actEl.ToString() : "WalkTo";
+                var span = ac.TryGetProperty("promptSpan", out var spEl) && spEl.ValueKind == JsonValueKind.String ? spEl.GetString() : null;
+                var target = ResolveEntityLabel(ac.TryGetProperty("targetEntityId", out var teId) && teId.ValueKind == JsonValueKind.String ? teId.GetString() : null);
+                var held = ResolveEntityLabel(ac.TryGetProperty("heldObjectId", out var hoId) && hoId.ValueKind == JsonValueKind.String ? hoId.GetString() : null);
+                var detail = !string.IsNullOrWhiteSpace(span)
+                    ? $"{actor} {span}".Trim()
+                    : $"{actor} {action} {held} {target}".Trim();
+                if (!string.IsNullOrWhiteSpace(detail))
+                    actionBeats.Add($"{aStart:0.#}s-{aEnd:0.#}s: {detail}");
+            }
+        }
+
+        var soundCues = new List<string>();
+        JsonElement soundArrEl = default;
+        bool hasSoundArr = (doc.TryGetProperty("soundCues", out soundArrEl) && soundArrEl.ValueKind == JsonValueKind.Array) ||
+                           (state.LatestDiagnostics is { ValueKind: JsonValueKind.Object } sdObj &&
+                            sdObj.TryGetProperty("soundCues", out soundArrEl) && soundArrEl.ValueKind == JsonValueKind.Array);
+        if (hasSoundArr)
+        {
+            foreach (var sc in soundArrEl.EnumerateArray())
+            {
+                double scStart = sc.TryGetProperty("startSec", out var scs) && scs.TryGetDouble(out var scsd) ? scsd : 0;
+                double scEnd = sc.TryGetProperty("endSec", out var sce) && sce.TryGetDouble(out var sced) ? sced : scStart;
+                var kind = sc.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "foley" : "foley";
+                var desc = sc.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
+                if (!string.IsNullOrWhiteSpace(desc))
+                    soundCues.Add($"{scStart:0.#}s-{scEnd:0.#}s [{kind}]: {desc}");
             }
         }
 
@@ -642,7 +724,9 @@ public sealed class SceneStage3DLoop(
             verifiedCameras,
             null,
             state.LatestCritique?.Summary ?? "Verified 3D stage",
-            DateTimeOffset.UtcNow), ct);
+            DateTimeOffset.UtcNow,
+            actionBeats.Count > 0 ? actionBeats : null,
+            soundCues.Count > 0 ? soundCues : null), ct);
     }
 
     private static object? BuildCynelo3DSeed(SceneWorkspace workspace)

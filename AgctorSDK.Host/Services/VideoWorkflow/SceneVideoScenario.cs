@@ -184,6 +184,8 @@ public sealed class SceneVideoScenario(
             RequestHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(serialized))),
             WorkspaceId = workspace?.Id ?? "pending-" + Guid.NewGuid().ToString("N"), Workflow = "scene-video",
             Phase = workspace == null ? "initialize" : "project", State = JsonSerializer.SerializeToElement(state),
+            PeerRunId = string.IsNullOrWhiteSpace(input.PeerStage3DRunId) ? null : input.PeerStage3DRunId.Trim(),
+            PeerScenarioId = string.IsNullOrWhiteSpace(input.PeerStage3DRunId) ? null : "scene-stage-3d",
             Summary = workspace == null ? "Queued. Creating a new story with fresh Scene Memory." : "Queued. Continuing the selected story." }, ct);
     }
 

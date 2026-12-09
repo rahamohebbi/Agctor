@@ -8,7 +8,7 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 /// <summary>One bounded, checkpointed transition. External writes use stable identifiers across retries.</summary>
 public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory, ISceneVideoPlanner planner,
     IScenePromptInterpreter interpreter, ISceneVideoRenderer renderer, IOptionsMonitor<SceneVideoOptions> options,
-    ILogger<SceneVideoLoop> log, ISceneVideoStoryGateway? stories = null, ISceneVideoProduction? production = null, ISceneVideoCritic? critic = null, ISceneAudioEngineer? audio = null, IGraphBridge? graphBridge = null)
+    ILogger<SceneVideoLoop> log, ISceneVideoStoryGateway? stories = null, ISceneVideoProduction? production = null, ISceneVideoCritic? critic = null, ISceneAudioEngineer? audio = null, IGraphBridge? graphBridge = null, AgctorSDK.Host.Services.Stage3DWorkflow.ICynelo3DClient? cynelo3d = null)
 {
     public static IReadOnlyList<AgentWaitMonitor> WaitMonitors { get; } =
         [new("scene-video", "plan-review", "retry"), new("scene-video", "submit", "retry"), new("scene-video", "poll", "timeout"), new("scene-video", "poll", "retry"), new("scene-video", "critic", "continuity"), new("scene-video", "speech-check", "continuity")];
@@ -602,10 +602,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             if (workspace == null) return "Scene Memory changed.";
             await LoadPriorFilmBoundaryAsync(run, state, workspace, ct);
             await LoadNextFilmAnchorAsync(run, state, workspace, ct);
-            var setBlueprints = await memory.ReadSetBlueprintsAsync(run.WorkspaceId, cancellationToken: ct);
-            var shotStagings = await memory.ReadShotStagingsAsync(run.WorkspaceId, cancellationToken: ct);
-            state.VerifiedSetBlueprints = setBlueprints.Count > 0 ? setBlueprints : null;
-            state.VerifiedShotStagings = shotStagings.Count > 0 ? shotStagings : null;
+            await SyncAndHydrateStage3DTruthAsync(run, state, ct);
             var durations = new List<int>();
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)
                 durations.Add(Math.Min(left, state.Input.ClipSeconds));
@@ -640,6 +637,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             case "critic":
             {
                 clip.ChecksVersion = 1;
+                await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 SceneVideoEvidence? evidence = null;
                 try {
                     evidence = await production!.EvidenceAsync(RenderKey(run, state), ct);
@@ -650,6 +648,21 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 catch (Exception ex) {
                     log.LogWarning(ex, "Visual inspection unavailable for {RunId}", run.Id);
                     clip.Continuity = new("uncertain", "Automatic visual review was unavailable.", []);
+                }
+                if (Stage3DVideoChoreographyCompiler.VerifyRenderedCameraAgainst3D(state, state.Current, evidence) is { } stage3DMismatch)
+                {
+                    var updatedConcerns = (clip.Continuity.Concerns ?? []).ToList();
+                    if (!updatedConcerns.Any(c => c.Contains("3D animation camera mismatch", StringComparison.OrdinalIgnoreCase)) && updatedConcerns.Count < 12)
+                        updatedConcerns.Add(stage3DMismatch);
+                    var mismatchSummary = clip.Continuity.Status == "passed"
+                        ? stage3DMismatch
+                        : $"{clip.Continuity.Summary} {stage3DMismatch}".Trim();
+                    clip.Continuity = clip.Continuity with
+                    {
+                        Status = "concerns",
+                        Summary = mismatchSummary,
+                        Concerns = updatedConcerns
+                    };
                 }
                 if (evidence?.Ending?.Valid() == true && clip.Continuity.Ending is { } ending && ending.Valid()) {
                     // A contradictory frame-difference summary cannot stay "observed". The model is not upgraded the other way.
@@ -737,6 +750,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             {
                 var workspace = await UnchangedAsync(run, state, ct);
                 if (workspace == null) return "Scene Memory changed.";
+                await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 if (state.Current == 0)
                     await LoadPriorFilmBoundaryAsync(run, state, workspace, ct);
                 if (state.Current == state.Clips.Count - 1)
@@ -798,6 +812,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 if (!renderer.IsConfigured)
                 { Ask(run, "retry", "Cynelo rendering is not connected. Configure its rendering endpoint, then continue.", [new("retry", "Connection ready — continue")]); return "Waiting for Cynelo."; }
                 if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before rendering.";
+                await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 var job = await renderer.EnsureAsync(RenderKey(run, state), new(run.Id, run.WorkspaceId, clip.ShotId,
                     state.Current + 1, state.Clips.Count, clip.DurationSeconds, SceneNativeSpeech.RenderPrompt(state, clip),
                     state.Current > 0 ? state.Clips[state.Current - 1].LastFrameUrl : null,
@@ -1426,6 +1441,151 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         {
             log.LogWarning(ex, "Visual cue timing inspection unavailable for {RunId}", run.Id);
         }
+
+        // Merge grounded 3D foley cues when VLM cue inspection found no action-hit foley cues
+        var hasActionHits = clip.VisualCues?.Cues.Any(c => string.Equals(c.Kind, "action-hit", StringComparison.OrdinalIgnoreCase)) == true;
+        if (!hasActionHits)
+        {
+            await SyncAndHydrateStage3DTruthAsync(run, state, ct);
+            var foleyFrom3D = Stage3DVideoChoreographyCompiler.ExtractGrounded3DFoleyCues(state, state.Current, clip.DurationSeconds);
+            if (foleyFrom3D.Count > 0)
+            {
+                var existingCues = clip.VisualCues?.Cues ?? [];
+                clip.VisualCues = new SceneVisualCueReport(
+                    existingCues.Concat(foleyFrom3D).OrderBy(c => c.StartSeconds).ToArray(),
+                    clip.VisualCues?.Summary ?? "Grounded foley timing derived from Cynelo3D animation.",
+                    clip.VisualCues?.Model ?? "cynelo3d-foley-telemetry");
+            }
+        }
+    }
+
+    private async Task SyncAndHydrateStage3DTruthAsync(AgentRun run, SceneVideoState state, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(run.WorkspaceId) || run.WorkspaceId.StartsWith("pending-", StringComparison.Ordinal))
+            return;
+
+        if (!string.IsNullOrWhiteSpace(state.Input?.PeerStage3DRunId) && string.IsNullOrWhiteSpace(run.PeerRunId))
+        {
+            run.PeerRunId = state.Input.PeerStage3DRunId;
+            run.PeerScenarioId = "scene-stage-3d";
+        }
+
+        var setBlueprints = await memory.ReadSetBlueprintsAsync(run.WorkspaceId, cancellationToken: ct);
+        var shotStagings = await memory.ReadShotStagingsAsync(run.WorkspaceId, cancellationToken: ct);
+
+        // 1. If a peer 3D Stage run exists on a pre-story workspace, migrate its verified spatial truth into this story's Scene Memory workspace
+        var peerId = run.PeerRunId ?? state.Input?.PeerStage3DRunId;
+        if (!string.IsNullOrWhiteSpace(peerId) && (setBlueprints.Count == 0 || shotStagings.Count == 0))
+        {
+            var peerRun = await runs.GetAsync(peerId, ct);
+            if (peerRun != null &&
+                !string.IsNullOrWhiteSpace(peerRun.WorkspaceId) &&
+                !peerRun.WorkspaceId.StartsWith("pending-", StringComparison.Ordinal) &&
+                !string.Equals(peerRun.WorkspaceId, run.WorkspaceId, StringComparison.Ordinal))
+            {
+                var peerBlueprints = await memory.ReadSetBlueprintsAsync(peerRun.WorkspaceId, cancellationToken: ct);
+                foreach (var bp in peerBlueprints)
+                    await memory.SaveSetBlueprintAsync(run.WorkspaceId, bp with { WorkspaceId = run.WorkspaceId }, ct);
+
+                var peerProfiles = await memory.ReadEntitySpatialProfilesAsync(peerRun.WorkspaceId, cancellationToken: ct);
+                foreach (var pr in peerProfiles)
+                    await memory.SaveEntitySpatialProfileAsync(run.WorkspaceId, pr with { WorkspaceId = run.WorkspaceId }, ct);
+
+                var peerStagings = await memory.ReadShotStagingsAsync(peerRun.WorkspaceId, cancellationToken: ct);
+                foreach (var st in peerStagings)
+                    await memory.SaveShotStagingAsync(run.WorkspaceId, st with { WorkspaceId = run.WorkspaceId }, ct);
+
+                if (graphBridge != null && string.IsNullOrWhiteSpace(peerRun.PeerRunId))
+                {
+                    await graphBridge.SendAsync(new GraphBridgeEnvelope(
+                        Id: Guid.NewGuid().ToString("N"),
+                        FromRunId: run.Id,
+                        FromScenarioId: run.ScenarioId,
+                        FromDirector: SceneVideoRoles.Director,
+                        ToRunId: peerRun.Id,
+                        ToScenarioId: peerRun.ScenarioId,
+                        ToDirector: SceneStage3DRoles.Director,
+                        WorkspaceId: run.WorkspaceId,
+                        Kind: "handoff",
+                        Intent: "video-render-linked",
+                        ShotId: null,
+                        StageId: state.Input?.Stage3DStageId ?? peerStagings.LastOrDefault()?.StageId,
+                        StageRevision: peerStagings.LastOrDefault()?.StageRevision,
+                        CapturedPassAssetIds: null,
+                        Summary: $"Video Graph linked to 3D Stage and imported verified spatial truth into workspace {run.WorkspaceId}.",
+                        SentAt: DateTimeOffset.UtcNow), ct);
+                }
+
+                setBlueprints = await memory.ReadSetBlueprintsAsync(run.WorkspaceId, cancellationToken: ct);
+                shotStagings = await memory.ReadShotStagingsAsync(run.WorkspaceId, cancellationToken: ct);
+            }
+        }
+
+        // 2. If Stage3DStageId was passed directly (e.g. from Cynelo3D stage without a peer run yet) and isn't in Scene Memory, hydrate live diagnostics
+        var stageId = state.Input?.Stage3DStageId;
+        if (!string.IsNullOrWhiteSpace(stageId) &&
+            cynelo3d != null &&
+            !shotStagings.Any(s => string.Equals(s.StageId, stageId, StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                var stageJson = await cynelo3d.GetStageAsync(stageId, null, ct);
+                var diagBundle = await cynelo3d.GetDiagnosticsAsync(stageId, includeSnapshots: false, null, ct);
+                if (stageJson is { ValueKind: System.Text.Json.JsonValueKind.Object } sObj)
+                {
+                    var doc = sObj.TryGetProperty("document", out var dEl) && dEl.ValueKind == System.Text.Json.JsonValueKind.Object ? dEl : sObj;
+                    int rev = sObj.TryGetProperty("revision", out var rEl) && rEl.TryGetInt32(out var rv) ? rv : 1;
+                    double dur = doc.TryGetProperty("durationSec", out var durEl) && durEl.TryGetDouble(out var dd) ? dd : 10.0;
+                    var cams = new List<SceneVerifiedCameraShot>();
+                    if (diagBundle.Diagnostics.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        diagBundle.Diagnostics.TryGetProperty("shots", out var dShots) && dShots.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var ds in dShots.EnumerateArray())
+                        {
+                            cams.Add(new SceneVerifiedCameraShot(
+                                ds.TryGetProperty("shotId", out var sid) ? sid.GetString() ?? "s1" : "s1",
+                                ds.TryGetProperty("startSec", out var st) && st.TryGetDouble(out var std) ? std : 0,
+                                ds.TryGetProperty("endSec", out var en) && en.TryGetDouble(out var end) ? end : dur,
+                                ds.TryGetProperty("shotSize", out var sz) ? sz.ToString() : "MS",
+                                ds.TryGetProperty("angle", out var ag) ? ag.ToString() : "EyeLevel",
+                                ds.TryGetProperty("movement", out var mv) ? mv.ToString() : "DollyIn",
+                                ds.TryGetProperty("framingMode", out var fm) ? fm.ToString() : "SubjectTrack",
+                                35.0,
+                                new(0, 1.5, 4), new(0, 1.2, 0), new(0, 1.5, 3), new(0, 1.2, 0),
+                                0, 0,
+                                ds.TryGetProperty("targetEntityId", out var tid) && tid.ValueKind == System.Text.Json.JsonValueKind.String ? tid.GetString() : null,
+                                ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : "",
+                                ds.TryGetProperty("continuityIn", out var ci) ? ci.ToString() : "Cut",
+                                ds.TryGetProperty("transitionDurationSec", out var td) && td.TryGetDouble(out var tdd) ? tdd : null,
+                                ds.TryGetProperty("screenTrajectorySummary", out var sts) && sts.ValueKind == System.Text.Json.JsonValueKind.String ? sts.GetString() : null));
+                        }
+                    }
+
+                    var liveStaging = new SceneShotStaging(
+                        run.WorkspaceId,
+                        $"stage_{stageId}",
+                        stageId,
+                        rev,
+                        dur,
+                        1,
+                        90,
+                        [],
+                        cams,
+                        null,
+                        "Hydrated live Cynelo3D stage choreography",
+                        DateTimeOffset.UtcNow);
+                    await memory.SaveShotStagingAsync(run.WorkspaceId, liveStaging, ct);
+                    shotStagings = await memory.ReadShotStagingsAsync(run.WorkspaceId, cancellationToken: ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Live Cynelo3D stage hydration unavailable for stage {StageId}", stageId);
+            }
+        }
+
+        state.VerifiedSetBlueprints = setBlueprints.Count > 0 ? setBlueprints : null;
+        state.VerifiedShotStagings = shotStagings.Count > 0 ? shotStagings : null;
     }
 
     /// <summary>Persists observed lip-sync dialogue and action-hit SFX timing into Scene Memory.</summary>
