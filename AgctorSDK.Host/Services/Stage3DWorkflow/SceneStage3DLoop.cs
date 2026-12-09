@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Core.Utils;
 using AgctorSDK.Core.Workflows;
 using Microsoft.Extensions.Options;
 
@@ -210,7 +211,7 @@ public sealed class SceneStage3DLoop(
                     if (existing is { ValueKind: JsonValueKind.Object } exObj && exObj.TryGetProperty("document", out var docEl))
                     {
                         state.CurrentStageId = state.Input.ExistingStageId;
-                        state.CurrentRevision = exObj.TryGetProperty("revision", out var rEl) ? rEl.GetInt32() : 1;
+                        state.CurrentRevision = JsonElementNumbers.ReadInt(exObj, "revision", 1);
                         state.DraftDocument = docEl.Clone();
                     }
                 }
@@ -532,9 +533,12 @@ public sealed class SceneStage3DLoop(
                 setName = nEl.GetString()!;
             if (setEl.TryGetProperty("environmentType", out var eEl) && eEl.ValueKind == JsonValueKind.String)
                 envType = eEl.GetString() ?? envType;
-            if (setEl.TryGetProperty("width", out var wEl) && wEl.TryGetDouble(out var wd) && wd > 0) w = wd;
-            if (setEl.TryGetProperty("depth", out var dEl) && dEl.TryGetDouble(out var dd) && dd > 0) d = dd;
-            if (setEl.TryGetProperty("height", out var hEl) && hEl.TryGetDouble(out var hd) && hd > 0) h = hd;
+            var width = JsonElementNumbers.Read(setEl, "width", 0);
+            if (width > 0) w = width;
+            var depth = JsonElementNumbers.Read(setEl, "depth", 0);
+            if (depth > 0) d = depth;
+            var height = JsonElementNumbers.Read(setEl, "height", 0);
+            if (height > 0) h = height;
             if (setEl.TryGetProperty("atmosphere", out var aEl) && aEl.ValueKind == JsonValueKind.String)
                 atmosphere = aEl.GetString() ?? atmosphere;
             if (setEl.TryGetProperty("openings", out var opArr) && opArr.ValueKind == JsonValueKind.Array)
@@ -544,10 +548,10 @@ public sealed class SceneStage3DLoop(
                     openings.Add(new SceneWallOpening(
                         op.TryGetProperty("kind", out var ok) ? ok.GetString() ?? "Window" : "Window",
                         op.TryGetProperty("wall", out var ow) ? ow.GetString() ?? "West" : "West",
-                        op.TryGetProperty("offsetMeters", out var oo) && oo.TryGetDouble(out var ood) ? ood : 0,
-                        op.TryGetProperty("widthMeters", out var owm) && owm.TryGetDouble(out var owmd) ? owmd : 1.4,
-                        op.TryGetProperty("heightMeters", out var ohm) && ohm.TryGetDouble(out var ohmd) ? ohmd : 1.3,
-                        op.TryGetProperty("sillHeightMeters", out var osm) && osm.TryGetDouble(out var osmd) ? osmd : 0.9));
+                        JsonElementNumbers.Read(op, "offsetMeters", 0),
+                        JsonElementNumbers.Read(op, "widthMeters", 1.4),
+                        JsonElementNumbers.Read(op, "heightMeters", 1.3),
+                        JsonElementNumbers.Read(op, "sillHeightMeters", 0.9)));
                 }
             }
         }
@@ -578,7 +582,7 @@ public sealed class SceneStage3DLoop(
 
                 var scale = ReadVec3(ent, "scale", new SceneVec3(0.5, 0.5, 0.5));
                 var pos = ReadVec3(ent, "initialPosition", new SceneVec3(0, 0, 0));
-                double rotY = ent.TryGetProperty("initialRotationY", out var ry) && ry.TryGetDouble(out var ryd) ? ryd : 0;
+                double rotY = JsonElementNumbers.Read(ent, "initialRotationY", 0);
                 string? holder = ent.TryGetProperty("initialHolderEntityId", out var hld) && hld.ValueKind == JsonValueKind.String ? hld.GetString() : null;
                 string? surf = ent.TryGetProperty("initialSurfaceEntityId", out var srf) && srf.ValueKind == JsonValueKind.String ? srf.GetString() : null;
 
@@ -653,8 +657,8 @@ public sealed class SceneStage3DLoop(
             foreach (var ds in dShots.EnumerateArray())
             {
                 var sid = ds.TryGetProperty("shotId", out var sIdEl) ? sIdEl.GetString() ?? "s1" : "s1";
-                double sStart = ds.TryGetProperty("startSec", out var st) && st.TryGetDouble(out var std) ? std : 0;
-                double sEnd = ds.TryGetProperty("endSec", out var en) && en.TryGetDouble(out var end) ? end : 5;
+                double sStart = JsonElementNumbers.Read(ds, "startSec", 0);
+                double sEnd = JsonElementNumbers.Read(ds, "endSec", 5);
                 var samples = ds.TryGetProperty("samples", out var smp) && smp.ValueKind == JsonValueKind.Array
                     ? smp.EnumerateArray().ToArray()
                     : [];
@@ -666,7 +670,8 @@ public sealed class SceneStage3DLoop(
                     ? sts.GetString()
                     : null;
                 var contIn = ds.TryGetProperty("continuityIn", out var ciEl) ? ciEl.ToString() : "Cut";
-                double? transDur = ds.TryGetProperty("transitionDurationSec", out var tdEl) && tdEl.TryGetDouble(out var tdd) ? tdd : null;
+                // First shot of a 30s/3×10s plan serializes transitionDurationSec as JSON null.
+                double? transDur = JsonElementNumbers.ReadNullable(ds, "transitionDurationSec");
 
                 verifiedCameras.Add(new SceneVerifiedCameraShot(
                     sid,
@@ -676,13 +681,13 @@ public sealed class SceneStage3DLoop(
                     ds.TryGetProperty("angle", out var ag) ? ag.ToString() : "EyeLevel",
                     ds.TryGetProperty("movement", out var mv) ? mv.ToString() : "DollyIn",
                     ds.TryGetProperty("framingMode", out var fm) ? fm.ToString() : "SubjectTrack",
-                    midS.ValueKind == JsonValueKind.Object && midS.TryGetProperty("lensMm", out var ln) && ln.TryGetDouble(out var lnd) ? lnd : 35.0,
+                    midS.ValueKind == JsonValueKind.Object ? JsonElementNumbers.Read(midS, "lensMm", 35.0) : 35.0,
                     firstS.ValueKind == JsonValueKind.Object ? ReadVec3(firstS, "cameraPosition", new(0, 1.5, 4)) : new(0, 1.5, 4),
                     firstS.ValueKind == JsonValueKind.Object ? ReadVec3(firstS, "cameraLookAt", new(0, 1.2, 0)) : new(0, 1.2, 0),
                     lastS.ValueKind == JsonValueKind.Object ? ReadVec3(lastS, "cameraPosition", new(0, 1.5, 3)) : new(0, 1.5, 3),
                     lastS.ValueKind == JsonValueKind.Object ? ReadVec3(lastS, "cameraLookAt", new(0, 1.2, 0)) : new(0, 1.2, 0),
-                    midS.ValueKind == JsonValueKind.Object && midS.TryGetProperty("pitchDeg", out var pd) && pd.TryGetDouble(out var pdd) ? pdd : 0,
-                    midS.ValueKind == JsonValueKind.Object && midS.TryGetProperty("azimuthDeg", out var ad) && ad.TryGetDouble(out var add) ? add : 0,
+                    midS.ValueKind == JsonValueKind.Object ? JsonElementNumbers.Read(midS, "pitchDeg", 0) : 0,
+                    midS.ValueKind == JsonValueKind.Object ? JsonElementNumbers.Read(midS, "azimuthDeg", 0) : 0,
                     ds.TryGetProperty("targetEntityId", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null,
                     ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : "",
                     contIn,
@@ -700,8 +705,8 @@ public sealed class SceneStage3DLoop(
         {
             foreach (var ac in acArr.EnumerateArray())
             {
-                double aStart = ac.TryGetProperty("startSec", out var asEl) && asEl.TryGetDouble(out var asd) ? asd : 0;
-                double aEnd = ac.TryGetProperty("endSec", out var aeEl) && aeEl.TryGetDouble(out var aed) ? aed : aStart;
+                double aStart = JsonElementNumbers.Read(ac, "startSec", 0);
+                double aEnd = JsonElementNumbers.Read(ac, "endSec", aStart);
                 var actor = ResolveEntityLabel(ac.TryGetProperty("entityId", out var aeId) ? aeId.GetString() : null);
                 var action = ac.TryGetProperty("action", out var actEl) ? actEl.ToString() : "WalkTo";
                 var span = ac.TryGetProperty("promptSpan", out var spEl) && spEl.ValueKind == JsonValueKind.String ? spEl.GetString() : null;
@@ -724,8 +729,8 @@ public sealed class SceneStage3DLoop(
         {
             foreach (var sc in soundArrEl.EnumerateArray())
             {
-                double scStart = sc.TryGetProperty("startSec", out var scs) && scs.TryGetDouble(out var scsd) ? scsd : 0;
-                double scEnd = sc.TryGetProperty("endSec", out var sce) && sce.TryGetDouble(out var sced) ? sced : scStart;
+                double scStart = JsonElementNumbers.Read(sc, "startSec", 0);
+                double scEnd = JsonElementNumbers.Read(sc, "endSec", scStart);
                 var kind = sc.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "foley" : "foley";
                 var desc = sc.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
                 if (!string.IsNullOrWhiteSpace(desc))
@@ -733,7 +738,7 @@ public sealed class SceneStage3DLoop(
             }
         }
 
-        double durationSec = doc.TryGetProperty("durationSec", out var durEl) && durEl.TryGetDouble(out var durD) ? durD : 10.0;
+        double durationSec = JsonElementNumbers.Read(doc, "durationSec", 10.0);
         var shotKey = !string.IsNullOrWhiteSpace(state.Input.ShotId) ? state.Input.ShotId! : $"stage_{state.CurrentStageId}";
         await memory.SaveShotStagingAsync(run.WorkspaceId, new SceneShotStaging(
             run.WorkspaceId,
@@ -773,9 +778,9 @@ public sealed class SceneStage3DLoop(
     {
         if (!parent.TryGetProperty(prop, out var v) || v.ValueKind != JsonValueKind.Object)
             return fallback;
-        double x = v.TryGetProperty("x", out var xe) && xe.TryGetDouble(out var xd) ? xd : fallback.X;
-        double y = v.TryGetProperty("y", out var ye) && ye.TryGetDouble(out var yd) ? yd : fallback.Y;
-        double z = v.TryGetProperty("z", out var ze) && ze.TryGetDouble(out var zd) ? zd : fallback.Z;
+        double x = JsonElementNumbers.Read(v, "x", fallback.X);
+        double y = JsonElementNumbers.Read(v, "y", fallback.Y);
+        double z = JsonElementNumbers.Read(v, "z", fallback.Z);
         return new SceneVec3(x, y, z);
     }
 

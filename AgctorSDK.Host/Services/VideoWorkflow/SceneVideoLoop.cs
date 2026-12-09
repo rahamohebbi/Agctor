@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Core.Utils;
 using AgctorSDK.Core.Workflows;
 using Microsoft.Extensions.Options;
 
@@ -1534,8 +1535,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 if (stageJson is { ValueKind: System.Text.Json.JsonValueKind.Object } sObj)
                 {
                     var doc = sObj.TryGetProperty("document", out var dEl) && dEl.ValueKind == System.Text.Json.JsonValueKind.Object ? dEl : sObj;
-                    int rev = sObj.TryGetProperty("revision", out var rEl) && rEl.TryGetInt32(out var rv) ? rv : 1;
-                    double dur = doc.TryGetProperty("durationSec", out var durEl) && durEl.TryGetDouble(out var dd) ? dd : 10.0;
+                    int rev = JsonElementNumbers.ReadInt(sObj, "revision", 1);
+                    double dur = JsonElementNumbers.Read(doc, "durationSec", 10.0);
                     var cams = new List<SceneVerifiedCameraShot>();
                     if (diagBundle.Diagnostics.ValueKind == System.Text.Json.JsonValueKind.Object &&
                         diagBundle.Diagnostics.TryGetProperty("shots", out var dShots) && dShots.ValueKind == System.Text.Json.JsonValueKind.Array)
@@ -1544,8 +1545,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         {
                             cams.Add(new SceneVerifiedCameraShot(
                                 ds.TryGetProperty("shotId", out var sid) ? sid.GetString() ?? "s1" : "s1",
-                                ds.TryGetProperty("startSec", out var st) && st.TryGetDouble(out var std) ? std : 0,
-                                ds.TryGetProperty("endSec", out var en) && en.TryGetDouble(out var end) ? end : dur,
+                                JsonElementNumbers.Read(ds, "startSec", 0),
+                                JsonElementNumbers.Read(ds, "endSec", dur),
                                 ds.TryGetProperty("shotSize", out var sz) ? sz.ToString() : "MS",
                                 ds.TryGetProperty("angle", out var ag) ? ag.ToString() : "EyeLevel",
                                 ds.TryGetProperty("movement", out var mv) ? mv.ToString() : "DollyIn",
@@ -1556,7 +1557,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                                 ds.TryGetProperty("targetEntityId", out var tid) && tid.ValueKind == System.Text.Json.JsonValueKind.String ? tid.GetString() : null,
                                 ds.TryGetProperty("measuredMotionDirection", out var mmd) ? mmd.GetString() ?? "" : "",
                                 ds.TryGetProperty("continuityIn", out var ci) ? ci.ToString() : "Cut",
-                                ds.TryGetProperty("transitionDurationSec", out var td) && td.TryGetDouble(out var tdd) ? tdd : null,
+                                JsonElementNumbers.ReadNullable(ds, "transitionDurationSec"),
                                 ds.TryGetProperty("screenTrajectorySummary", out var sts) && sts.ValueKind == System.Text.Json.JsonValueKind.String ? sts.GetString() : null));
                         }
                     }
