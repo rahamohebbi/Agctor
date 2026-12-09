@@ -47,7 +47,8 @@ public sealed class RemoteA2AActor : IActor
                 AgentCardUrl = new Uri(cardUrl),
                 Text = envelope.Payload?.ToString() ?? string.Empty,
                 SkillId = ReadSkill(envelope),
-                TraceId = envelope.Headers.TryGetValue(AgctorA2AHeaders.TraceId, out var trace) ? trace : null,
+                TraceId = HeaderOrNull(envelope, AgctorA2AHeaders.TraceId),
+                TraceParent = HeaderOrNull(envelope, AgctorA2AHeaders.TraceParent),
                 Timeout = ReadTimeout(envelope)
             };
 
@@ -77,6 +78,9 @@ public sealed class RemoteA2AActor : IActor
 
         return envelope.Headers.TryGetValue(AgctorA2AHeaders.SkillId, out var header) ? header : null;
     }
+
+    private static string? HeaderOrNull(IMessageEnvelope envelope, string name)
+        => envelope.Headers.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
 
     private static TimeSpan? ReadTimeout(IMessageEnvelope envelope)
     {

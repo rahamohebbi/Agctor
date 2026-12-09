@@ -63,6 +63,7 @@ public sealed class AgctorA2ACall
     public required string Text { get; init; }
     public string? SkillId { get; init; }
     public string? TraceId { get; init; }
+    public string? TraceParent { get; init; }
     public TimeSpan? Timeout { get; init; }
 }
 

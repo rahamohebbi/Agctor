@@ -147,10 +147,8 @@ public sealed class AgctorA2AClient : IAgctorA2AClient
                 }
             })
         };
-        if (!string.IsNullOrWhiteSpace(call.TraceId))
-        {
-            message.Headers.TryAddWithoutValidation(AgctorA2AHeaders.TraceId, call.TraceId);
-        }
+        AddTrace(message, AgctorA2AHeaders.TraceId, call.TraceId);
+        AddTrace(message, AgctorA2AHeaders.TraceParent, call.TraceParent);
 
         try
         {
@@ -188,6 +186,14 @@ public sealed class AgctorA2AClient : IAgctorA2AClient
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         return document.RootElement.Clone();
+    }
+
+    private static void AddTrace(HttpRequestMessage message, string name, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            message.Headers.TryAddWithoutValidation(name, value);
+        }
     }
 
     private static Uri CardUri(Uri agentCardUrl)
