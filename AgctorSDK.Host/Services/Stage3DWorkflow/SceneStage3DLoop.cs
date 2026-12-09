@@ -377,7 +377,7 @@ public sealed class SceneStage3DLoop(
                     if (run.Phase == "cinematography")
                     {
                         state.GuidanceNote = AppendGuidance(state.GuidanceNote,
-                            "REQUIRED camera repair: continuityIn=Blend on every shot after the first (transitionDurationSec>=1.4); framingMode=SubjectTrack; Follow the moving subject; keep azimuthOffsetDeg within 42° of the previous shot so the camera cannot jump tens of meters between shots 2-3.");
+                            "REQUIRED camera repair: continuityIn=Blend on every shot after the first (transitionDurationSec>=1.4); framingMode=SubjectTrack; Follow or Z-axis DollyIn (azimuthOffsetDeg between -12 and 12); EyeLevel/LowAngle pitchOffsetDeg<=12 and heightOffsetMeters<=0.3 (never 69–79° top-down); keep the projection wall AgainstWall North in frame.");
                         if (critique.ConcreteFixes.Count > 0)
                             state.GuidanceNote = AppendGuidance(state.GuidanceNote, string.Join(" ", critique.ConcreteFixes.Take(3)));
                     }

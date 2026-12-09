@@ -205,7 +205,7 @@ internal static partial class Stage3DOllamaHelper
         var defaultStartCam = hasLayoutRef
             ? "ArchitecturalLock symmetrical room framing matching the attached layout reference."
             : camPosInferred
-                ? "Inferred SubjectTrack three-quarter start (Follow the moving subject, rule-of-thirds lead room u=0.38/0.62) so she stays framed while walking — never ArchitecturalLock on a moving actor."
+                ? "Inferred SubjectTrack start on the Z-axis (DollyIn azimuthOffsetDeg≈0, or Follow with |azimuth|<=18). Eye-level/heroic close-ups stay under 16° pitch. Keep any projection wall AgainstWall North in frame."
                 : "Honor the creator's requested camera angle and framing directly.";
 
         var defaultTrans = camTransInferred
@@ -612,7 +612,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         FINAL GOAL: Place every 3D object with physical accuracy and choreograph compelling, natural character animation ("actionClips") so an AI Video generator can follow the 3D render accurately.
         RULES:
         1. TABLETOP CONTACTS: NEVER leave mugs, laptops, lamps, bowls, or bottles on the floor — attach them with "spatial": { "relation": "OnSurface", "anchorEntityId": "<table_or_desk_id>", "surfaceU": 0.0, "surfaceV": 0.2 } and "initialSurfaceEntityId": "<table_or_desk_id>".
-        2. ROOM LAYOUT: Place wall furniture with "spatial": { "relation": "AgainstWall", "wall": "North|South|East|West", "alongWallNormalized": 0.0, "wallGapMeters": 0.25 } and companion seating with "spatial": { "relation": "Beside", "anchorEntityId": "<table_id>", "side": "Left|Right|Front|Back", "distanceMeters": 0.16, "facingEntityId": "<table_id>" }.
+        2. ROOM LAYOUT: Place wall furniture with "spatial": { "relation": "AgainstWall", "wall": "North|South|East|West", "alongWallNormalized": 0.0, "wallGapMeters": 0.25 } and companion seating with "spatial": { "relation": "Beside", "anchorEntityId": "<table_id>", "side": "Left|Right|Front|Back", "distanceMeters": 0.16, "facingEntityId": "<table_id>" }. Projection walls / cinema screens go AgainstWall North (NOT OnSurface on a desk) at ~2.8m wide so a Z-axis dolly keeps them in frame.
         3. FILL INCOMPLETE ANIMATION GAPS: If the creator's prompt gives incomplete movement details, choreograph an impressive multi-beat performance across [0, durationSec] (e.g. purposeful WalkTo/SneakTo entrance -> PickUp/PlaceOn/Sit/Gesture interaction -> expressive closing hold) with clear unobstructed sightlines to the camera.
         4. VIEWPORT ANNOTATIONS: Honor any supplied 3D viewport pins/arrows via "placementHint": "explicit" + "initialPosition" or actionClip "targetPosition".
         Supported actions: Idle, WalkTo, SneakTo, RunTo, JumpTo, FlyTo, GlideTo, DriveTo, TurnToward, Sit, PickUp, PlaceOn, Gesture, Reach, Fall.
@@ -704,6 +704,24 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         {
             var shape = ent["shape"]?.GetValue<string>() ?? "";
             var kind = ent["kind"]?.GetValue<string>() ?? "";
+            var name = ent["name"]?.GetValue<string>() ?? ent["id"]?.GetValue<string>() ?? "";
+            bool projectionWall = name.Contains("projection", StringComparison.OrdinalIgnoreCase)
+                || (shape.Equals("Screen", StringComparison.OrdinalIgnoreCase)
+                    && (kind is "Furniture" or "Landmark"
+                        || name.Contains("wall", StringComparison.OrdinalIgnoreCase)));
+            if (projectionWall)
+            {
+                if (kind == "Prop") ent["kind"] = "Furniture";
+                ent["initialSurfaceEntityId"] = null;
+                ent["spatial"] = new JsonObject
+                {
+                    ["relation"] = "AgainstWall",
+                    ["wall"] = "North",
+                    ["alongWallNormalized"] = 0.0,
+                    ["wallGapMeters"] = 0.12
+                };
+                continue;
+            }
             if (shape is "Table" or "Desk" or "Counter" or "KitchenIsland")
             {
                 primaryTableId ??= ent["id"]?.GetValue<string>();
@@ -756,6 +774,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
                     };
                 }
                 else if (shape is "Mug" or "Laptop" or "Lamp" or "Bottle" or "Bowl" or "Screen" &&
+                         !(ent["name"]?.GetValue<string>() ?? "").Contains("projection", StringComparison.OrdinalIgnoreCase) &&
                          ent["spatial"] == null &&
                          ent["initialSurfaceEntityId"] == null &&
                          ent["initialHolderEntityId"] == null)
@@ -876,12 +895,15 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         FINAL GOAL: Design 6-DOF camera framing and smooth camera transitions that look breathtaking AND give an AI Video diffusion model clean, continuous 3D parallax and unmistakable subject framing!
         CRITICAL CINEMATOGRAPHY RULES:
         1. UNKNOWN STARTING CAMERA POSITION (when creativeBrief.cameraPositionWasInferred is true):
-           - Use "framingMode": "SubjectTrack" (NOT ArchitecturalLock, NOT a frozen ScreenSpaceCompose lock) whenever the actor walks/runs. Choose a three-quarter key-side start ("azimuthOffsetDeg": 24 to 36 when she moves right, or -24 to -36 when she moves left) with optional lead room ("targetScreenU": 0.38 or 0.62, "targetScreenV": 0.38).
+           - Use "framingMode": "SubjectTrack" (NOT ArchitecturalLock, NOT a frozen ScreenSpaceCompose lock) whenever the actor walks/runs.
+           - DollyIn MUST use azimuthOffsetDeg between -12 and 12 (true world-Z push-in). Do not truck sideways.
+           - Follow may use a mild ±18 three-quarter. Never HighAngle/Overhead unless the creator asked. Eye-level and heroic close-ups: pitchOffsetDeg <= 12, heightOffsetMeters <= 0.3 (69–79° top-down is a fail).
+           - Keep any projection wall / Screen in frame (place it AgainstWall North behind the subject).
         2. UNKNOWN CAMERA TRANSITION (when creativeBrief.cameraTransitionWasInferred is true):
            - NEVER output Static unless the creator asked for locked-off, and NEVER "continuityIn": "Cut" inside an AI-Video clip.
            - EVERY shot after the first MUST be "continuityIn": "Blend" with "transitionDurationSec" >= 1.4. Keep each shot's azimuthOffsetDeg within 42 degrees of the previous shot — opposite-side 180° flips cause 20m+ camera jumps (the #1 critic failure).
-           - When the subject is moving, set "movement": "Follow" (or DollyIn on the same azimuth). Do not reverse camera side between consecutive shots.
-           - For durations >= 6.5s: Shot 1 Follow/WS SubjectTrack -> Shot 2 Blend MCU SubjectTrack on the SAME camera side.
+           - When the subject is moving, set "movement": "Follow" (or DollyIn on the same Z-axis azimuth). Do not reverse camera side between consecutive shots.
+           - For durations >= 6.5s: Shot 1 DollyIn or Follow / WS SubjectTrack -> Shot 2 Blend MCU SubjectTrack on the SAME camera side.
            - For shorter durations: 1 continuous SubjectTrack Follow or DollyIn.
         3. EXPLICIT CREATOR / REFERENCE LOCK:
            - Layout reference images may use "ArchitecturalLock" ONLY while the subject is stationary. If she walks, switch to SubjectTrack.
@@ -1062,6 +1084,43 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             }
         }
 
+        bool explicitHigh = prompt.Contains("high angle", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("overhead", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("bird", StringComparison.OrdinalIgnoreCase);
+        bool explicitLow = prompt.Contains("low angle", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("heroic", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var shot in result.OfType<JsonObject>())
+        {
+            var angle = shot["angle"]?.GetValue<string>() ?? "EyeLevel";
+            if (!explicitHigh && (angle.Equals("HighAngle", StringComparison.OrdinalIgnoreCase) || angle.Equals("Overhead", StringComparison.OrdinalIgnoreCase)))
+                shot["angle"] = explicitLow ? "LowAngle" : "EyeLevel";
+
+            double pitch = ReadNum(shot["pitchOffsetDeg"], 0);
+            double height = ReadNum(shot["heightOffsetMeters"], 0);
+            if (!explicitHigh)
+            {
+                if (pitch > 16) shot["pitchOffsetDeg"] = explicitLow ? -12.0 : 4.0;
+                if (height > 0.35) shot["heightOffsetMeters"] = 0.2;
+            }
+
+            var move = shot["movement"]?.GetValue<string>() ?? "";
+            if (move.Equals("DollyIn", StringComparison.OrdinalIgnoreCase))
+                shot["azimuthOffsetDeg"] = Math.Clamp(ReadNum(shot["azimuthOffsetDeg"], 0), -18, 18);
+        }
+
+        for (int i = 1; i < result.Count; i++)
+        {
+            if (result[i] is not JsonObject shot || result[i - 1] is not JsonObject prev) continue;
+            double prevAz = ReadNum(prev["azimuthOffsetDeg"], 0);
+            double az = ReadNum(shot["azimuthOffsetDeg"], prevAz);
+            double delta = az - prevAz;
+            while (delta > 180) delta -= 360;
+            while (delta < -180) delta += 360;
+            if (Math.Abs(delta) > 42)
+                shot["azimuthOffsetDeg"] = prevAz + Math.Clamp(delta, -42, 42);
+        }
+
         return result;
     }
 
@@ -1121,7 +1180,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                     ["framingMode"] = layoutLock ? "ArchitecturalLock" : "SubjectTrack",
                     ["targetScreenU"] = layoutLock ? null : 0.38,
                     ["targetScreenV"] = layoutLock ? null : 0.38,
-                    ["azimuthOffsetDeg"] = layoutLock ? 0.0 : 24.0,
+                    ["azimuthOffsetDeg"] = 0.0,
                     ["lensMm"] = layoutLock ? 28.0 : 35.0,
                     ["targetEntityId"] = actorId
                 }
@@ -1186,6 +1245,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         - Are object placement, tabletop surface contacts, and room proportions physically clean?
         - Is the starting camera position well-composed (clear subject silhouette, no obstacle blocking the actor, rule-of-thirds or requested framing) and is the camera transition smooth (no abrupt unrequested jump cuts, 20m+ shot-to-shot camera jumps, or dead unmotivated static camera)?
         - While the subject walks, is she still framed (framingMode=SubjectTrack + Follow)? Fail the stage if telemetry shows camera jumped between shots or the subject left the viewport.
+        - Eye-level and heroic close-ups must NOT be top-down (pitch > 22° or 69–79°). Fail on pitch_too_steep. DollyIn must move on world Z, not truck. A projection wall / Screen must stay in frame (AgainstWall North).
         If any real defect exists, set "passed": false, pick the single primary "targetAgent" responsible ("Set & Asset Architect" for room dimensions/openings/missing props/shapes, "Spatial Blocking agent" for object positions/surfaces/actor paths, or "Cinematographer" for camera angle/framingMode/lens/distance/movement/transition), and give specific numeric/relational "concreteFixes".
         Return ONLY valid JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "rootCauseExplanation": string }.
         """;
@@ -1258,7 +1318,11 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                         issues.Add(msg);
                     bool continuityFail = sev == "error"
                         || msg.Contains("jumped", StringComparison.OrdinalIgnoreCase)
-                        || msg.Contains("outside the viewport", StringComparison.OrdinalIgnoreCase);
+                        || msg.Contains("outside the viewport", StringComparison.OrdinalIgnoreCase)
+                        || msg.Contains("pitch", StringComparison.OrdinalIgnoreCase)
+                        || msg.Contains("top-down", StringComparison.OrdinalIgnoreCase)
+                        || msg.Contains("projection", StringComparison.OrdinalIgnoreCase)
+                        || msg.Contains("dolly", StringComparison.OrdinalIgnoreCase);
                     if (continuityFail)
                     {
                         llmPassed = false;
