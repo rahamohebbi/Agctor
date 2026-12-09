@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.Stage3DWorkflow;
 
@@ -64,7 +65,8 @@ public sealed record Stage3DCritiqueReport(
     IReadOnlyList<string> Issues,
     IReadOnlyList<string> ConcreteFixes,
     string? RootCauseExplanation = null,
-    string? ModelUsed = null);
+    string? ModelUsed = null,
+    IReadOnlyList<Stage3DRepairFinding>? Findings = null);
 
 /// <summary>
 /// Shared collaborative director treatment synthesized from the creator's prompt (even when incomplete).
@@ -107,6 +109,10 @@ public sealed class SceneStage3DState
     /// <summary>True once Attempt 1 fails critic review so UI surfaces the non-blocking Intervene control.</summary>
     public bool CanIntervene { get; set; }
     public string? FailureExplanation { get; set; }
+    /// <summary>Typed critic findings the 3D Director last dispatched to a specialist mailbox.</summary>
+    public List<Stage3DRepairFinding> PendingRepairs { get; set; } = [];
+    public int SelfHealPasses { get; set; }
+    public string? LastRepairSignature { get; set; }
 
     // Loop-prevention guards (mirrors SceneVideoState hardening)
     public List<string> RecentPhaseKeys { get; set; } = [];

@@ -6,8 +6,8 @@ namespace AgctorSDK.Core.Workflows;
 
 /// <summary>
 /// Role boundaries for the independent 3D Stage multi-agent graph (scene-stage-3d).
-/// 3D Director coordinates, triages critic reports, enforces the 3-attempt budget, and handles
-/// creator interventions / cross-graph handoffs — never calling specialist tools directly.
+/// 3D Director coordinates, turns critic findings into specialist repair orders, self-heals
+/// camera/wall issues, and only pauses the creator when repairs are stuck — never calling specialist tools directly.
 /// </summary>
 public static class SceneStage3DRoles
 {
