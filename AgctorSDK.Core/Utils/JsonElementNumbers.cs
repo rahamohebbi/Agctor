@@ -3,49 +3,21 @@ using System.Text.Json;
 namespace AgctorSDK.Core.Utils;
 
 /// <summary>
-/// <see cref="JsonElement.TryGetDouble"/> / <see cref="JsonElement.GetInt32"/> throw
-/// <see cref="InvalidOperationException"/> when <see cref="JsonValueKind"/> is Null:
-/// "requires an element of type 'Number', but the target element has type 'Null'".
-/// 3D Director commit reads diagnostics/document numbers (transitionDurationSec, durationSec,
-/// startSec/endSec, camera lens/pitch) that specialists serialize as JSON null.
+/// Number-shaped helpers used by 3D Director commit. Delegates to
+/// <see cref="JsonElementValues"/> so string/bool/enum/object reads share the same null guards.
 /// </summary>
 public static class JsonElementNumbers
 {
-    public static bool TryDouble(JsonElement el, out double value)
-    {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out value))
-            return true;
-        value = 0;
-        return false;
-    }
+    public static bool TryDouble(JsonElement el, out double value) => JsonElementValues.TryDouble(el, out value);
 
-    public static bool TryInt32(JsonElement el, out int value)
-    {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out value))
-            return true;
-        value = 0;
-        return false;
-    }
+    public static bool TryInt32(JsonElement el, out int value) => JsonElementValues.TryInt32(el, out value);
 
-    /// <summary>Missing, null, or non-number property → <paramref name="fallback"/>.</summary>
-    public static double Read(JsonElement parent, string name, double fallback)
-    {
-        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(name, out var el))
-            return fallback;
-        return TryDouble(el, out var d) ? d : fallback;
-    }
+    public static double Read(JsonElement parent, string name, double fallback) =>
+        JsonElementValues.Read(parent, name, fallback);
 
-    public static double? ReadNullable(JsonElement parent, string name)
-    {
-        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(name, out var el))
-            return null;
-        return TryDouble(el, out var d) ? d : null;
-    }
+    public static double? ReadNullable(JsonElement parent, string name) =>
+        JsonElementValues.ReadNullable(parent, name);
 
-    public static int ReadInt(JsonElement parent, string name, int fallback)
-    {
-        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(name, out var el))
-            return fallback;
-        return TryInt32(el, out var i) ? i : fallback;
-    }
+    public static int ReadInt(JsonElement parent, string name, int fallback) =>
+        JsonElementValues.ReadInt(parent, name, fallback);
 }

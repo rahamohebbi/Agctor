@@ -64,4 +64,54 @@ public sealed class JsonElementNumbersTests
         Assert.True(JsonElementNumbers.TryDouble(doc.RootElement, out var d));
         Assert.Equal(30, d);
     }
+
+    [Fact]
+    public void GetBoolean_OnJsonNull_Throws()
+    {
+        using var doc = JsonDocument.Parse("""{"autoDuration":null}""");
+        var el = doc.RootElement.GetProperty("autoDuration");
+        var ex = Assert.Throws<InvalidOperationException>(() => el.GetBoolean());
+        Assert.Contains("Null", ex.Message);
+    }
+
+    [Fact]
+    public void TryGetProperty_OnJsonNullParent_Throws()
+    {
+        using var doc = JsonDocument.Parse("""{"set":null}""");
+        var set = doc.RootElement.GetProperty("set");
+        Assert.Equal(JsonValueKind.Null, set.ValueKind);
+        Assert.Throws<InvalidOperationException>(() => set.TryGetProperty("width", out _));
+    }
+
+    [Fact]
+    public void ReadStringBoolEnumAndNested_NullsUseFallbacks()
+    {
+        using var doc = JsonDocument.Parse("""
+            {
+              "title": null,
+              "autoDuration": null,
+              "kind": null,
+              "set": null,
+              "scale": { "x": null, "y": 1.75, "z": null },
+              "shots": [ null, { "shotId": null, "shotSize": null, "locked": null } ]
+            }
+            """);
+        var root = doc.RootElement;
+        Assert.Equal("Untitled", JsonElementValues.ReadString(root, "title", "Untitled"));
+        Assert.False(JsonElementValues.ReadBool(root, "autoDuration", false));
+        Assert.Equal(TestKind.Prop, JsonElementValues.ReadEnum(root, "kind", TestKind.Prop));
+        Assert.False(JsonElementValues.TryObject(root, "set", out _));
+        Assert.True(JsonElementValues.TryObject(root, "scale", out var scale));
+        Assert.Equal(0, JsonElementValues.Read(scale, "x", 0));
+        Assert.Equal(1.75, JsonElementValues.Read(scale, "y", 0));
+        Assert.Equal(0, JsonElementValues.Read(scale, "z", 0));
+
+        Assert.True(JsonElementValues.TryArray(root, "shots", out var shots));
+        Assert.Equal(JsonValueKind.Null, shots[0].ValueKind);
+        Assert.Equal("s1", JsonElementValues.ReadString(shots[1], "shotId", "s1"));
+        Assert.Equal("MS", JsonElementValues.ReadString(shots[1], "shotSize", "MS"));
+        Assert.False(JsonElementValues.ReadBool(shots[1], "locked", false));
+    }
+
+    private enum TestKind { Prop, Character }
 }

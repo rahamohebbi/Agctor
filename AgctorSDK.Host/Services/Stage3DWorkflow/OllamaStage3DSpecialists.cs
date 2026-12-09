@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Core.Utils;
 using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.Stage3DWorkflow;
@@ -1374,17 +1375,17 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
 
         if (bundle.Diagnostics.ValueKind == JsonValueKind.Object)
         {
-            if (bundle.Diagnostics.TryGetProperty("qualityScore", out var qs) && qs.ValueKind == JsonValueKind.Number)
-                detScore = qs.GetInt32();
-            if (bundle.Diagnostics.TryGetProperty("issues", out var issArr) && issArr.ValueKind == JsonValueKind.Array)
+            detScore = JsonElementValues.ReadInt(bundle.Diagnostics, "qualityScore", detScore);
+            if (JsonElementValues.TryArray(bundle.Diagnostics, "issues", out var issArr))
             {
                 foreach (var item in issArr.EnumerateArray())
                 {
-                    var sev = item.TryGetProperty("severity", out var sv) ? sv.GetString() ?? "warning" : "warning";
-                    var target = item.TryGetProperty("targetAgent", out var ta) ? ta.GetString() ?? "Spatial Blocking agent" : "Spatial Blocking agent";
-                    var msg = item.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
-                    var code = item.TryGetProperty("code", out var cEl) ? cEl.GetString() : null;
-                    var shotId = item.TryGetProperty("shotId", out var sEl) ? sEl.GetString() : null;
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var sev = JsonElementValues.ReadString(item, "severity", "warning");
+                    var target = JsonElementValues.ReadString(item, "targetAgent", "Spatial Blocking agent");
+                    var msg = JsonElementValues.ReadString(item, "message");
+                    var code = JsonElementValues.ReadStringOrNull(item, "code");
+                    var shotId = JsonElementValues.ReadStringOrNull(item, "shotId");
                     if (!string.IsNullOrWhiteSpace(msg) || !string.IsNullOrWhiteSpace(code))
                         detIssues.Add((sev, target, msg, code, shotId));
                 }
