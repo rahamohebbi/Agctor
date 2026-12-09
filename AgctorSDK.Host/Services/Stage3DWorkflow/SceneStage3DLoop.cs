@@ -374,6 +374,13 @@ public sealed class SceneStage3DLoop(
                         _ => "cinematography"
                     };
                     var leadIssue = critique.Issues.FirstOrDefault() ?? critique.Summary;
+                    if (run.Phase == "cinematography")
+                    {
+                        state.GuidanceNote = AppendGuidance(state.GuidanceNote,
+                            "REQUIRED camera repair: continuityIn=Blend on every shot after the first (transitionDurationSec>=1.4); framingMode=SubjectTrack; Follow the moving subject; keep azimuthOffsetDeg within 42° of the previous shot so the camera cannot jump tens of meters between shots 2-3.");
+                        if (critique.ConcreteFixes.Count > 0)
+                            state.GuidanceNote = AppendGuidance(state.GuidanceNote, string.Join(" ", critique.ConcreteFixes.Take(3)));
+                    }
                     return $"Attempt {state.Attempt}/{state.MaxAutoIterations} · Routing feedback to {critique.TargetAgent}: {leadIssue}";
                 }
 

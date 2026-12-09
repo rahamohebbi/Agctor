@@ -296,12 +296,152 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         var actionClips = state.DraftDocument.Value.GetProperty("actionClips").EnumerateArray().ToArray();
         Assert.True(actionClips.Length >= 2);
 
-        // Cinematographer replaced unrequested single Static shot with a 2-shot smooth Blend transition & ScreenSpaceCompose rule-of-thirds start
+        // Cinematographer replaced unrequested single Static shot with Blend + SubjectTrack Follow
         state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
         var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
         Assert.Equal(2, shots.Length);
-        Assert.Equal("ScreenSpaceCompose", shots[0].GetProperty("framingMode").GetString());
+        Assert.Equal("SubjectTrack", shots[0].GetProperty("framingMode").GetString());
         Assert.Equal("Blend", shots[1].GetProperty("continuityIn").GetString());
+        Assert.Equal("SubjectTrack", shots[1].GetProperty("framingMode").GetString());
+    }
+
+    [Fact]
+    public async Task Cinematographer_NormalizesOppositeAzimuthCuts_ToBlendSubjectTrack()
+    {
+        var ws = await _memory.CreateAsync("Living Room");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_jump", "Maya walks across the living room toward the window.", WorkspaceId: ws.Id, DurationSeconds: 12.0),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Living Room",
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Living Room",
+                durationSec = 12.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                actionClips = new[] { new { entityId = "maya", startSec = 0, endSec = 10, action = "WalkTo" } },
+                shots = Array.Empty<object>()
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":4,\"shotSize\":\"WS\",\"movement\":\"Static\",\"framingMode\":\"ArchitecturalLock\",\"azimuthOffsetDeg\":0,\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"},{\"id\":\"s2\",\"startSec\":4,\"endSec\":8,\"shotSize\":\"MS\",\"movement\":\"DollyIn\",\"framingMode\":\"ScreenSpaceCompose\",\"azimuthOffsetDeg\":170,\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"},{\"id\":\"s3\",\"startSec\":8,\"endSec\":12,\"shotSize\":\"CU\",\"movement\":\"Static\",\"framingMode\":\"ArchitecturalLock\",\"azimuthOffsetDeg\":-160,\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"}]}"}}
+            """
+        ]));
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Equal(3, shots.Length);
+        Assert.Equal("Blend", shots[1].GetProperty("continuityIn").GetString());
+        Assert.Equal("Blend", shots[2].GetProperty("continuityIn").GetString());
+        Assert.All(shots, s => Assert.Equal("SubjectTrack", s.GetProperty("framingMode").GetString()));
+        Assert.Equal("Follow", shots[0].GetProperty("movement").GetString());
+        Assert.Equal("DollyIn", shots[1].GetProperty("movement").GetString());
+        Assert.Equal("Follow", shots[2].GetProperty("movement").GetString());
+        var az0 = shots[0].GetProperty("azimuthOffsetDeg").GetDouble();
+        var az1 = shots[1].GetProperty("azimuthOffsetDeg").GetDouble();
+        var az2 = shots[2].GetProperty("azimuthOffsetDeg").GetDouble();
+        Assert.True(Math.Abs(az1 - az0) <= 42.1, $"az1={az1} az0={az0}");
+        Assert.True(Math.Abs(az2 - az1) <= 42.1, $"az2={az2} az1={az1}");
+    }
+
+    [Fact]
+    public async Task Cinematographer_PreservesRequestedDollyAndTruck_OnWalkingSubject()
+    {
+        var ws = await _memory.CreateAsync("Living Room");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_dolly", "Maya walks across the living room. Dolly in, then truck right.", WorkspaceId: ws.Id, DurationSeconds: 8.0),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Living Room",
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Living Room",
+                durationSec = 8.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                actionClips = new[] { new { entityId = "maya", startSec = 0, endSec = 8, action = "WalkTo" } },
+                shots = Array.Empty<object>()
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":4,\"shotSize\":\"WS\",\"movement\":\"DollyIn\",\"framingMode\":\"ScreenSpaceCompose\",\"azimuthOffsetDeg\":20,\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"},{\"id\":\"s2\",\"startSec\":4,\"endSec\":8,\"shotSize\":\"MS\",\"movement\":\"TruckRight\",\"framingMode\":\"ArchitecturalLock\",\"azimuthOffsetDeg\":28,\"continuityIn\":\"Cut\",\"targetEntityId\":\"maya\"}]}"}}
+            """
+        ]));
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Equal(2, shots.Length);
+        Assert.Equal("DollyIn", shots[0].GetProperty("movement").GetString());
+        Assert.Equal("TruckRight", shots[1].GetProperty("movement").GetString());
+        Assert.All(shots, s => Assert.Equal("SubjectTrack", s.GetProperty("framingMode").GetString()));
+        Assert.Equal("Blend", shots[1].GetProperty("continuityIn").GetString());
+    }
+
+    [Fact]
+    public async Task Cinematographer_LayoutRefWalking_UsesSubjectTrack()
+    {
+        var ws = await _memory.CreateAsync("Referenced Room");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun(
+                "req_layout_walk",
+                "Maya walks toward the window.",
+                WorkspaceId: ws.Id,
+                DurationSeconds: 10.0,
+                ReferenceImages: [new Stage3DReferenceImage("floorplan.jpg", "Layout")]),
+            Model = "qwen4:35b-a3b",
+            StoryName = "Referenced Room",
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                title = "Referenced Room",
+                durationSec = 10.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                actionClips = new[] { new { entityId = "maya", startSec = 0, endSec = 8, action = "WalkTo" } },
+                shots = Array.Empty<object>()
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+
+        var cinematographer = new OllamaStage3DCinematographer(new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":10,\"shotSize\":\"WS\",\"movement\":\"Static\",\"framingMode\":\"ArchitecturalLock\",\"azimuthOffsetDeg\":0,\"targetEntityId\":\"maya\"}]}"}}
+            """
+        ])));
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var locked = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Single(locked);
+        Assert.Equal("SubjectTrack", locked[0].GetProperty("framingMode").GetString());
+
+        // Fallback synthesizer (no usable LLM shots) must also SubjectTrack a walking layout-ref scene.
+        var fallbackState = new SceneStage3DState
+        {
+            Input = state.Input,
+            Model = state.Model,
+            StoryName = state.StoryName,
+            DraftDocument = state.DraftDocument
+        };
+        fallbackState.DraftDocument = JsonSerializer.SerializeToElement(new
+        {
+            title = "Referenced Room",
+            durationSec = 10.0,
+            entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+            actionClips = new[] { new { entityId = "maya", startSec = 0, endSec = 8, action = "WalkTo" } },
+            shots = Array.Empty<object>()
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var fallback = new OllamaStage3DCinematographer(new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """{"message":{"content":"not-json"}}"""
+        ])));
+        fallbackState.DraftDocument = await fallback.PlanCinematographyAsync(ws, [], fallbackState, CancellationToken.None);
+        var synthesized = fallbackState.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.True(synthesized.Length >= 1);
+        Assert.All(synthesized, s => Assert.Equal("SubjectTrack", s.GetProperty("framingMode").GetString()));
+        Assert.DoesNotContain(synthesized, s => s.GetProperty("framingMode").GetString() == "ArchitecturalLock");
     }
 
     [Fact]

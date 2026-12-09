@@ -205,13 +205,13 @@ internal static partial class Stage3DOllamaHelper
         var defaultStartCam = hasLayoutRef
             ? "ArchitecturalLock symmetrical room framing matching the attached layout reference."
             : camPosInferred
-                ? "Inferred three-quarter key-side starting camera (ScreenSpaceCompose rule-of-thirds lead room u=0.38/0.62, v=0.38) framing both subject silhouette and destination depth."
+                ? "Inferred SubjectTrack three-quarter start (Follow the moving subject, rule-of-thirds lead room u=0.38/0.62) so she stays framed while walking — never ArchitecturalLock on a moving actor."
                 : "Honor the creator's requested camera angle and framing directly.";
 
         var defaultTrans = camTransInferred
-            ? (dur >= 6.5
-                ? "Inferred smooth 2-phase ContinuityIn='Blend' camera transition (establishing 28-35mm tracking move gliding smoothly over ~1.3s into a 45-50mm MCU/MS character payoff — zero hard jump cuts for AI Video coherence)."
-                : "Inferred smooth continuous DollyIn parallax move (intensity 0.85) providing clean 3D depth parallax for AI Video generation.")
+                ? (dur >= 6.5
+                ? "Inferred ContinuityIn='Blend' on every shot after the first (transitionDurationSec >= 1.4). Keep azimuthOffsetDeg within 42° of the previous shot so the camera cannot jump 20m between shots. Shot 1 Follow/WS SubjectTrack, shot 2 Blend into MCU still SubjectTrack."
+                : "Inferred SubjectTrack Follow (or gentle DollyIn) so the subject stays framed; no hard jump cuts.")
             : "Honor the creator's requested camera movement and transition timing.";
 
         var defaultSound = hasSpeech
@@ -876,14 +876,16 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         FINAL GOAL: Design 6-DOF camera framing and smooth camera transitions that look breathtaking AND give an AI Video diffusion model clean, continuous 3D parallax and unmistakable subject framing!
         CRITICAL CINEMATOGRAPHY RULES:
         1. UNKNOWN STARTING CAMERA POSITION (when creativeBrief.cameraPositionWasInferred is true):
-           - Choose a striking three-quarter key-side starting camera position ("azimuthOffsetDeg": 24 to 36 when subject moves right, or -24 to -36 when subject moves left) with Rule-of-Thirds lead room ("framingMode": "ScreenSpaceCompose", "targetScreenU": 0.38 or 0.62, "targetScreenV": 0.38) so BOTH the character and their destination/prop are cleanly visible without occlusion.
+           - Use "framingMode": "SubjectTrack" (NOT ArchitecturalLock, NOT a frozen ScreenSpaceCompose lock) whenever the actor walks/runs. Choose a three-quarter key-side start ("azimuthOffsetDeg": 24 to 36 when she moves right, or -24 to -36 when she moves left) with optional lead room ("targetScreenU": 0.38 or 0.62, "targetScreenV": 0.38).
         2. UNKNOWN CAMERA TRANSITION (when creativeBrief.cameraTransitionWasInferred is true):
-           - NEVER output a dead frozen Static shot unless the creator explicitly requested static/locked-off, and NEVER use jarring hard jump cuts ("continuityIn": "Cut") inside a clip meant for AI Video generation!
-           - For durations >= 6.5s with multi-beat action, design a 2-shot smooth transition: Shot 1 (28-35mm WS/MS tracking/dolly establishing the move) -> Shot 2 ("continuityIn": "Blend", "transitionDurationSec": 1.3, 45-50mm MS/MCU smoothly gliding into the character's interaction or expression).
-           - For shorter durations (< 6.5s), use 1 smooth continuous move ("DollyIn", "TruckLeft", "TruckRight", or gentle "OrbitRight" with "movementIntensity": 0.85).
+           - NEVER output Static unless the creator asked for locked-off, and NEVER "continuityIn": "Cut" inside an AI-Video clip.
+           - EVERY shot after the first MUST be "continuityIn": "Blend" with "transitionDurationSec" >= 1.4. Keep each shot's azimuthOffsetDeg within 42 degrees of the previous shot — opposite-side 180° flips cause 20m+ camera jumps (the #1 critic failure).
+           - When the subject is moving, set "movement": "Follow" (or DollyIn on the same azimuth). Do not reverse camera side between consecutive shots.
+           - For durations >= 6.5s: Shot 1 Follow/WS SubjectTrack -> Shot 2 Blend MCU SubjectTrack on the SAME camera side.
+           - For shorter durations: 1 continuous SubjectTrack Follow or DollyIn.
         3. EXPLICIT CREATOR / REFERENCE LOCK:
-           - If a Layout reference image is attached, use "ArchitecturalLock" to match room perspective.
-           - If the creator requested a specific angle (e.g. LowAngle, HighAngle, Overhead) or movement, honor it accurately!
+           - Layout reference images may use "ArchitecturalLock" ONLY while the subject is stationary. If she walks, switch to SubjectTrack.
+           - Honor requested LowAngle / HighAngle / Overhead / movement names.
         Supported enums:
         - "framingMode": SubjectTrack | ArchitecturalLock | ScreenSpaceCompose | TwoPointSpline
         - "shotSize": EWS | WS | MS | MCU | CU | ECU | OTS | POV | TwoShot
@@ -998,14 +1000,27 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             if (idx > 0 && !explicitHardCut)
             {
                 clone["continuityIn"] = "Blend";
-                clone["transitionDurationSec"] ??= 1.25;
+                clone["transitionDurationSec"] = Math.Max(ReadNum(clone["transitionDurationSec"], 1.4), 1.4);
             }
+
+            if (idx > 0 && result[idx - 1] is JsonObject prev)
+            {
+                double prevAz = ReadNum(prev["azimuthOffsetDeg"], 0);
+                double az = ReadNum(clone["azimuthOffsetDeg"], prevAz);
+                double delta = az - prevAz;
+                while (delta > 180) delta -= 360;
+                while (delta < -180) delta += 360;
+                if (Math.Abs(delta) > 42)
+                    clone["azimuthOffsetDeg"] = prevAz + Math.Clamp(delta, -42, 42);
+            }
+
             idx++;
             result.Add(clone);
         }
 
         // If a 30B LLM emitted 1 plain unmotivated Static shot when neither position nor transition was specified,
-        // upgrade to a smooth parallax move or 2-phase Blend transition!
+        // upgrade to a smooth parallax move or 2-phase Blend transition — do this BEFORE Follow conversion
+        // so a walking actor still gets WS→MCU rather than a single Follow lock.
         if (result.Count == 1 && !explicitTransition && !explicitStatic && !hasLayoutRef)
         {
             var only = (JsonObject)result[0]!;
@@ -1015,21 +1030,62 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                 double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
                 bool hasActions = (draft["actionClips"] as JsonArray)?.Count > 1;
                 if (dur >= 6.5 && hasActions && !explicitPos)
-                    return SynthesizeCinematicDefaultShots(draft, state);
-
-                only["movement"] = "DollyIn";
-                only["movementIntensity"] = 0.85;
-                if (!explicitPos && only["targetScreenU"] == null)
+                    result = SynthesizeCinematicDefaultShots(draft, state);
+                else
                 {
-                    only["framingMode"] = "ScreenSpaceCompose";
-                    only["targetScreenU"] = 0.38;
-                    only["targetScreenV"] = 0.38;
-                    only["azimuthOffsetDeg"] ??= 24.0;
+                    only["movement"] = "DollyIn";
+                    only["movementIntensity"] = 0.85;
+                    if (!explicitPos && only["targetScreenU"] == null)
+                    {
+                        only["framingMode"] = "SubjectTrack";
+                        only["targetScreenU"] = 0.38;
+                        only["targetScreenV"] = 0.38;
+                        only["azimuthOffsetDeg"] ??= 24.0;
+                    }
                 }
             }
         }
 
+        // Walking still needs SubjectTrack (even with a layout still) so she stays framed.
+        // Keep requested Dolly/Truck — only unmotivated Static becomes Follow.
+        if (DraftHasTravel(draft))
+        {
+            foreach (var shot in result.OfType<JsonObject>())
+            {
+                var framing = shot["framingMode"]?.GetValue<string>() ?? "";
+                if (string.Equals(framing, "TwoPointSpline", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                shot["framingMode"] = "SubjectTrack";
+                var move = shot["movement"]?.GetValue<string>() ?? "";
+                if (!explicitStatic && (string.IsNullOrWhiteSpace(move) || move.Equals("Static", StringComparison.OrdinalIgnoreCase)))
+                    shot["movement"] = "Follow";
+            }
+        }
+
         return result;
+    }
+
+    private static bool DraftHasTravel(JsonObject draft) =>
+        (draft["actionClips"] as JsonArray)?.OfType<JsonObject>().Any(c =>
+        {
+            var a = c["action"]?.GetValue<string>() ?? "";
+            return a.Contains("Walk", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Run", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Sneak", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Drive", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Fly", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Glide", StringComparison.OrdinalIgnoreCase);
+        }) == true;
+
+    private static double ReadNum(JsonNode? node, double fallback)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d)) return d;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return l;
+        }
+        return fallback;
     }
 
     private static JsonArray SynthesizeCinematicDefaultShots(JsonObject draft, SceneStage3DState state)
@@ -1044,8 +1100,11 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                         prompt.Contains("low-angle", StringComparison.OrdinalIgnoreCase) ||
                         prompt.Contains("heroic", StringComparison.OrdinalIgnoreCase);
         bool explicitStatic = Stage3DOllamaHelper.HasExplicitStaticCamera(prompt);
+        bool hasTravel = DraftHasTravel(draft);
+        // Layout stills may lock the room only while the subject is stationary.
+        bool layoutLock = hasLayoutRef && !hasTravel && !explicitStatic;
 
-        if (hasLayoutRef || explicitStatic || dur < 6.5)
+        if (layoutLock || explicitStatic || (dur < 6.5 && !hasTravel))
         {
             return new JsonArray
             {
@@ -1054,16 +1113,16 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                     ["id"] = "shot_1",
                     ["startSec"] = 0.0,
                     ["endSec"] = dur,
-                    ["promptSpan"] = hasLayoutRef ? "architectural reference lock" : "three-quarter rule-of-thirds dolly-in",
-                    ["shotSize"] = hasLayoutRef ? "WS" : "MS",
+                    ["promptSpan"] = layoutLock ? "architectural reference lock" : "three-quarter rule-of-thirds dolly-in",
+                    ["shotSize"] = layoutLock ? "WS" : "MS",
                     ["angle"] = lowAngle ? "LowAngle" : "EyeLevel",
                     ["movement"] = explicitStatic ? "Static" : "DollyIn",
                     ["movementIntensity"] = 0.85,
-                    ["framingMode"] = hasLayoutRef ? "ArchitecturalLock" : "ScreenSpaceCompose",
-                    ["targetScreenU"] = hasLayoutRef ? null : 0.38,
-                    ["targetScreenV"] = hasLayoutRef ? null : 0.38,
-                    ["azimuthOffsetDeg"] = hasLayoutRef ? 0.0 : 24.0,
-                    ["lensMm"] = hasLayoutRef ? 28.0 : 35.0,
+                    ["framingMode"] = layoutLock ? "ArchitecturalLock" : "SubjectTrack",
+                    ["targetScreenU"] = layoutLock ? null : 0.38,
+                    ["targetScreenV"] = layoutLock ? null : 0.38,
+                    ["azimuthOffsetDeg"] = layoutLock ? 0.0 : 24.0,
+                    ["lensMm"] = layoutLock ? 28.0 : 35.0,
                     ["targetEntityId"] = actorId
                 }
             };
@@ -1080,10 +1139,10 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                 ["promptSpan"] = "establishing three-quarter tracking frame with lead room",
                 ["shotSize"] = "WS",
                 ["angle"] = lowAngle ? "LowAngle" : "EyeLevel",
-                ["movement"] = "DollyIn",
-                ["movementIntensity"] = 0.85,
-                ["framingMode"] = "ScreenSpaceCompose",
-                ["targetScreenU"] = 0.60,
+                    ["movement"] = "Follow",
+                    ["movementIntensity"] = 0.85,
+                    ["framingMode"] = "SubjectTrack",
+                    ["targetScreenU"] = 0.60,
                 ["targetScreenV"] = 0.40,
                 ["azimuthOffsetDeg"] = -26.0,
                 ["lensMm"] = 28.0,
@@ -1099,16 +1158,16 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                 ["promptSpan"] = "smooth continuous blend transition into character medium close-up",
                 ["shotSize"] = "MCU",
                 ["angle"] = "EyeLevel",
-                ["movement"] = "DollyIn",
-                ["movementIntensity"] = 0.70,
-                ["framingMode"] = "ScreenSpaceCompose",
-                ["targetScreenU"] = 0.44,
+                    ["movement"] = "Follow",
+                    ["movementIntensity"] = 0.70,
+                    ["framingMode"] = "SubjectTrack",
+                    ["targetScreenU"] = 0.44,
                 ["targetScreenV"] = 0.38,
                 ["azimuthOffsetDeg"] = -12.0,
                 ["lensMm"] = 50.0,
                 ["targetEntityId"] = actorId,
                 ["continuityIn"] = "Blend",
-                ["transitionDurationSec"] = 1.3
+                ["transitionDurationSec"] = 1.4
             }
         };
     }
@@ -1125,7 +1184,8 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         EVALUATION CRITERIA (BOTH CREATOR INTENT & AI-VIDEO USEFULNESS):
         - Does the 3D scene capture the creator's movie scenario and emotional intention (filling missing props/actions sensibly when the prompt was sparse)?
         - Are object placement, tabletop surface contacts, and room proportions physically clean?
-        - Is the starting camera position well-composed (clear subject silhouette, no obstacle blocking the actor, rule-of-thirds or requested framing) and is the camera transition smooth (no abrupt unrequested jump cuts or dead unmotivated static camera)?
+        - Is the starting camera position well-composed (clear subject silhouette, no obstacle blocking the actor, rule-of-thirds or requested framing) and is the camera transition smooth (no abrupt unrequested jump cuts, 20m+ shot-to-shot camera jumps, or dead unmotivated static camera)?
+        - While the subject walks, is she still framed (framingMode=SubjectTrack + Follow)? Fail the stage if telemetry shows camera jumped between shots or the subject left the viewport.
         If any real defect exists, set "passed": false, pick the single primary "targetAgent" responsible ("Set & Asset Architect" for room dimensions/openings/missing props/shapes, "Spatial Blocking agent" for object positions/surfaces/actor paths, or "Cinematographer" for camera angle/framingMode/lens/distance/movement/transition), and give specific numeric/relational "concreteFixes".
         Return ONLY valid JSON: { "passed": boolean, "score": integer (0..100), "targetAgent": "Set & Asset Architect"|"Spatial Blocking agent"|"Cinematographer", "summary": string, "issues": [string], "concreteFixes": [string], "rootCauseExplanation": string }.
         """;
@@ -1196,7 +1256,10 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                 {
                     if (!issues.Any(i => i.Contains(msg[..Math.Min(24, msg.Length)], StringComparison.OrdinalIgnoreCase)))
                         issues.Add(msg);
-                    if (sev == "error")
+                    bool continuityFail = sev == "error"
+                        || msg.Contains("jumped", StringComparison.OrdinalIgnoreCase)
+                        || msg.Contains("outside the viewport", StringComparison.OrdinalIgnoreCase);
+                    if (continuityFail)
                     {
                         llmPassed = false;
                         llmScore = Math.Min(llmScore, 68);
