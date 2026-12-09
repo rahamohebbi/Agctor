@@ -26,7 +26,7 @@ public sealed class HttpCynelo3DClient(
         using var http = clients.CreateClient("Cynelo3DStage");
         using var res = await http.GetAsync($"{baseUrl}/api/stages/{Uri.EscapeDataString(stageId)}", ct);
         if (res.StatusCode == HttpStatusCode.NotFound) return null;
-        res.EnsureSuccessStatusCode();
+        await EnsureCynelo3DSuccess(res, res.RequestMessage?.RequestUri?.ToString() ?? baseUrl, ct);
         return await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, ct);
     }
 
@@ -69,16 +69,16 @@ public sealed class HttpCynelo3DClient(
 
         using var http = clients.CreateClient("Cynelo3DStage");
         using var res = await http.PostAsJsonAsync(url, payload, WebJson, ct);
-        res.EnsureSuccessStatusCode();
-        var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, ct);
+        await EnsureCynelo3DSuccess(res, url, ct);
+        var body = await ReadObjectAsync(res, url, ct);
 
-        var id = body.GetProperty("id").GetString()!;
-        var rev = body.GetProperty("revision").GetInt32();
+        var id = RequiredString(body, "id", url);
+        var rev = body.TryGetProperty("revision", out var revEl) && revEl.TryGetInt32(out var rv) ? rv : 1;
         var glbUrl = body.TryGetProperty("glbUrl", out var g) && g.ValueKind == JsonValueKind.String
             ? g.GetString() ?? $"/api/stages/{id}/model.glb?rev={rev}"
             : $"/api/stages/{id}/model.glb?rev={rev}";
-        var docOut = body.GetProperty("document");
-        var timelineOut = body.GetProperty("timeline");
+        var docOut = RequiredProperty(body, "document", url);
+        var timelineOut = RequiredProperty(body, "timeline", url);
         var diagnosticsOut = body.TryGetProperty("diagnostics", out var d) ? d : default;
 
         return new Cynelo3DCompileOutcome(id, rev, glbUrl, docOut.Clone(), timelineOut.Clone(), diagnosticsOut.Clone());
@@ -91,11 +91,11 @@ public sealed class HttpCynelo3DClient(
         CancellationToken ct)
     {
         var baseUrl = ResolveBaseUrl(baseUrlOverride);
-        var query = includeSnapshots ? "?includeSnapshots=true" : "";
+        var url = $"{baseUrl}/api/stages/{Uri.EscapeDataString(stageId)}/diagnostics{(includeSnapshots ? "?includeSnapshots=true" : "")}";
         using var http = clients.CreateClient("Cynelo3DStage");
-        using var res = await http.GetAsync($"{baseUrl}/api/stages/{Uri.EscapeDataString(stageId)}/diagnostics{query}", ct);
-        res.EnsureSuccessStatusCode();
-        var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, ct);
+        using var res = await http.GetAsync(url, ct);
+        await EnsureCynelo3DSuccess(res, url, ct);
+        var body = await ReadObjectAsync(res, url, ct);
 
         var revision = body.TryGetProperty("revision", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt32() : 1;
         var diag = body.TryGetProperty("diagnostics", out var d) ? d.Clone() : default;
@@ -115,5 +115,51 @@ public sealed class HttpCynelo3DClient(
         }
 
         return new Cynelo3DDiagnosticBundle(stageId, revision, diag, frames);
+    }
+
+    internal static async Task EnsureCynelo3DSuccess(HttpResponseMessage res, string url, CancellationToken ct)
+    {
+        if (res.IsSuccessStatusCode) return;
+        var body = await res.Content.ReadAsStringAsync(ct);
+        throw new HttpRequestException(
+            Stage3DStepFailure.HttpError(url, (int)res.StatusCode, res.ReasonPhrase, body),
+            inner: null,
+            statusCode: res.StatusCode);
+    }
+
+    private static async Task<JsonElement> ReadObjectAsync(HttpResponseMessage res, string url, CancellationToken ct)
+    {
+        var raw = await res.Content.ReadAsStringAsync(ct);
+        JsonElement body;
+        try
+        {
+            body = JsonSerializer.Deserialize<JsonElement>(raw, WebJson);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        {
+            throw new InvalidOperationException(
+                $"Cynelo3D {url} returned non-JSON: {Stage3DStepFailure.HttpError(url, (int)res.StatusCode, res.ReasonPhrase, raw)}",
+                ex);
+        }
+
+        if (body.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException($"Cynelo3D {url} returned non-object JSON: {Stage3DStepFailure.HttpError(url, (int)res.StatusCode, res.ReasonPhrase, raw)}");
+        return body;
+    }
+
+    private static JsonElement RequiredProperty(JsonElement body, string name, string url)
+    {
+        if (!body.TryGetProperty(name, out var el) || el.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            throw new InvalidOperationException(Stage3DStepFailure.MissingProperty(url, name, body));
+        return el;
+    }
+
+    private static string RequiredString(JsonElement body, string name, string url)
+    {
+        var el = RequiredProperty(body, name, url);
+        var value = el.ValueKind == JsonValueKind.String ? el.GetString() : el.ToString();
+        if (string.IsNullOrWhiteSpace(value))
+            throw new InvalidOperationException(Stage3DStepFailure.MissingProperty(url, name, body));
+        return value;
     }
 }

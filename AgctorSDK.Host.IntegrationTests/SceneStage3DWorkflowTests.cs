@@ -2,6 +2,7 @@ using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Stage3DWorkflow;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -174,6 +175,79 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Contains(blocker.Orders, o => o.Any(f => f.Code == "backdrop_out_of_frame"));
         var graph = await _runs.GraphAsync(run.Id);
         Assert.Contains(graph.Edges, e => e.Operation == "repair-order" && e.From == SceneStage3DRoles.Director);
+    }
+
+    [Fact]
+    public async Task CompileException_LandsOnDirectorCard_AndActivityLog()
+    {
+        const string realError = "surfaceU bind failed at actionClips[2]";
+        var workspace = await _memory.CreateAsync("Compile Error Story");
+        var log = new ListLogger<SceneStage3DLoop>();
+        var loop = CreateLoop(
+            new ThrowingCynelo3DClient(new InvalidOperationException(realError)),
+            new ScriptedVisionCritic([new Stage3DCritiqueReport(true, 90, SceneStage3DRoles.Cinematographer, "ok", [], [])]),
+            logger: log);
+        var run = await CreateQueuedStage3DRunAsync(workspace.Id, "req-compile-err-1", "Maya walks to the projection wall.");
+
+        for (var i = 0; i < 12; i++)
+        {
+            AgentRunLease? lease = null;
+            for (var w = 0; w < 40 && lease is null; w++)
+            {
+                lease = await _runs.ClaimAsync(TimeSpan.FromSeconds(30));
+                if (lease is null) await Task.Delay(200);
+            }
+            if (lease is null) break;
+            await loop.StepAsync(lease, CancellationToken.None);
+            var snap = (await _runs.GetAsync(run.Id))!;
+            if (snap.Status == "waiting") break;
+        }
+
+        var waiting = (await _runs.GetAsync(run.Id))!;
+        Assert.Equal("waiting", waiting.Status);
+        Assert.Equal("step_failed", waiting.Question?.Code);
+        Assert.Contains(realError, waiting.Question!.Prompt);
+        Assert.Contains(realError, waiting.Summary);
+        Assert.Contains("compile", waiting.Question.Prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Cynelo3D or Ollama could not be reached", waiting.Question.Prompt);
+
+        var events = await _runs.EventsAsync(run.Id);
+        Assert.Contains(events, e => e.Kind == "activity" && e.Message.Contains(realError, StringComparison.Ordinal));
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Error && (e.Exception?.Message.Contains(realError) == true || e.Message.Contains(realError)));
+    }
+
+    [Fact]
+    public async Task CompileHttp500_IsNotLabeledUnreachable_AndKeepsBody()
+    {
+        var workspace = await _memory.CreateAsync("Compile 500 Story");
+        var ex = new HttpRequestException(
+            "Cynelo3D http://127.0.0.1:5090/api/stages/compile returned 500: pitch clamp overflow",
+            inner: null,
+            statusCode: System.Net.HttpStatusCode.InternalServerError);
+        var loop = CreateLoop(
+            new ThrowingCynelo3DClient(ex),
+            new ScriptedVisionCritic([new Stage3DCritiqueReport(true, 90, SceneStage3DRoles.Cinematographer, "ok", [], [])]));
+        var run = await CreateQueuedStage3DRunAsync(workspace.Id, "req-compile-500-1", "Maya at the wall.");
+
+        for (var i = 0; i < 12; i++)
+        {
+            AgentRunLease? lease = null;
+            for (var w = 0; w < 40 && lease is null; w++)
+            {
+                lease = await _runs.ClaimAsync(TimeSpan.FromSeconds(30));
+                if (lease is null) await Task.Delay(200);
+            }
+            if (lease is null) break;
+            await loop.StepAsync(lease, CancellationToken.None);
+            var snap = (await _runs.GetAsync(run.Id))!;
+            if (snap.Status == "waiting") break;
+        }
+
+        var waiting = (await _runs.GetAsync(run.Id))!;
+        Assert.Equal("waiting", waiting.Status);
+        Assert.Contains("pitch clamp overflow", waiting.Question!.Prompt);
+        Assert.DoesNotContain("Cynelo3D or Ollama could not be reached", waiting.Question.Prompt);
+        Assert.Contains("The current 3D step encountered an error", waiting.Question.Prompt);
     }
 
     [Fact]
@@ -751,10 +825,11 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
     }
 
     private SceneStage3DLoop CreateLoop(
-        FakeCynelo3DClient cynelo3d,
+        ICynelo3DClient cynelo3d,
         ScriptedVisionCritic critic,
         IStage3DCinematographer? cinematographer = null,
-        IStage3DSpatialBlocker? blocker = null)
+        IStage3DSpatialBlocker? blocker = null,
+        ILogger<SceneStage3DLoop>? logger = null)
     {
         var opts = new StaticOptionsMonitor<Stage3DOptions>(new Stage3DOptions { MaxAutoIterations = 3, RequestVisualSnapshots = false });
         return new SceneStage3DLoop(
@@ -766,7 +841,7 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
             cynelo3d,
             critic,
             opts,
-            NullLogger<SceneStage3DLoop>.Instance,
+            logger ?? NullLogger<SceneStage3DLoop>.Instance,
             _runs);
     }
 
@@ -861,6 +936,35 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
             };
             return Task.FromResult(JsonSerializer.SerializeToElement(doc, WebJson));
         }
+    }
+
+    private sealed class ThrowingCynelo3DClient(Exception ex) : ICynelo3DClient
+    {
+        public Task<JsonElement?> GetStageAsync(string stageId, string? baseUrlOverride, CancellationToken ct) =>
+            Task.FromResult<JsonElement?>(null);
+
+        public Task<Cynelo3DCompileOutcome> CompileAsync(
+            string? existingStageId,
+            JsonElement document,
+            object? sceneMemorySeed,
+            IReadOnlyList<Stage3DReferenceImage>? referenceImages,
+            string summaryNote,
+            string progressLabel,
+            string? baseUrlOverride,
+            CancellationToken ct) =>
+            Task.FromException<Cynelo3DCompileOutcome>(ex);
+
+        public Task<Cynelo3DDiagnosticBundle> GetDiagnosticsAsync(string stageId, bool includeSnapshots, string? baseUrlOverride, CancellationToken ct) =>
+            Task.FromException<Cynelo3DDiagnosticBundle>(ex);
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Add((logLevel, exception, formatter(state, exception)));
     }
 
     private sealed class FakeCynelo3DClient : ICynelo3DClient
