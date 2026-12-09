@@ -1046,16 +1046,9 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             }
         }
 
-        bool hasTravel = (draft["actionClips"] as JsonArray)?.OfType<JsonObject>().Any(c =>
-        {
-            var a = c["action"]?.GetValue<string>() ?? "";
-            return a.Contains("Walk", StringComparison.OrdinalIgnoreCase)
-                || a.Contains("Run", StringComparison.OrdinalIgnoreCase)
-                || a.Contains("Follow", StringComparison.OrdinalIgnoreCase)
-                || a.Contains("Drive", StringComparison.OrdinalIgnoreCase);
-        }) == true;
-
-        if (hasTravel && !hasLayoutRef)
+        // Walking still needs SubjectTrack (even with a layout still) so she stays framed.
+        // Keep requested Dolly/Truck — only unmotivated Static becomes Follow.
+        if (DraftHasTravel(draft))
         {
             foreach (var shot in result.OfType<JsonObject>())
             {
@@ -1064,18 +1057,25 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                     continue;
                 shot["framingMode"] = "SubjectTrack";
                 var move = shot["movement"]?.GetValue<string>() ?? "";
-                bool slideOffSubject = move.Equals("Static", StringComparison.OrdinalIgnoreCase)
-                    || move.Equals("DollyIn", StringComparison.OrdinalIgnoreCase)
-                    || move.Equals("DollyOut", StringComparison.OrdinalIgnoreCase)
-                    || move.Equals("TruckLeft", StringComparison.OrdinalIgnoreCase)
-                    || move.Equals("TruckRight", StringComparison.OrdinalIgnoreCase);
-                if (!explicitStatic && slideOffSubject)
+                if (!explicitStatic && (string.IsNullOrWhiteSpace(move) || move.Equals("Static", StringComparison.OrdinalIgnoreCase)))
                     shot["movement"] = "Follow";
             }
         }
 
         return result;
     }
+
+    private static bool DraftHasTravel(JsonObject draft) =>
+        (draft["actionClips"] as JsonArray)?.OfType<JsonObject>().Any(c =>
+        {
+            var a = c["action"]?.GetValue<string>() ?? "";
+            return a.Contains("Walk", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Run", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Sneak", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Drive", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Fly", StringComparison.OrdinalIgnoreCase)
+                || a.Contains("Glide", StringComparison.OrdinalIgnoreCase);
+        }) == true;
 
     private static double ReadNum(JsonNode? node, double fallback)
     {
@@ -1100,8 +1100,11 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                         prompt.Contains("low-angle", StringComparison.OrdinalIgnoreCase) ||
                         prompt.Contains("heroic", StringComparison.OrdinalIgnoreCase);
         bool explicitStatic = Stage3DOllamaHelper.HasExplicitStaticCamera(prompt);
+        bool hasTravel = DraftHasTravel(draft);
+        // Layout stills may lock the room only while the subject is stationary.
+        bool layoutLock = hasLayoutRef && !hasTravel && !explicitStatic;
 
-        if (hasLayoutRef || explicitStatic || dur < 6.5)
+        if (layoutLock || explicitStatic || (dur < 6.5 && !hasTravel))
         {
             return new JsonArray
             {
@@ -1110,16 +1113,16 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
                     ["id"] = "shot_1",
                     ["startSec"] = 0.0,
                     ["endSec"] = dur,
-                    ["promptSpan"] = hasLayoutRef ? "architectural reference lock" : "three-quarter rule-of-thirds dolly-in",
-                    ["shotSize"] = hasLayoutRef ? "WS" : "MS",
+                    ["promptSpan"] = layoutLock ? "architectural reference lock" : "three-quarter rule-of-thirds dolly-in",
+                    ["shotSize"] = layoutLock ? "WS" : "MS",
                     ["angle"] = lowAngle ? "LowAngle" : "EyeLevel",
                     ["movement"] = explicitStatic ? "Static" : "DollyIn",
                     ["movementIntensity"] = 0.85,
-                    ["framingMode"] = hasLayoutRef ? "ArchitecturalLock" : "SubjectTrack",
-                    ["targetScreenU"] = hasLayoutRef ? null : 0.38,
-                    ["targetScreenV"] = hasLayoutRef ? null : 0.38,
-                    ["azimuthOffsetDeg"] = hasLayoutRef ? 0.0 : 24.0,
-                    ["lensMm"] = hasLayoutRef ? 28.0 : 35.0,
+                    ["framingMode"] = layoutLock ? "ArchitecturalLock" : "SubjectTrack",
+                    ["targetScreenU"] = layoutLock ? null : 0.38,
+                    ["targetScreenV"] = layoutLock ? null : 0.38,
+                    ["azimuthOffsetDeg"] = layoutLock ? 0.0 : 24.0,
+                    ["lensMm"] = layoutLock ? 28.0 : 35.0,
                     ["targetEntityId"] = actorId
                 }
             };
