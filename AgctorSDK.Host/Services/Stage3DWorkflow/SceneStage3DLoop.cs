@@ -132,7 +132,8 @@ public sealed class SceneStage3DLoop(
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "3D Stage run {RunId} failed during {Phase}", run.Id, run.Phase);
+            var detail = Stage3DStepFailure.Flatten(ex);
+            log.LogError(ex, "3D Stage run {RunId} failed during {Phase}: {Detail}", run.Id, run.Phase, detail);
             run.Failures++;
             var sig = $"{run.Phase}:{ex.GetType().Name}:{ex.Message}";
             if (string.Equals(state.LastFailureSignature, sig, StringComparison.Ordinal))
@@ -144,10 +145,7 @@ public sealed class SceneStage3DLoop(
             }
 
             bool deterministicRepeat = ex is ArgumentException or JsonException or NotSupportedException && state.RepeatedFailureCount >= 2;
-            var reason = ex is HttpRequestException
-                ? "Cynelo3D or Ollama could not be reached"
-                : "The current 3D step encountered an error";
-            summary = $"{reason} ({run.Failures}/3).";
+            summary = Stage3DStepFailure.DirectorPrompt(ex, run.Failures, run.Phase);
 
             if (deterministicRepeat || run.Failures >= 3)
             {
@@ -799,10 +797,10 @@ public sealed class SceneStage3DLoop(
             await runs.ActivityAsync(lease, capabilityName, $"{operation} completed", ct,
                 new(capabilityName, agentRole, phase, exId, capabilityKind, "agent", Operation: operation, Outcome: "completed", DurationMs: sw.ElapsedMilliseconds));
         }
-        catch
+        catch (Exception ex)
         {
             sw.Stop();
-            await runs.ActivityAsync(lease, capabilityName, $"{operation} failed", ct,
+            await runs.ActivityAsync(lease, capabilityName, $"{operation} failed: {Stage3DStepFailure.Flatten(ex)}", ct,
                 new(capabilityName, agentRole, phase, exId, capabilityKind, "agent", Operation: operation, Outcome: "failed", DurationMs: sw.ElapsedMilliseconds));
             throw;
         }
