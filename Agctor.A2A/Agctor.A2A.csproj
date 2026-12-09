@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>Agent2Agent (A2A) v1.0 gateway. The actor runtime stays protocol-agnostic; the host maps this adapter.</Description>
+    <RootNamespace>Agctor.A2A</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgctorSDK.Core\AgctorSDK.Core.csproj" />
+    <ProjectReference Include="..\AgctorSDK.Extensions\AgctorSDK.Extensions.csproj" />
+  </ItemGroup>
+
+  <!-- Exact pin. Do not float this version. -->
+  <ItemGroup>
+    <PackageReference Include="A2A" Version="[1.0.0-preview4]" />
+    <PackageReference Include="A2A.AspNetCore" Version="[1.0.0-preview4]" />
+  </ItemGroup>
+
+</Project>

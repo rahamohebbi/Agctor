@@ -10,6 +10,7 @@ are tagged.
 
 ### Added
 
+- A2A v1 gateway in `Agctor.A2A`: JSON-RPC server and remote actor client. Spec: `docs/specs/a2a.md`.
 - Elastic License 2.0 for newly published Agctor Cloud software under `cloud/`.
 
 - Scene-video Phase E docs/hardening: `docs/scene-video-workflow.md` topology +

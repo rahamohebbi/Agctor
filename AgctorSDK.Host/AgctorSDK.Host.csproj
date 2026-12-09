@@ -29,6 +29,7 @@
     <ProjectReference Include="..\AgctorSDK.Tools\AgctorSDK.Tools.csproj" />
     <ProjectReference Include="..\AgctorSDK.Extensions\AgctorSDK.Extensions.csproj" />
     <ProjectReference Include="..\AgctorSDK.CodeGraph\AgctorSDK.CodeGraph.csproj" />
+    <ProjectReference Include="..\Agctor.A2A\Agctor.A2A.csproj" />
   </ItemGroup>
 
 </Project> 

@@ -1,3 +1,4 @@
+using Agctor.A2A;
 using AgctorSDK.Core.Interfaces;
 using AgctorSDK.Core.Registry;
 using AgctorSDK.Core.Agents;
@@ -78,6 +79,7 @@ Console.WriteLine($"🤖 Configured LLM defaults: apiUrl={LLMAgent.GetConfigured
 
 builder.Services.AddAgctorHost(builder.Configuration, defaultProjectMemoryRoot);
 builder.Services.AddAgctorHostWeb(builder.Configuration, configuredMcpPort);
+builder.Services.AddAgctorA2A();
 
 // Wide-open CORS is development-only; do not enable AllowAll in production.
 builder.Services.AddCors(options =>
@@ -189,6 +191,7 @@ app.UseAuthorization();
 app.UseStaticFiles();
 app.MapControllers();
 app.MapRazorPages();
+app.MapAgctorA2A();
 app.MapGet("/", () => Results.Redirect("/Dashboard"));
 app.MapGet("/swagger", () => Results.Redirect("/swagger/"));
 

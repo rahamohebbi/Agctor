@@ -28,6 +28,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AgctorSDK.Orleans.Contracts
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AgctorSDK.OrleansSilo", "AgctorSDK.OrleansSilo\AgctorSDK.OrleansSilo.csproj", "{E54A399A-0AC9-4CD2-BE18-BBC715759340}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agctor.A2A", "Agctor.A2A\Agctor.A2A.csproj", "{A3B8F45B-6730-4C01-B731-940FC95D98A3}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agctor.A2A.Tests", "Agctor.A2A.Tests\Agctor.A2A.Tests.csproj", "{73534460-2B0D-4BEF-97C1-799E17888EC0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -89,5 +93,13 @@ Global
 		{E54A399A-0AC9-4CD2-BE18-BBC715759340}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E54A399A-0AC9-4CD2-BE18-BBC715759340}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E54A399A-0AC9-4CD2-BE18-BBC715759340}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3B8F45B-6730-4C01-B731-940FC95D98A3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3B8F45B-6730-4C01-B731-940FC95D98A3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3B8F45B-6730-4C01-B731-940FC95D98A3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3B8F45B-6730-4C01-B731-940FC95D98A3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{73534460-2B0D-4BEF-97C1-799E17888EC0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{73534460-2B0D-4BEF-97C1-799E17888EC0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{73534460-2B0D-4BEF-97C1-799E17888EC0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{73534460-2B0D-4BEF-97C1-799E17888EC0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

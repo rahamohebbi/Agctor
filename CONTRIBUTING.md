@@ -57,6 +57,7 @@ dotnet build Agctor.sln
 dotnet test AgctorSDK.Core.Tests
 dotnet test AgctorSDK.Core.IntegrationTests
 dotnet test AgctorSDK.Host.IntegrationTests
+dotnet test Agctor.A2A.Tests
 ```
 
 LLM end-to-end tests need a local [Ollama](https://ollama.com) instance with the
