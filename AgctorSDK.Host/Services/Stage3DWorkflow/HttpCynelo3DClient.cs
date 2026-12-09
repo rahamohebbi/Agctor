@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AgctorSDK.Core.Utils;
 using Microsoft.Extensions.Options;
 
 namespace AgctorSDK.Host.Services.Stage3DWorkflow;
@@ -73,7 +74,7 @@ public sealed class HttpCynelo3DClient(
         var body = await ReadObjectAsync(res, url, ct);
 
         var id = RequiredString(body, "id", url);
-        var rev = body.TryGetProperty("revision", out var revEl) && revEl.TryGetInt32(out var rv) ? rv : 1;
+        var rev = JsonElementNumbers.ReadInt(body, "revision", 1);
         var glbUrl = body.TryGetProperty("glbUrl", out var g) && g.ValueKind == JsonValueKind.String
             ? g.GetString() ?? $"/api/stages/{id}/model.glb?rev={rev}"
             : $"/api/stages/{id}/model.glb?rev={rev}";

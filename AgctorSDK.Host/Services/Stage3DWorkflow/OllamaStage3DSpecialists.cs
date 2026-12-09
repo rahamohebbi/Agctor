@@ -192,6 +192,18 @@ internal static partial class Stage3DOllamaHelper
             ? state.Input.DurationSeconds.Value
             : SceneShotDuration.ResolveFilm(state.Input.Prompt) ?? 10.0;
 
+    /// <summary>JSON null / missing durationSec is a JsonNode null, not 0 — never call GetValue&lt;double&gt; on it.</summary>
+    public static double ReadNum(JsonNode? node, double fallback)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<double>(out var d)) return d;
+            if (v.TryGetValue<int>(out var i)) return i;
+            if (v.TryGetValue<long>(out var l)) return l;
+        }
+        return fallback;
+    }
+
     /// <summary>Keep specialist drafts on the prompt/metadata film length instead of the 10s default.</summary>
     public static JsonElement StampResolvedDuration(SceneStage3DState state)
     {
@@ -327,7 +339,8 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
                     state.CreativeBrief = Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state, briefObj);
                 if (Stage3DOllamaHelper.GetNodeCI(reply, "title") is { } titleNode)
                     draft["title"] = titleNode.DeepClone();
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "durationSec", "duration") is { } durNode)
+                if (Stage3DOllamaHelper.GetNodeCI(reply, "durationSec", "duration") is JsonValue durNode &&
+                    (durNode.TryGetValue<double>(out _) || durNode.TryGetValue<int>(out _) || durNode.TryGetValue<long>(out _)))
                     draft["durationSec"] = durNode.DeepClone();
                 if (Stage3DOllamaHelper.GetNodeCI(reply, "set", "room", "environment") is JsonObject setObj)
                     draft["set"] = setObj.DeepClone();
@@ -819,7 +832,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             var actorObj = entities.OfType<JsonObject>()
                 .FirstOrDefault(e => e["kind"]?.GetValue<string>() is "Character" or "Animal");
             var actorId = actorObj?["id"]?.GetValue<string>();
-            double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+            double dur = Stage3DOllamaHelper.ReadNum(draft["durationSec"], 10.0);
             var lower = (rawPrompt ?? "").ToLowerInvariant();
             var fallbackClips = new JsonArray();
 
@@ -1073,7 +1086,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             var move = only["movement"]?.GetValue<string>() ?? "";
             if (string.Equals(move, "Static", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(move))
             {
-                double dur = draft["durationSec"]?.GetValue<double>() ?? 10.0;
+                double dur = ReadNum(draft["durationSec"], 10.0);
                 bool hasActions = (draft["actionClips"] as JsonArray)?.Count > 1;
                 if (dur >= 6.5 && hasActions && !explicitPos)
                     result = SynthesizeCinematicDefaultShots(draft, state);

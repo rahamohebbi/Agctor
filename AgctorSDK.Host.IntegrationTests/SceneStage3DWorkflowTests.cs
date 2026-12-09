@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Stage3DWorkflow;
@@ -85,6 +86,12 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Single(stagings);
         Assert.Equal(2, stagings[0].StageRevision);
         Assert.Equal(95, stagings[0].QualityScore);
+        Assert.Equal(10, stagings[0].DurationSeconds); // document.durationSec was JSON null
+        Assert.Equal(3, stagings[0].CameraShots.Count);
+        Assert.Null(stagings[0].CameraShots[0].TransitionDurationSec);
+        Assert.Equal(1.4, stagings[0].CameraShots[1].TransitionDurationSec);
+        Assert.Equal(0, stagings[0].CameraShots[2].StartSec); // startSec JSON null
+        Assert.Equal(35, stagings[0].CameraShots[1].LensMm); // sample lensMm JSON null
     }
 
     [Fact]
@@ -1055,34 +1062,86 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
                     {
                         shotId = "shot_1",
                         startSec = 0.0,
-                        endSec = 8.0,
+                        endSec = 10.0,
                         shotSize = "WS",
                         angle = "EyeLevel",
                         movement = "DollyIn",
                         framingMode = "ArchitecturalLock",
                         targetEntityId = "maya",
                         measuredMotionDirection = "dolly-in",
+                        // 30s timeline specialists write JSON null on the first shot's blend window.
+                        transitionDurationSec = (double?)null,
                         samples = new object[]
                         {
                             new { label = "opening", lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = new { x = 0.0, y = 1.4, z = 2.2 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } }
+                        }
+                    },
+                    new
+                    {
+                        shotId = "shot_2",
+                        startSec = 10.0,
+                        endSec = 20.0,
+                        shotSize = "MS",
+                        angle = "EyeLevel",
+                        movement = "Follow",
+                        framingMode = "SubjectTrack",
+                        targetEntityId = "maya",
+                        measuredMotionDirection = "follow",
+                        transitionDurationSec = 1.4,
+                        samples = new object[]
+                        {
+                            new { label = "mid", lensMm = (double?)null, pitchDeg = (double?)null, azimuthDeg = (double?)null, cameraPosition = new { x = 0.0, y = 1.4, z = 1.6 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } }
+                        }
+                    },
+                    new
+                    {
+                        shotId = "shot_3",
+                        startSec = (double?)null,
+                        endSec = 30.0,
+                        shotSize = "MCU",
+                        angle = "EyeLevel",
+                        movement = "Follow",
+                        framingMode = "SubjectTrack",
+                        targetEntityId = "maya",
+                        measuredMotionDirection = "follow",
+                        transitionDurationSec = 1.4,
+                        samples = new object[]
+                        {
+                            new { label = "close", lensMm = 50.0, pitchDeg = 4.0, azimuthDeg = -12.0, cameraPosition = new { x = 0.2, y = 1.3, z = 1.1 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } }
                         }
                     }
                 },
                 issues = Array.Empty<object>()
             }, WebJson);
 
+            var returned = JsonNode.Parse(document.GetRawText()) as JsonObject ?? new JsonObject();
+            // Agent compile can echo durationSec: null; commit must default instead of GetDouble on Null.
+            returned["durationSec"] = null;
+            var returnedDoc = JsonSerializer.Deserialize<JsonElement>(returned.ToJsonString(), WebJson);
+
             return Task.FromResult(new Cynelo3DCompileOutcome(
                 id,
                 CompileCalls,
                 $"/api/stages/{id}/model.glb?rev={CompileCalls}",
-                document.Clone(),
+                returnedDoc,
                 JsonSerializer.SerializeToElement(new { durationSec = 8.0 }, WebJson),
                 diag));
         }
 
         public Task<Cynelo3DDiagnosticBundle> GetDiagnosticsAsync(string stageId, bool includeSnapshots, string? baseUrlOverride, CancellationToken ct)
         {
-            var diag = JsonSerializer.SerializeToElement(new { qualityScore = 92, issues = Array.Empty<object>() }, WebJson);
+            // Critic overwrites LatestDiagnostics; commit reads this payload, not the compile body.
+            var diag = JsonSerializer.SerializeToElement(new
+            {
+                qualityScore = 92,
+                shots = new object[]
+                {
+                    new { shotId = "shot_1", startSec = 0.0, endSec = 10.0, transitionDurationSec = (double?)null, samples = new object[] { new { lensMm = 28.0, pitchDeg = 2.0, azimuthDeg = 0.0, cameraPosition = new { x = 0.0, y = 1.4, z = 2.2 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } },
+                    new { shotId = "shot_2", startSec = 10.0, endSec = 20.0, transitionDurationSec = 1.4, samples = new object[] { new { lensMm = (double?)null, pitchDeg = (double?)null, azimuthDeg = (double?)null, cameraPosition = new { x = 0.0, y = 1.4, z = 1.6 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } },
+                    new { shotId = "shot_3", startSec = (double?)null, endSec = 30.0, transitionDurationSec = 1.4, samples = new object[] { new { lensMm = 50.0, pitchDeg = 4.0, azimuthDeg = -12.0, cameraPosition = new { x = 0.2, y = 1.3, z = 1.1 }, cameraLookAt = new { x = 0.0, y = 1.2, z = -1.0 } } } }
+                },
+                issues = Array.Empty<object>()
+            }, WebJson);
             return Task.FromResult(new Cynelo3DDiagnosticBundle(stageId, CompileCalls, diag, []));
         }
     }
