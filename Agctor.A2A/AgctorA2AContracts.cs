@@ -33,6 +33,7 @@ public static class AgctorA2AHeaders
     public const string AgentCardUrl = "A2A-Agent-Card";
     public const string SkillId = "agctorSkillId";
     public const string TraceId = "trace-id";
+    public const string TraceParent = "traceparent";
     public const string TimeoutMs = "A2A-Timeout-Ms";
 }
 

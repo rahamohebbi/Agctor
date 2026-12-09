@@ -10,7 +10,7 @@ Binding for v1 is JSON-RPC 2.0 over HTTP. Method names are PascalCase: `SendMess
 
 R1. `GET /.well-known/agent-card.json` returns HTTP 200 and a v1.0 Agent Card. Required fields are `name`, `description`, `version`, `supportedInterfaces`, `capabilities`, `defaultInputModes`, `defaultOutputModes`, and `skills`. The first interface has `protocolBinding` `JSONRPC` and `protocolVersion` `1.0`. `capabilities.streaming` is true. `capabilities.pushNotifications` is false. Input and output modes include `text/plain`. The card has no `securitySchemes` and no signatures. Skills come from `AddAgctor()` registration, not from a second catalog: root agents in `IAgentRegistry` (empty `ParentAgentId`) are listed first, then other registered agents. Skill `id` is the agent id, `name` is `IAgent.Name`, `description` is `IAgent.Description`, and `tags` contains the actor type. If the registry has no agent for a type registered with `AddAgentType` / `AgentTypeOptions`, that type is still a skill whose id is the registered type name. A type is not listed twice when an instance already uses that id.
 
-R2. `SendMessage` to a quick agent returns HTTP 200 and a JSON-RPC result whose `task.status.state` is `TASK_STATE_COMPLETED`. The reply text is a text part on the task (artifact or status message). The server returns a Task, not a bare Message, so the task can be stored and fetched. The task `id` is the actor envelope correlation id (`AgctorMessageHeaders.CorrelationId`). The text sent to the actor is the joined text parts. With no `metadata.agctorSkillId`, the first root skill handles the message. `GetTask` with that id returns the same task. The store is memory only: a new host does not know the id. A missing `A2A-Version` header and `A2A-Version: 1.0` are both accepted. `SendMessage` waits until the task is terminal unless `configuration.returnImmediately` is true.
+R2. `SendMessage` to a quick agent returns HTTP 200 and a JSON-RPC result whose `task.status.state` is `TASK_STATE_COMPLETED`. The reply text is a text part on the task (artifact or status message). The server returns a Task, not a bare Message, so the task can be stored and fetched. The task `id` is the actor envelope correlation id (`AgctorMessageHeaders.CorrelationId`). The text sent to the actor is the joined text parts. With no `metadata.agctorSkillId`, the first root skill handles the message. An unknown `agctorSkillId` returns JSON-RPC `-32602` and is not sent to the root agent. `GetTask` with that id returns the same task. The store is memory only: a new host does not know the id. A missing `A2A-Version` header and `A2A-Version: 1.0` are both accepted. `SendMessage` waits until the task is terminal unless `configuration.returnImmediately` is true. `ListTasks` and `SubscribeToTask` return JSON-RPC `-32004` (unsupported operation).
 
 R3. `GetTask` with an unknown id returns a JSON-RPC error. `error.code` is `-32001` (`TaskNotFound`). The call returns; it does not stay open.
 
@@ -20,7 +20,7 @@ R5. `CancelTask` on a task that is still running returns a task whose state is `
 
 R6. `SendStreamingMessage` responds with `Content-Type: text/event-stream`. The stream contains status updates whose states appear in this order: `TASK_STATE_SUBMITTED`, then `TASK_STATE_WORKING`, then `TASK_STATE_COMPLETED`. It also contains the final artifact text. The stream ends after the terminal state. The call does not stay open.
 
-R7. An inbound HTTP header `trace-id` is copied onto the actor envelope with the existing activity helpers (`IActivityTracker.PropagateContext` / `PropagateActivityContext`). The actor sees that same `trace-id` header. The header name is the one the observability helpers already use.
+R7. An inbound HTTP header `trace-id` is copied onto the actor envelope with the existing activity helpers (`IActivityTracker.PropagateContext` / `PropagateActivityContext`). The actor sees that same `trace-id` header. An inbound W3C `traceparent` header is copied onto the envelope as `traceparent` as well. The client forwards both headers when it calls a remote agent.
 
 R8. Loopback has no auth, same as MCP. `GET /.well-known/agent-card.json` and `SendMessage` succeed with no `Authorization` header.
 
@@ -71,15 +71,15 @@ Example call:
 
 Not in v1: `TASK_STATE_INPUT_REQUIRED` and `TASK_STATE_AUTH_REQUIRED` flows, push notifications, auth schemes, v0.3 compatibility, gRPC, the REST binding, signed Agent Cards, and a persistent task store. Also not in v1: `ListTasks`, `SubscribeToTask`, `GetExtendedAgentCard`, and multi-agent tenants.
 
-## Open questions
+## Decisions
 
-These are choices the tests assume. Please change them before implementation if you want different behavior.
+Raha confirmed these. They are closed.
 
-1. `Agctor.A2A` targets `net10.0` only, like the Host. The SDK also ships `net8.0`. Should this library multi-target too?
-2. Is the skill metadata key `agctorSkillId` ok?
-3. Is the default JSON-RPC path `/a2a` ok?
-4. Unknown `agctorSkillId`: return JSON-RPC `-32602`, or send the message to the root agent?
-5. `ListTasks` and `SubscribeToTask`: return `-32601` Method not found, or `-32004` Unsupported operation?
-6. Client failure as an `ErrorResponse` envelope (not a thrown exception) matches other actors. Is that the failure you want?
-7. Trace propagation uses the existing `trace-id` header only. Should `traceparent` be copied as well?
-8. Stay on NuGet `1.0.0-preview4` until a stable `1.0.0` package exists?
+1. `Agctor.A2A` targets `net10.0` only.
+2. The skill metadata key is `agctorSkillId`.
+3. The JSON-RPC path is `/a2a`.
+4. An unknown skill returns JSON-RPC `-32602`. There is no fallback to the root agent.
+5. `ListTasks` and `SubscribeToTask` return JSON-RPC `-32004` (unsupported operation).
+6. A remote failure is an `ErrorResponse` envelope. The actor call returns.
+7. Propagate both `trace-id` and W3C `traceparent`.
+8. NuGet `A2A` and `A2A.AspNetCore` are pinned to exactly `1.0.0-preview4`.

@@ -1,10 +1,11 @@
 using AgctorSDK.Core.Interfaces;
+using AgctorSDK.Core.Messages;
 
 namespace Agctor.A2A;
 
 /// <summary>
 /// Actor that calls one remote A2A agent. Callers send an envelope; they do not
-/// call the protocol themselves. The runtime stays unaware of A2A.
+/// speak the protocol themselves. A remote failure is an error envelope.
 /// </summary>
 public sealed class RemoteA2AActor : IActor
 {
@@ -32,12 +33,57 @@ public sealed class RemoteA2AActor : IActor
 
     public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-    public Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
+    public async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
     {
-        // The client is stored for the real implementation. The stub fails on purpose.
-        _ = _client;
-        _ = envelope;
-        throw new NotImplementedException(
-            "R10/R12: RemoteA2AActor does not call remote agents yet. See docs/specs/a2a.md.");
+        try
+        {
+            if (!envelope.Headers.TryGetValue(AgctorA2AHeaders.AgentCardUrl, out var cardUrl) || string.IsNullOrWhiteSpace(cardUrl))
+            {
+                return AgctorEnvelopeBuilder.Error(envelope, Id, "A2A-Agent-Card header is required.");
+            }
+
+            var call = new AgctorA2ACall
+            {
+                AgentCardUrl = new Uri(cardUrl),
+                Text = envelope.Payload?.ToString() ?? string.Empty,
+                SkillId = ReadSkill(envelope),
+                TraceId = envelope.Headers.TryGetValue(AgctorA2AHeaders.TraceId, out var trace) ? trace : null,
+                Timeout = ReadTimeout(envelope)
+            };
+
+            if (_client is AgctorA2AClient concrete)
+            {
+                var reply = await concrete.InvokeAsync(call, cancellationToken);
+                return reply.Ok
+                    ? AgctorEnvelopeBuilder.Response(reply.Text, envelope, Id)
+                    : AgctorEnvelopeBuilder.Error(envelope, Id, reply.Text);
+            }
+
+            return await _client.CallAsync(call, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or UriFormatException)
+        {
+            var reason = string.IsNullOrWhiteSpace(ex.Message) ? "Remote agent failed." : ex.Message;
+            return AgctorEnvelopeBuilder.Error(envelope, Id, reason, ex);
+        }
+    }
+
+    private static string? ReadSkill(IMessageEnvelope envelope)
+    {
+        if (envelope.Metadata.TryGetValue(AgctorA2AHeaders.SkillId, out var value) && value != null)
+        {
+            return value.ToString();
+        }
+
+        return envelope.Headers.TryGetValue(AgctorA2AHeaders.SkillId, out var header) ? header : null;
+    }
+
+    private static TimeSpan? ReadTimeout(IMessageEnvelope envelope)
+    {
+        return envelope.Headers.TryGetValue(AgctorA2AHeaders.TimeoutMs, out var raw)
+            && int.TryParse(raw, out var milliseconds)
+            && milliseconds > 0
+                ? TimeSpan.FromMilliseconds(milliseconds)
+                : null;
     }
 }

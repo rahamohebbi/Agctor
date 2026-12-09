@@ -22,8 +22,8 @@
     </PackageReference>
     <PackageReference Include="FluentAssertions" Version="6.12.0" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-    <PackageReference Include="A2A" Version="1.0.0-preview4" />
-    <PackageReference Include="A2A.AspNetCore" Version="1.0.0-preview4" />
+    <PackageReference Include="A2A" Version="[1.0.0-preview4]" />
+    <PackageReference Include="A2A.AspNetCore" Version="[1.0.0-preview4]" />
   </ItemGroup>
 
   <ItemGroup>

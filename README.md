@@ -230,7 +230,7 @@ AgctorSDK.Agents/               # Agent actors and in-memory runtime
 AgctorSDK.Tools/                # Tool actors (code, files)
 AgctorSDK.Extensions/           # DI: AddAgctor()
 AgctorSDK.Host/                 # HTTP + MCP gateway
-Agctor.A2A/                     # A2A v1 gateway (spec; behavior not built yet)
+Agctor.A2A/                     # A2A v1 JSON-RPC gateway and remote actor client
 AgctorCLI/                      # Command-line runner
 AgctorSDK.Core.Tests/           # Unit tests
 AgctorSDK.Core.IntegrationTests/

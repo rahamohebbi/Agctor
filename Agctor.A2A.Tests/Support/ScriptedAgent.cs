@@ -51,6 +51,7 @@ public sealed class ScriptedAgent : IAgent
 
     public string? LastCorrelationId { get; private set; }
     public string? LastTraceId { get; private set; }
+    public string? LastTraceParent { get; private set; }
     public bool WasCanceled { get; private set; }
 
     public event EventHandler<ActorStateChangedEventArgs>? StateChanged { add { } remove { } }
@@ -83,6 +84,8 @@ public sealed class ScriptedAgent : IAgent
         LastCorrelationId = envelope.GetCorrelationId();
         envelope.Headers.TryGetValue(AgctorA2AHeaders.TraceId, out var trace);
         LastTraceId = trace;
+        envelope.Headers.TryGetValue(AgctorA2AHeaders.TraceParent, out var traceParent);
+        LastTraceParent = traceParent;
         var text = envelope.Payload?.ToString() ?? string.Empty;
 
         if (_mode == Mode.HangWithPartial)

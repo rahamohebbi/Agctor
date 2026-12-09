@@ -18,10 +18,10 @@
     <ProjectReference Include="..\AgctorSDK.Extensions\AgctorSDK.Extensions.csproj" />
   </ItemGroup>
 
-  <!-- Official A2A v1 SDK. Methods below are stubs until the spec is accepted. -->
+  <!-- Exact pin. Do not float this version. -->
   <ItemGroup>
-    <PackageReference Include="A2A" Version="1.0.0-preview4" />
-    <PackageReference Include="A2A.AspNetCore" Version="1.0.0-preview4" />
+    <PackageReference Include="A2A" Version="[1.0.0-preview4]" />
+    <PackageReference Include="A2A.AspNetCore" Version="[1.0.0-preview4]" />
   </ItemGroup>
 
 </Project>
