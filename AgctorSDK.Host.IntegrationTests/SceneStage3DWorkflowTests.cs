@@ -233,6 +233,45 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task Cinematographer_ShotSpecificRepair_DoesNotChangeOtherShots()
+    {
+        var ws = await _memory.CreateAsync("Studio");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("req_repair_s2", "Maya stands in the studio.", WorkspaceId: ws.Id, DurationSeconds: 8.0),
+            Model = "qwen4:35b-a3b",
+            PendingRepairs =
+            [
+                Stage3DDirectorRepairRouter.FromTelemetry("dolly_not_forward", SceneStage3DRoles.Cinematographer, "s2")
+            ],
+            DraftDocument = JsonSerializer.SerializeToElement(new
+            {
+                durationSec = 8.0,
+                entities = new[] { new { id = "maya", name = "Maya", kind = "Character", shape = "Mannequin" } },
+                shots = Array.Empty<object>()
+            }, WebJson)
+        };
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>(
+        [
+            """
+            {"message":{"content":"{\"shots\":[{\"id\":\"s1\",\"startSec\":0,\"endSec\":3,\"shotSize\":\"WS\",\"movement\":\"TruckLeft\",\"azimuthOffsetDeg\":10,\"framingMode\":\"SubjectTrack\",\"targetEntityId\":\"maya\"},{\"id\":\"s2\",\"startSec\":3,\"endSec\":6,\"shotSize\":\"MS\",\"movement\":\"TruckRight\",\"azimuthOffsetDeg\":20,\"framingMode\":\"SubjectTrack\",\"targetEntityId\":\"maya\"},{\"id\":\"s3\",\"startSec\":6,\"endSec\":8,\"shotSize\":\"MCU\",\"movement\":\"Follow\",\"azimuthOffsetDeg\":15,\"framingMode\":\"SubjectTrack\",\"targetEntityId\":\"maya\"}]}"}}
+            """
+        ]));
+        var cinematographer = new OllamaStage3DCinematographer(factory);
+        state.DraftDocument = await cinematographer.PlanCinematographyAsync(ws, [], state, CancellationToken.None);
+        var shots = state.DraftDocument.Value.GetProperty("shots").EnumerateArray().ToArray();
+        Assert.Equal(3, shots.Length);
+
+        Assert.Equal("DollyIn", shots[1].GetProperty("movement").GetString());
+        Assert.Equal(0, shots[1].GetProperty("azimuthOffsetDeg").GetDouble());
+
+        Assert.Equal("TruckLeft", shots[0].GetProperty("movement").GetString());
+        Assert.Equal(10, shots[0].GetProperty("azimuthOffsetDeg").GetDouble());
+        Assert.Equal("Follow", shots[2].GetProperty("movement").GetString());
+        Assert.Equal(15, shots[2].GetProperty("azimuthOffsetDeg").GetDouble());
+    }
+
+    [Fact]
     public async Task ThreeFailedAttempts_StopsWithoutLooping_ExplainsWhy_AndRestoresBestAttempt()
     {
         var workspace = await _memory.CreateAsync("Escalation Story");

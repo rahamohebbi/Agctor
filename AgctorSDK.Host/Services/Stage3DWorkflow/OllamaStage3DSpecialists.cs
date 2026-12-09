@@ -1129,7 +1129,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         return result;
     }
 
-    /// <summary>Honor the 3D Director's typed repair order (pitch / Z-dolly / framing / continuity).</summary>
+    /// <summary>Honor the 3D Director's typed repair order (pitch / Z-dolly / framing / continuity). A finding with ShotId only mutates that shot.</summary>
     private static void ApplyDirectorRepairs(JsonArray shots, List<Stage3DRepairFinding>? repairs)
     {
         if (repairs is not { Count: > 0 }) return;
@@ -1139,9 +1139,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             foreach (var finding in repairs)
             {
                 if (!string.IsNullOrWhiteSpace(finding.ShotId) &&
-                    !string.IsNullOrWhiteSpace(id) &&
-                    !string.Equals(finding.ShotId, id, StringComparison.OrdinalIgnoreCase) &&
-                    repairs.Any(r => string.Equals(r.ShotId, id, StringComparison.OrdinalIgnoreCase)))
+                    !string.Equals(finding.ShotId, id, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 switch (finding.Code.ToLowerInvariant())
