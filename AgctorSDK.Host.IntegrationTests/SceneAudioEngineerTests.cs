@@ -72,6 +72,30 @@ public sealed class SceneAudioEngineerTests
     {
         await Assert.ThrowsAsync<InvalidOperationException>(() => Agent(new Handler("{\"summary\":\"Incomplete\"}")).PlanAsync("Music", "fake", default));
     }
+    [Fact]
+    public async Task Narration_review_reads_measured_evidence_and_does_not_ask_the_model()
+    {
+        var evidence = JsonSerializer.SerializeToElement(new
+        {
+            available = true,
+            transcript = "Hello from the garden.",
+            processing = new { sampleRate = 48000, loudnessDb = -22.4, clippedSamples = 0, clipping = false },
+            preview = new { available = true },
+            narration = new[]
+            {
+                new
+                {
+                    clip = 1, disposition = "mixed", presentInOutput = true, mixVerified = true,
+                    transcript = "Hello from the garden.", sampleRate = 48000, loudnessDb = -22.4, clippedSamples = 0
+                }
+            }
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var handler = new Handler("{\"status\":\"uncertain\",\"summary\":\"no audio evidence\",\"concerns\":[\"indeterminate\"]}");
+        var report = await Agent(handler).ReviewAsync("A fox waits", "fake", new(true, "Narration ready", evidence, "version-1"), default);
+        Assert.Equal("passed", report.Status);
+        Assert.Contains("in the output", report.Summary);
+        Assert.Equal("", handler.Request);
+    }
     [Theory]
     [InlineData("{\"status\":\"passed\",\"summary\":\"Measured levels\",\"concerns\":[\"Possible speech loss\"]}", "concerns")]
     [InlineData("{\"status\":\"invented\",\"summary\":\"Ok\",\"concerns\":[]}", "uncertain")]
