@@ -474,6 +474,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             }
             var models = await production!.NarrationModelsAsync(ct);
             var adrChoices = new List<AgentChoice>();
+            if (models.Contains("voxcpm2")) adrChoices.Add(new("approve-voxcpm", "Approve ADR · VoxCPM2"));
             if (models.Contains("eleven_multilingual_v2")) adrChoices.Add(new("approve-cloud", "Approve ADR · ElevenLabs natural voice (paid)"));
             if (models.Contains("kokoro")) adrChoices.Add(new("approve", "Approve ADR · Kokoro local voice"));
             adrChoices.Add(new("revise", "Revise ADR script"));
@@ -506,6 +507,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 // first made every retry fail as an unknown phase.
                 var models = await production!.NarrationModelsAsync(ct);
                 var narrationChoices = new List<AgentChoice>();
+                if (models.Contains("voxcpm2")) narrationChoices.Add(new("approve-voxcpm", "Approve · VoxCPM2"));
                 if (models.Contains("kokoro")) narrationChoices.Add(new("approve", "Approve · Kokoro local voice"));
                 if (models.Contains("eleven_multilingual_v2")) narrationChoices.Add(new("approve-cloud", "Approve · ElevenLabs cloud voice (paid)"));
                 narrationChoices.Add(new("revise", "Revise narration"));
@@ -1669,7 +1671,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             }
             return window;
         }).ToArray();
-        return new(state.NarrationModel, state.NarrationModel == "kokoro" ? "af_heart" : "configured", "en",
+        return new(state.NarrationModel, state.NarrationModel == "kokoro" ? "af_heart" : state.NarrationModel == "voxcpm2" ? "alloy" : "configured", "en",
             clips.Select(c => c.StripOriginalVocals ? "" : (c.NarrationText ?? "")).ToArray(), windows, state.NarrationSoftness, state.NarrationAccent);
     }
     private static void AskConflict(AgentRun run) => Ask(run, "conflict",
@@ -1798,8 +1800,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         switch (question.Kind)
         {
             case "narration-review":
-                if (reply.Choice is "approve" or "approve-cloud" && SceneNarrationPace.TryVoiceSettings(reply.Text, out var softness, out var accent, out var paceOverride)) {
-                    state.NarrationModel = reply.Choice == "approve-cloud" ? "eleven_multilingual_v2" : "kokoro";
+                if (reply.Choice is "approve" or "approve-cloud" or "approve-voxcpm" && SceneNarrationPace.TryVoiceSettings(reply.Text, out var softness, out var accent, out var paceOverride)) {
+                    state.NarrationModel = reply.Choice == "approve-cloud" ? "eleven_multilingual_v2" : reply.Choice == "approve-voxcpm" ? "voxcpm2" : "kokoro";
                     state.NarrationSoftness = softness;
                     state.NarrationAccent = string.IsNullOrWhiteSpace(accent) ? null : accent.Trim();
                     state.NarrationPaceOverride = paceOverride;
