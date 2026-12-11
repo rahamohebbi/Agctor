@@ -8,16 +8,13 @@ are tagged.
 
 ## [Unreleased]
 
-### Added
-
-- Dedicated narration can approve VoxCPM2 when Cynelo reports that speech model.
-
 ### Fixed
 
 - Narration review uses measured loudness, clipping, sample rate, transcript, and whether each line was generated, mixed, or dropped. A missing measurement stays a concern instead of an indeterminate guess.
 
 ### Added
 
+- Dedicated narration can approve VoxCPM2 when Cynelo reports that speech model.
 - A2A v1 gateway in `Agctor.A2A`: JSON-RPC server and remote actor client. Spec: `docs/specs/a2a.md`.
 - Elastic License 2.0 for newly published Agctor Cloud software under `cloud/`.
 
