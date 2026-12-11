@@ -474,14 +474,14 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             }
             var models = await production!.NarrationModelsAsync(ct);
             var adrChoices = new List<AgentChoice>();
-            if (models.Contains("voxcpm2")) adrChoices.Add(new("approve-voxcpm", "Approve ADR · VoxCPM2"));
-            if (models.Contains("eleven_multilingual_v2")) adrChoices.Add(new("approve-cloud", "Approve ADR · ElevenLabs natural voice (paid)"));
-            if (models.Contains("kokoro")) adrChoices.Add(new("approve", "Approve ADR · Kokoro local voice"));
+            if (models.Contains("voxcpm2")) adrChoices.Add(new("approve-voxcpm", "VoxCPM2 · GPU voice"));
+            if (models.Contains("kokoro")) adrChoices.Add(new("approve", "Kokoro · fast local voice"));
+            if (models.Contains("eleven_multilingual_v2")) adrChoices.Add(new("approve-cloud", "ElevenLabs · cloud voice (paid)"));
             adrChoices.Add(new("revise", "Revise ADR script"));
             adrChoices.Add(new("cancel", "Stop here"));
             run.Phase = "review-wait";
             Ask(run, "narration-review",
-                $"Voice Actor prepared Scene Memory’s dialogue for ADR voice replacement: “{repairClip.NarrationText}”. Your video frames and background sound are kept. Choose a voice to prepare the repaired clip.",
+                $"Voice Actor prepared Scene Memory’s dialogue for ADR voice replacement: “{repairClip.NarrationText}”. Your video frames and background sound are kept. The words stay as written. Choose which speech engine speaks them.",
                 adrChoices);
             return "Voice Actor prepared Scene Memory’s dialogue for ADR voice approval.";
         }
@@ -507,13 +507,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 // first made every retry fail as an unknown phase.
                 var models = await production!.NarrationModelsAsync(ct);
                 var narrationChoices = new List<AgentChoice>();
-                if (models.Contains("voxcpm2")) narrationChoices.Add(new("approve-voxcpm", "Approve · VoxCPM2"));
-                if (models.Contains("kokoro")) narrationChoices.Add(new("approve", "Approve · Kokoro local voice"));
-                if (models.Contains("eleven_multilingual_v2")) narrationChoices.Add(new("approve-cloud", "Approve · ElevenLabs cloud voice (paid)"));
+                if (models.Contains("voxcpm2")) narrationChoices.Add(new("approve-voxcpm", "VoxCPM2 · GPU voice"));
+                if (models.Contains("kokoro")) narrationChoices.Add(new("approve", "Kokoro · fast local voice"));
+                if (models.Contains("eleven_multilingual_v2")) narrationChoices.Add(new("approve-cloud", "ElevenLabs · cloud voice (paid)"));
                 narrationChoices.Add(new("revise", "Revise narration"));
                 narrationChoices.Add(new("cancel", "Stop here"));
                 run.Phase = state.NarrationReturnPhase;
-                Ask(run, "narration-review", "Review the exact narration for each clip and choose a voice. Cloud narration sends these words to ElevenLabs and uses your configured account. Your video frames are kept.", narrationChoices);
+                Ask(run, "narration-review", "Review the exact narration for each clip. The words stay as written. Choose which speech engine speaks them. ElevenLabs sends these words to your cloud account. Your video frames are kept.", narrationChoices);
             } else run.Phase = "plan-review";
             return "The narration script is ready. You will approve the exact words before rendering.";
         }
