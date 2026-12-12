@@ -229,6 +229,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             Omit timing when the prompt does not explicitly give BOTH event boundaries. Never infer or invent timing
             from ordering, a total clip duration, or how long an action usually takes. Timing evidence must include
             the explicit time range. Add kind action/dialogue/sound/music/camera; dialogue preserves exact spoken words.
+            """ + DownstreamModelWords.Guidance + """
+            A dialogue event description is only the spoken words. A music event description is the Music sentence. A sound event description is the Sound sentence. A camera or action event describes the picture, not a voice performance.
             All extracted timing is planned, never verified against generated footage.
             Events describe verbs with all participant refs, exact evidence, mode:
             occurred/ongoing/intended/hypothetical/negated. Speech/attempts/struggles can be events.

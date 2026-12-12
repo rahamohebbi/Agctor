@@ -422,7 +422,8 @@ public static partial class SceneMusicComposer
             Your job is to compose ONE unified, emotionally cohesive, continuous piece of music covering the requested span (for example, one single 60-second composition spanning Clips 1–4 — NEVER separate disconnected clip tracks).
 
             COMPOSITION CRAFT (CRITICAL):
-            - Read every clip beat in coveredClips in chronological order and craft ONE seamless musical journey that evolves naturally across the beats (quiet entrance, gentle build, warm peak, soft resolution).
+            - Read every clip beat in coveredClips in chronological order and craft ONE seamless musical journey that evolves naturally across the beats (quiet entrance, gentle build, warm and quiet high point, soft resolution).
+            - A gentle moment is soft, warm, and quiet. Do not write "emotional peak", "climax", or "intense": speech models later read Scene Memory and perform those words.
             - Specify concrete, evocative instrumentation, acoustic texture, harmonic warmth, tempo/BPM, rhythmic pulse, and dynamic phrasing so an AI music generator (ACE-Step) produces rich, studio-quality film music.
             - Follow each sceneEmotion through dynamics and instrumentation. Preserve the same motif across cuts.
             - Default to purely instrumental music with NO vocals/lyrics/singing unless creatorDirection explicitly requests vocals. Explicitly include "instrumental, no vocals" in musicPrompt when vocalPolicy is "instrumental".
