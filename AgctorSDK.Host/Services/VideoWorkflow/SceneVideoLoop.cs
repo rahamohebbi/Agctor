@@ -1414,9 +1414,15 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         if (workspace.Prompts?.FirstOrDefault(p => p.Id == clip.ShotId)?.TimedEvents?.Any(e => e.Id == id) == true) return;
         var timing = new SceneTimeRange((long)Math.Round(start * 1000), (long)Math.Round(end * 1000));
         if (timing.End <= timing.Start) return;
-        var dialogue = clip.Speech!.Transcript.Trim();
+        // The raw transcript remains in clip.Speech for review. A wrong take must
+        // not become the script used to revoice the next render.
+        var heard = clip.Speech!.Transcript.Trim();
+        var expected = Dedicated(state) ? clip.NarrationText : SceneSpeechTextReview.Expected(clip, workspace);
+        var dialogue = SceneNativeSpeech.IsPlaceholderSpeechText(expected) ? heard : expected!.Trim();
+        var description = SceneNativeSpeech.Matches(dialogue, heard)
+            ? "Measured spoken line" : "Scripted line with measured timing (transcript differs)";
         if (dialogue.Length > 4000) dialogue = dialogue[..4000];
-        var item = new SceneTimedEvent(id, "dialogue", "Measured spoken line", timing, [], "confirmed", RenderKey(run, state), dialogue);
+        var item = new SceneTimedEvent(id, "dialogue", description, timing, [], "confirmed", RenderKey(run, state), dialogue);
         async Task<int> Save() { await memory.SaveTimedEventAsync(run.WorkspaceId, clip.ShotId, state.WorkspaceRevision, item, ct); return 0; }
         if (SceneVideoTrace.CurrentRole != null && !SceneVideoRoles.MayInvoke(SceneVideoTrace.CurrentRole, "Scene Memory"))
         {

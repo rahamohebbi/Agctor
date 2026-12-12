@@ -1,4 +1,5 @@
 using System.Globalization;
+using AgctorSDK.Core.SceneMemory;
 using System.Text.RegularExpressions;
 
 namespace AgctorSDK.Host.Services.VideoWorkflow;
@@ -93,6 +94,26 @@ public static partial class SceneNativeSpeech
         items.AddRange(QuotedSpeech().Matches(masked).Cast<Match>().Select(m => (m.Index, m.Groups["words"].Value)));
         return items.OrderBy(x=>x.Index).Select(x=>x.Text).ToArray();
     }
+    // A take transcript is timing evidence. It must not replace a script with
+    // an ASR error or a line carried over from another shot.
+    internal static string Script(ScenePromptRecord shot, string? expected, string? takeId)
+    {
+        var edits = (shot.TimedEvents ?? [])
+            .Where(e => e.Protected && e.Kind == "dialogue" && (e.TakeId == null || e.TakeId == takeId)
+                && !IsPlaceholderSpeechText(e.Dialogue))
+            .OrderBy(e => e.Timing.Start).Select(e => e.Dialogue!.Trim()).ToArray();
+        return edits.Length > 0 ? string.Join(" ", edits) : Script(shot.Prompt, expected);
+    }
+
+    internal static string Script(string prompt, string? expected)
+    {
+        var lines = Dialogue().Matches(prompt).Select(m => m.Groups["words"].Value.Trim())
+            .Where(line => !IsPlaceholderSpeechText(line)).ToArray();
+        if (lines.Length == 0 && IsPlaceholderSpeechText(expected))
+            return string.Join(" ", Lines(prompt).Where(line => !IsPlaceholderSpeechText(line)));
+        return lines.Length > 0 ? string.Join(" ", lines) : expected?.Trim() ?? "";
+    }
+
     private static string[] Words(string text) => Tokens().Matches(text.ToLowerInvariant().Replace("’", "").Replace("'", ""))
         .Select(m=>m.Value).ToArray();
     public static bool Matches(string expected, string heard) => Words(expected).SequenceEqual(Words(heard));

@@ -169,7 +169,9 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
             var hasMeasuredSpeech = measuredWords is { Count: > 0 };
             var speechFlagged = context.MeasuredSpeech?.Issues is { Count: > 0 }
                 || string.Equals(context.MeasuredSpeech?.Status, "uncertain", StringComparison.OrdinalIgnoreCase);
-            var canonicalExpected = SceneNativeSpeech.IsPlaceholderSpeechText(context.ExpectedSpeechText) ? null : context.ExpectedSpeechText!.Trim();
+            var script = string.IsNullOrWhiteSpace(context.ExpectedSpeechText)
+                ? SceneNativeSpeech.Script(context.ClipPrompt, null) : context.ExpectedSpeechText.Trim();
+            var canonicalExpected = SceneNativeSpeech.IsPlaceholderSpeechText(script) ? null : script;
             var cleanMeasuredTranscript = SceneNativeSpeech.IsPlaceholderSpeechText(context.MeasuredSpeech?.Transcript) ? null : context.MeasuredSpeech!.Transcript!.Trim();
             var authoritativeSpeechText = speechFlagged
                 ? canonicalExpected
@@ -254,7 +256,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
 
             var plan = ParseTimelinePlanResponse(
                 response, maxMs, hasMeasuredSpeech, measuredStartMs, measuredDurMs,
-                context.MeasuredSpeech, speechFlagged, shouldEmitSpeechCue, authoritativeSpeechText, canonicalExpected);
+                context.MeasuredSpeech, speechFlagged, shouldEmitSpeechCue, authoritativeSpeechText, canonicalExpected, SceneNativeSpeech.Lines(context.ClipPrompt));
 
             var whisperTone = $"{context.DirectorNote} {context.ClipPrompt}".Contains("whisper", StringComparison.OrdinalIgnoreCase);
             var curated = new List<SceneTimelineCue>();
@@ -292,7 +294,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 if (isMusic)
                 {
                     if (!wantMusic) continue;
-                    var musicGain = c.GainDb == 0 ? -7.5 : Math.Clamp(c.GainDb, -18.0, 0.0);
+                    var musicGain = c.GainDb == 0 ? -5.5 : Math.Clamp(c.GainDb, -18.0, 0.0);
                     curated.Add(c with { TrackIndex = 1, Kind = context.MusicAvailable ? "music" : c.Kind, GainDb = musicGain });
                     continue;
                 }
@@ -346,7 +348,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 items = new
                 {
                     type = "object",
-                    required = new[] { "trackKind", "trackIndex", "startMs", "durationMs", "label", "kind" },
+                    required = new[] { "trackKind", "trackIndex", "startMs", "durationMs", "label", "kind", "prompt" },
                     properties = new
                     {
                         trackKind = new { type = "string", @enum = new[] { "audio", "speech" } },
@@ -377,7 +379,8 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
         bool speechFlagged,
         bool shouldEmitSpeechCue,
         string? authoritativeSpeechText,
-        string? canonicalExpected)
+        string? canonicalExpected,
+        IReadOnlyList<string>? scriptLines = null)
     {
         var cues = new List<SceneTimelineCue>();
         if (response.TryGetProperty("cues", out var list) && list.ValueKind == JsonValueKind.Array)
@@ -391,6 +394,10 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 var durationMs = item.TryGetProperty("durationMs", out var dm) && dm.TryGetInt64(out var d) ? Math.Clamp(d, 250, maxMs - startMs) : Math.Min(3000, maxMs - startMs);
                 var label = item.TryGetProperty("label", out var lb) ? (lb.GetString() ?? "").Trim() : "";
                 var kind = item.TryGetProperty("kind", out var kd) ? (kd.GetString() ?? (trackKind == "speech" ? "speech" : "music")) : (trackKind == "speech" ? "speech" : "music");
+                // Classify by sound type before assigning speech windows or voices.
+                kind = kind.Trim().ToLowerInvariant();
+                if (kind is "sfx" or "ambience" or "music" or "original-bed") trackKind = "audio";
+                else if (kind is "speech" or "narration") trackKind = "speech";
                 var prompt = item.TryGetProperty("prompt", out var pr) && pr.ValueKind == JsonValueKind.String ? pr.GetString()?.Trim() : null;
                 var speaker = item.TryGetProperty("speaker", out var sp) && sp.ValueKind == JsonValueKind.String ? sp.GetString()?.Trim() : null;
                 var voice = item.TryGetProperty("voice", out var vc) && vc.ValueKind == JsonValueKind.String ? vc.GetString()?.Trim() : null;
@@ -415,6 +422,33 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
             cues.RemoveAll(c => c.TrackKind == "speech"
                 && SceneNativeSpeech.IsPlaceholderSpeechText(string.IsNullOrWhiteSpace(c.Prompt) ? c.Label : c.Prompt));
 
+            // The label describes the cue. Only the approved words may reach TTS,
+            // even if the LLM omits prompt or there is no Whisper measurement.
+            if (!string.IsNullOrWhiteSpace(authoritativeSpeechText))
+            {
+                var spoken = cues.Where(c => c.TrackKind == "speech").OrderBy(c => c.StartMs).ToArray();
+                var complete = SceneNativeSpeech.Matches(authoritativeSpeechText, string.Join(" ", spoken.Select(c => c.Prompt)));
+                if (scriptLines != null && scriptLines.Count == spoken.Length && spoken.Length > 1
+                    && SceneNativeSpeech.Matches(authoritativeSpeechText, string.Join(" ", scriptLines)))
+                {
+                    for (int i = 0; i < spoken.Length; i++)
+                        cues[cues.IndexOf(spoken[i])] = spoken[i] with { Prompt = scriptLines[i] };
+                }
+                else if (!complete)
+                {
+                    var first = spoken.FirstOrDefault();
+                    var start = first?.StartMs ?? measuredStartMs ?? 0;
+                    var duration = first == null ? measuredDurMs ?? maxMs - start
+                        : spoken.Max(c => c.StartMs + c.DurationMs) - start;
+                    cues.RemoveAll(c => c.TrackKind == "speech");
+                    first ??= new SceneTimelineCue("speech", 1, start, duration, "Dialogue", "speech");
+                    cues.Add(first with { Prompt = authoritativeSpeechText, DurationMs = duration });
+                }
+                else if (spoken.Length == 1)
+                {
+                    cues[cues.IndexOf(spoken[0])] = spoken[0] with { Prompt = authoritativeSpeechText };
+                }
+            }
             if (hasMeasuredSpeech && measuredStartMs.HasValue && measuredDurMs.HasValue)
             {
                 var speechIndices = cues.Select((c, i) => (c, i)).Where(x => x.c.TrackKind == "speech").Select(x => x.i).ToList();

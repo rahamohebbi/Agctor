@@ -587,7 +587,7 @@ public static partial class SceneMusicComposer
         var scopeLabel = DescribeScope(slots, totalClips);
         var label = $"Music: {profile.Theme}";
         if (label.Length > 72) label = label[..72] + "…";
-        var gainDb = ApplyMusicVolumeHint(-7.5, direction);
+        var gainDb = ApplyMusicVolumeHint(-5.5, direction);
 
         return new DirectorAudioPlannedCue(
             ClipSlot: clipSlot,
