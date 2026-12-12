@@ -135,7 +135,8 @@ public sealed record SceneMusicClipBeat(
     long DurationMs,
     string Prompt,
     string? DialogueSummary = null,
-    string? SfxSummary = null);
+    string? SfxSummary = null,
+    string? SceneEmotion = null);
 
 public sealed record SceneMusicCompositionResult(
     SceneWorkspace Workspace,
@@ -181,7 +182,10 @@ public static partial class SceneMusicComposer
         ISceneMusicComposerLlm? musicLlm = null)
     {
         var traces = DirectorAudioTraceStore.Shared;
-        var orderedClips = clips.OrderBy(c => c.ClipSlot).ToList();
+        var orderedClips = clips.OrderBy(c => c.ClipSlot).Select(c =>
+            workspace.Prompts?.FirstOrDefault(p => p.Id == c.ShotId) is { } shot
+                ? c with { SceneEmotion = ScenePerformance.At(workspace, shot).Emotion }
+                : c).ToList();
         var totalFilmMs = orderedClips.Sum(c => Math.Max(1000L, c.DurationMs));
         if (totalFilmMs <= 0) totalFilmMs = 15_000L;
 
@@ -405,6 +409,7 @@ public static partial class SceneMusicComposer
                 filmEndMs = c.FilmStartMs + c.DurationMs,
                 durationMs = c.DurationMs,
                 prompt = c.Prompt.Length > 700 ? c.Prompt[..700] + "…" : c.Prompt,
+                c.SceneEmotion,
                 c.DialogueSummary,
                 c.SfxSummary,
             }).ToArray(),
@@ -419,6 +424,7 @@ public static partial class SceneMusicComposer
             COMPOSITION CRAFT (CRITICAL):
             - Read every clip beat in coveredClips in chronological order and craft ONE seamless musical journey that evolves naturally across the beats (quiet entrance, gentle build, warm peak, soft resolution).
             - Specify concrete, evocative instrumentation, acoustic texture, harmonic warmth, tempo/BPM, rhythmic pulse, and dynamic phrasing so an AI music generator (ACE-Step) produces rich, studio-quality film music.
+            - Follow each sceneEmotion through dynamics and instrumentation. Preserve the same motif across cuts.
             - Default to purely instrumental music with NO vocals/lyrics/singing unless creatorDirection explicitly requests vocals. Explicitly include "instrumental, no vocals" in musicPrompt when vocalPolicy is "instrumental".
             - Respect any story timing cues: if the story asks to leave the first N seconds free of music (e.g. "leave the first two seconds free of music") and requestedRange was not explicitly forced to 0s, set startMs accordingly (e.g. 2000) and durationMs = totalFilmMs - startMs.
             - If existingFilmMusic is provided:
@@ -588,6 +594,13 @@ public static partial class SceneMusicComposer
         var label = $"Music: {profile.Theme}";
         if (label.Length > 72) label = label[..72] + "…";
         var gainDb = ApplyMusicVolumeHint(-5.5, direction);
+        var moods = new List<string>();
+        foreach (var clip in coveredClips)
+            if (!string.IsNullOrWhiteSpace(clip.SceneEmotion) && clip.SceneEmotion != moods.LastOrDefault())
+                moods.Add(clip.SceneEmotion);
+        var score = profile.MusicPrompt;
+        if (moods.Count > 0)
+            score += ". Keep one motif, following the emotional arc: " + string.Join(" to ", moods.Take(8)) + ".";
 
         return new DirectorAudioPlannedCue(
             ClipSlot: clipSlot,
@@ -597,7 +610,7 @@ public static partial class SceneMusicComposer
             DurationMs: durationMs,
             Kind: "music",
             Label: label,
-            Prompt: profile.MusicPrompt,
+            Prompt: score,
             Speaker: null,
             Voice: null,
             Model: "acestep",

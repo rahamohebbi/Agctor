@@ -23,7 +23,9 @@ public sealed record SceneTimeRange(long Start, long End, int RateNumerator = 10
 public sealed record SceneTimedEvent(string Id, string Kind, string Description, SceneTimeRange Timing,
     IReadOnlyList<string> EntityIds, string Status = "planned", string? TakeId = null,
     string? Dialogue = null, string? Before = null, string? After = null,
-    IReadOnlyList<string>? RelatedEventIds = null, bool Protected = false);
+    IReadOnlyList<string>? RelatedEventIds = null, bool Protected = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<SpeechTransition>? SpeechTransitions = null);
 public sealed record SceneTimedEventQuery(string? Text = null, string? ShotId = null, string? EntityId = null,
     string? Kind = null, string? Status = null, string? TakeId = null, SceneTimeRange? Overlap = null,
     int Offset = 0, int Limit = 50, string? ExpectedRevision = null);

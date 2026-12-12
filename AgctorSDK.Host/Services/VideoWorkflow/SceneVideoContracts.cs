@@ -112,6 +112,7 @@ public sealed class SceneVideoClip
     public string Prompt { get; set; } = "";
     public int DurationSeconds { get; set; }
     public string Status { get; set; } = "planned";
+    public ScenePerformance? Performance { get; set; }
     public ScenePromptPreview? Preview { get; set; }
     public bool BeforePromptsWereNull { get; set; }
     public string? VideoPrompt { get; set; }
@@ -383,7 +384,8 @@ public sealed record SceneDirectorClipContext(
     string? PreviousMusicDescription = null,
     bool ContinuousMusic = false,
     bool MusicAvailable = false,
-    IReadOnlyList<string>? ExpectedSfx = null);
+    IReadOnlyList<string>? ExpectedSfx = null,
+    ScenePerformance? Performance = null, IReadOnlyList<SpeechTransition>? PreviousSpeech = null);
 
 public interface ISceneAudioEngineer
 {

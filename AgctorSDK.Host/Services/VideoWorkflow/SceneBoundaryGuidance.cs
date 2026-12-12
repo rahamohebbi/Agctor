@@ -9,6 +9,12 @@ public static class SceneBoundaryGuidance
     public static string? Instruction(SceneVideoState state, SceneVideoClip clip)
     {
         var prompt = "";
+        if (clip.Performance?.Emotion is { } mood)
+        {
+            var prior = state.Current > 0 ? state.Clips[state.Current - 1].Performance?.Emotion : null;
+            var tone = prior != null && prior != mood ? $"Transition from {prior} to {mood}" : $"Scene tone is {mood}";
+            prompt += $"\n{tone}. Support the tone through subtle lighting and contrast. Preserve the established light sources and all explicit lighting directions.";
+        }
         if (state.Current > 0) {
             var previous = state.Clips[state.Current - 1];
             var boundary = previous.Boundary;

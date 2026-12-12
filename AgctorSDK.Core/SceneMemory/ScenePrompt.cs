@@ -18,7 +18,9 @@ public sealed record ScenePromptPreview(string Id, string Revision, string Promp
 public sealed record ScenePromptRecord(string Id, string Prompt, string Label, string Model,
     long FirstSequence, long LastSequence, DateTimeOffset RecordedAt, string SceneLabel = "", double? DurationSeconds = null,
     IReadOnlyList<string>? IntroducedEntityIds = null, IReadOnlyList<SceneEntity>? DesignSnapshots = null,
-    IReadOnlyList<string>? KnownEntityIds = null, IReadOnlyList<SceneTimedEvent>? TimedEvents = null);
+    IReadOnlyList<string>? KnownEntityIds = null, IReadOnlyList<SceneTimedEvent>? TimedEvents = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ScenePerformance? Performance = null);
 
 /// <summary>Shared validation and state reduction for preview and commit. No model output writes directly to storage.</summary>
 public static class ScenePromptReducer
@@ -287,8 +289,9 @@ public static class ScenePromptReducer
             workspace.History.Count + 1L, history.Count, DateTimeOffset.UtcNow, preview.SceneLabel,
             preview.DurationSeconds, entities.Where(e => !originalEntityIds.Contains(e.Id)).Select(e => e.Id).ToArray(),
             SceneShotDesigns.Capture(entities), TimedEvents: timedEvents.ToArray());
+        var shotWorkspace = workspace with { Entities = entities.ToArray(), History = history.ToArray() };
+        record = record with { Performance = ScenePerformance.At(shotWorkspace, record) };
         foreach (var item in timedEvents) SceneTimedEvents.Validate(workspace with { Entities = entities.ToArray() }, record, item);
-        return workspace with { Entities = entities.ToArray(), History = history.ToArray(),
-            Prompts = (workspace.Prompts ?? Array.Empty<ScenePromptRecord>()).Append(record).ToArray() };
+        return shotWorkspace with { Prompts = (workspace.Prompts ?? Array.Empty<ScenePromptRecord>()).Append(record).ToArray() };
     }
 }

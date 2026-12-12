@@ -395,9 +395,13 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         // Voice continuity enforced on Clip 2 output even if fake suggested af_heart
         var clip2Speech = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.TrackKind == "speech");
         Assert.Equal("af_nicole", clip2Speech.Voice);
+        Assert.Equal("shot-1", clip2Speech.SpeechTransition?.FromShotId);
+        Assert.Equal("af_nicole", clip2Speech.SpeechTransition?.PreviousVoice);
+        Assert.Equal("af_nicole", Assert.Single(fakeAudio.Calls[1].PreviousSpeech!).Voice);
         // Confirmed events persisted cleanly in Scene Memory
         var shot2Events = result.Timeline.Shots.Single(s => s.Id == "shot-2").TimedEvents!;
-        Assert.Contains(shot2Events, e => e.Kind == "dialogue" && e.Status == "confirmed");
+        var dialogue = Assert.Single(shot2Events, e => e.Kind == "dialogue" && e.Status == "confirmed");
+        Assert.Equal(clip2Speech.SpeechTransition, Assert.Single(dialogue.SpeechTransitions!));
         Assert.Contains(shot2Events, e => e.Kind == "sound" && e.Timing.Start == 6300 && e.Status == "confirmed");
     }
 

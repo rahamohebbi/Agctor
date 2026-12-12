@@ -212,12 +212,13 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 "- Continuous room/outdoor ambience stays low as atmospheric glue: set `ambience` `gainDb` to -13.0..-9.0.\n" +
                 "AUDIBLE-ONLY FOLEY SOUND DESIGN (CRITICAL):\n" +
                 "- NEVER create SFX or Ambience cues for purely visual/cinematography movements, framing, mouth movements, gaze, or posture pauses! Banned examples: 'Establishing shot...', 'Camera glides/pans/zooms...', 'Fox mouth movements', 'Movement/posture change', 'Subtle movement or pause', 'Visible flower'. If a beat makes NO real sound, emit NOTHING for it.\n" +
-                "- For every real audible action (or expectedSfx item), craft vivid 3-part Foley prompts (sound source + physical material/texture + acoustic space), e.g. 'Crystalline shimmering bell chime and soft petal unfold as moonflower blooms, delicate close stereo air', 'Soft padded footsteps brushing damp stone with subtle cloth rustle', 'Silver water droplet plinking onto dew-wet leaf with gentle reverberant splash', 'Gentle twilight rooftop breeze with distant evening crickets ambience'.\n" +
+                "- Only emit a physical source established by the shot, a confirmed action or explicit direction. Silence is valid. A room, weathered window, camera move or emotional beat alone makes no sound. Never add HVAC, traffic, wildlife, chimes or score swells as filler. Use one concise sound source and its evidenced material per prompt. Expected SFX are suggestions only.\n" +
+                "- Read performance and previousSpeech. Preserve each actor’s identity and cadence, changing delivery only with their character state. Use scene emotion to shape dynamics and space, never to invent additional sounds.\n" +
                 "- Limit to at most 1 continuous ambience cue per clip and up to 2 well-spaced discrete SFX hits per clip — never stack multiple similar cues at the same timestamp.\n" +
                 "PRECISION TIMING & CONTINUITY:\n" +
                 "- When measuredSpeech.Words is present, ALWAYS place dialogue at [measuredStartMs, measuredDurationMs]. Otherwise anchor speech to visualCues 'lip-sync' onset (never 0ms when the character enters/speaks later in the clip).\n" +
                 "- ALWAYS use canonicalExpected as exact spoken words if provided; never propagate garbled/flagged Whisper words.\n" +
-                "- Anchor discrete SFX hits to measured audioEvents or matching visualCues 'action-hit' / visualMotionWindows timestamps (or well-spaced clip moments when expectedSfx lists sounds not yet timed) so EVERY audible clip receives crisp SFX.\n" +
+                "- Anchor discrete SFX hits to measured audioEvents or matching visualCues 'action-hit' / visualMotionWindows timestamps (or well-spaced clip moments when expectedSfx lists sounds not yet timed) only for supported sounds.\n" +
                 "- Keep speaker->voice assignments strictly consistent with assignedSpeakerVoices across clips, choosing only from availableVoices. Follow creator's directorNote when given.\n" +
                 "Return JSON matching the schema with a concise director/sound summary.",
                 JsonSerializer.Serialize(new
@@ -239,6 +240,8 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                     availableVoices = context.AvailableVoices,
                     assignedSpeakerVoices = context.AssignedSpeakerVoices,
                     visualCues = filteredVisualCues,
+                    performance = context.Performance,
+                    previousSpeech = context.PreviousSpeech,
                     expectedSfx = context.ExpectedSfx,
                     audioEvents = context.AudioEvents,
                     visualMotionWindows = context.VisualMotionWindows,
