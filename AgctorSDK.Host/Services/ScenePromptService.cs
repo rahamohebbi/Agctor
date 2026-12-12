@@ -217,6 +217,9 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
 
             Death sets Character life_state=dead; revival life_state=alive before new activity. Other dimensions persist.
             "can sing but got sick" sets BOTH ability_sing=true and health=sick. Sickness doesn't remove ability.
+            Record explicit scene-wide emotion as scene_emotion on the active location, separate from lighting.
+            Use character emotion for feelings, delivery for speaking style and voice for an explicit change of voice identity.
+            Never treat mood, pace or volume as a new speaker. Record only stated changes, with source evidence.
             Explicit inability adds availability_sing=unable. Record independent ability, health, emotion, activity,
             appearance, object condition/power/quantity, location weather/accessibility/lighting, audio playback etc.
             Do not invent consequences for other people/occupants. Only clear states whose ending is supported.

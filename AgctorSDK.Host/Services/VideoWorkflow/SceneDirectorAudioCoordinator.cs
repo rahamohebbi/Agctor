@@ -62,6 +62,7 @@ public static class SceneDirectorAudioCoordinator
         var orderedClips = body.Clips.OrderBy(c => c.ClipSlot).ToList();
         var clipCount = orderedClips.Count;
         var assignedSpeakerVoices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var lastSpeech = new Dictionary<string, (string Shot, SpeechTransition Speech)>(StringComparer.OrdinalIgnoreCase);
         string? previousMusicDescription = null;
 
         var clipSummaries = new List<DirectorAudioClipSummary>(clipCount);
@@ -240,6 +241,24 @@ public static class SceneDirectorAudioCoordinator
                 })
                 .ToArray();
 
+            var performance = ScenePerformance.At(workspace, shot);
+            var transitions = new Dictionary<string, SpeechTransition>(StringComparer.OrdinalIgnoreCase);
+            // Restore earlier performances when retrying a single clip. Never read from later shots.
+            if (clip == orderedClips[0])
+            {
+                foreach (var prior in (workspace.Prompts ?? []).TakeWhile(p => p.Id != shot.Id))
+                foreach (var item in prior.TimedEvents ?? [])
+                foreach (var saved in item.SpeechTransitions ?? [])
+                {
+                    lastSpeech[saved.Speaker] = (prior.Id, saved);
+                    if (availableVoices.Any(v => v.Id == saved.Voice)) assignedSpeakerVoices[saved.Speaker] = saved.Voice;
+                }
+            }
+            foreach (var actor in performance.Characters)
+            {
+                var explicitVoice = availableVoices.FirstOrDefault(v => v.Id.Equals(actor.Voice, StringComparison.OrdinalIgnoreCase));
+                if (explicitVoice != null) assignedSpeakerVoices[actor.Name] = explicitVoice.Id;
+            }
             // Seed assigned speaker voices from shot character entities if not yet locked.
             foreach (var ent in entities.Where(e => string.Equals(e.Kind, "Character", StringComparison.OrdinalIgnoreCase)))
             {
@@ -385,7 +404,9 @@ public static class SceneDirectorAudioCoordinator
                     PreviousMusicDescription: previousMusicDescription,
                     ContinuousMusic: wantMusic && !unifiedMusicHandled,
                     MusicAvailable: body.MusicAvailable && !unifiedMusicHandled,
-                    ExpectedSfx: clip.ExpectedSfx);
+                    ExpectedSfx: clip.ExpectedSfx,
+                    Performance: performance,
+                    PreviousSpeech: lastSpeech.Values.Select(v => v.Speech).ToArray());
                 var aeEx = traces.StartCall(traceId, "Director", "Audio Engineer", "agent", "agent", "arrange", $"Arrange Clip {clip.ClipSlot}", $"Audio Engineer curating {mode} tracks for Clip {clip.ClipSlot} ({shotLabel}).");
                 var llmEx = traces.StartCall(traceId, "Audio Engineer", "Ollama", "agent", "llm", "arrange", $"Model {model}", $"Calling Ollama ({model}) for Clip {clip.ClipSlot} audio plan.", toDetail: model);
                 var aeSw = Stopwatch.StartNew();
@@ -460,15 +481,18 @@ public static class SceneDirectorAudioCoordinator
                 var updated = c;
                 if (trackKind == "speech")
                 {
-                    var spName = string.IsNullOrWhiteSpace(c.Speaker)
-                        ? (entities.FirstOrDefault(e => string.Equals(e.Kind, "Character", StringComparison.OrdinalIgnoreCase))?.Name ?? "Speaker 1")
-                        : c.Speaker.Trim();
+                    var spName = performance.SpeakerFor(workspace, shot.Id, c.Prompt ?? c.Label, c.Speaker);
+                    if (string.IsNullOrWhiteSpace(spName))
+                        spName = performance.Characters.Count == 1 ? performance.Characters[0].Name : "Speaker 1";
                     var chosenVoice = !string.IsNullOrWhiteSpace(c.Voice) ? c.Voice!.Trim() : availableVoices[0].Id;
                     if (assignedSpeakerVoices.TryGetValue(spName, out var lockedVoice))
                         chosenVoice = lockedVoice;
                     else
                         assignedSpeakerVoices[spName] = chosenVoice;
 
+                    lastSpeech.TryGetValue(spName, out var priorLine);
+                    var transition = performance.Transition(spName, chosenVoice, priorLine.Shot, priorLine.Speech);
+                    transitions[spName] = transition;
                     var speechStartMs = c.StartMs;
                     var speechDurationMs = c.DurationMs;
                     if (measuredSpeech?.Words is { Count: > 0 } mWords)
@@ -571,6 +595,13 @@ public static class SceneDirectorAudioCoordinator
                 }
             }
 
+            foreach (var (name, transition) in transitions) lastSpeech[name] = (shot.Id, transition);
+            var evidence = new SceneSoundEvidence(shot, body.DirectorNote, visualCues);
+            var accepted = finalClipCues.Select(evidence.Review).OfType<SceneTimelineCue>().ToList();
+            if (accepted.Count < finalClipCues.Count)
+                agentSteps.Add($"Omitted {finalClipCues.Count - accepted.Count} unsupported sound cue(s).");
+            finalClipCues = accepted;
+
             // Persist curated cues cleanly into Scene Memory
             var savedDialogueCount = 0;
             var savedSoundCount = 0;
@@ -599,7 +630,8 @@ public static class SceneDirectorAudioCoordinator
                         EntityIds: charIds,
                         Status: statusTag,
                         TakeId: takeId,
-                        Dialogue: savedWords.Length > 4000 ? savedWords[..4000] : savedWords);
+                        Dialogue: savedWords.Length > 4000 ? savedWords[..4000] : savedWords,
+                        SpeechTransitions: transitions.Values.ToArray());
                     workspace = await store.SaveTimedEventAsync(workspaceId, clip.ShotId, ScenePromptReducer.Revision(workspace), dlgEv, ct);
                     savedDialogueCount++;
                 }
@@ -680,7 +712,8 @@ public static class SceneDirectorAudioCoordinator
                     SyncDescription: c.SyncAnchor?.Description ?? $"Director · {shotLabel}",
                     VerifiedBy: c.SyncAnchor?.VerifiedBy ?? "Director + Audio Engineer",
                     ShotId: clip.ShotId,
-                    ShotName: shotLabel));
+                    ShotName: shotLabel,
+                    SpeechTransition: c.TrackKind == "speech" && c.Speaker != null ? transitions.GetValueOrDefault(c.Speaker) : null));
             }
 
             clipSummaries.Add(new DirectorAudioClipSummary(
@@ -906,17 +939,11 @@ public static class SceneDirectorAudioCoordinator
 
     private static string? InferSettingAmbience(string prompt)
     {
-        var lower = prompt.ToLowerInvariant();
-        if (lower.Contains("garden") || lower.Contains("rooftop") || lower.Contains("meadow"))
-            return lower.Contains("night") || lower.Contains("moon") || lower.Contains("dusk")
-                ? "Quiet moonlit garden breeze and soft distant evening crickets ambience"
-                : "Gentle outdoor garden breeze and subtle birdsong ambience";
-        if (lower.Contains("rain") || lower.Contains("storm"))
-            return "Soft steady rainfall and atmospheric outdoor air ambience";
-        if (lower.Contains("forest") || lower.Contains("woods"))
-            return "Gentle forest leaves rustling in soft wind ambience";
-        if (lower.Contains("fire") || lower.Contains("campfire") || lower.Contains("fireplace"))
-            return "Warm soft fire crackle and room tone ambience";
+        // Only explicit environmental sources can sustain a bed.
+        if (System.Text.RegularExpressions.Regex.IsMatch(prompt, @"\bbreeze\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "Gentle breeze";
+        if (System.Text.RegularExpressions.Regex.IsMatch(prompt, @"\b(rainfall|raining|rain (?:taps|patters|falls|tapping))\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "Soft steady rainfall";
         return null;
     }
 

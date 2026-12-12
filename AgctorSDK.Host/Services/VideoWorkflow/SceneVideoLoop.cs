@@ -814,7 +814,10 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             {
                 if (!renderer.IsConfigured)
                 { Ask(run, "retry", "Cynelo rendering is not connected. Configure its rendering endpoint, then continue.", [new("retry", "Connection ready — continue")]); return "Waiting for Cynelo."; }
-                if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before rendering.";
+                var renderWorkspace = await UnchangedAsync(run, state, ct);
+                if (renderWorkspace == null) return "Scene Memory changed before rendering.";
+                if (renderWorkspace.Prompts?.FirstOrDefault(p => p.Id == clip.ShotId) is { } renderShot)
+                    clip.Performance = ScenePerformance.At(renderWorkspace, renderShot);
                 await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 var job = await renderer.EnsureAsync(RenderKey(run, state), new(run.Id, run.WorkspaceId, clip.ShotId,
                     state.Current + 1, state.Clips.Count, clip.DurationSeconds, SceneNativeSpeech.RenderPrompt(state, clip),
