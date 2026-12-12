@@ -213,9 +213,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
         var sfxHint = body.ExpectedSfx is { Count: > 0 }
             ? "\nSound / action cues to locate timestamps for: " + string.Join("; ", body.ExpectedSfx.Where(s => !string.IsNullOrWhiteSpace(s)).Take(6))
             : "";
-        var expectedDialogue = string.IsNullOrWhiteSpace(body.ExpectedDialogue)
-            ? string.Join(" ", SceneNativeSpeech.Lines(shot.Prompt))
-            : body.ExpectedDialogue.Trim();
+        var expectedDialogue = SceneNativeSpeech.Script(shot, body.ExpectedDialogue, body.TakeId);
         var promptContext = shot.Prompt + sfxHint;
 
         var report = critic != null
@@ -303,7 +301,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
                 desc = "Measured speech window";
             }
 
-            if (chosenTiming != null)
+            if (chosenTiming != null && !(shot.TimedEvents ?? []).Any(e => e.Protected && e.Id == $"cue-auto-dlg-{scopeKey}"))
             {
                 var entityIds = MatchEntities($"{subjectHint} {shot.Prompt}", preferCharacter: true);
                 var ev = new SceneTimedEvent(
@@ -357,7 +355,8 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
             // Snap Vision frame-level hits to overlapping or nearby acoustic bursts when present.
             var matchingAudio = (audioHints ?? [])
                 .Where(a => OverlapsOrNear(s, e, a.StartSeconds, a.EndSeconds, 1.25))
-                .OrderByDescending(a => a.Strength)
+                .OrderBy(a => Math.Abs(a.StartSeconds - s))
+                .ThenByDescending(a => a.Strength)
                 .FirstOrDefault();
             if (matchingAudio != null)
             {

@@ -85,9 +85,7 @@ public static class SceneDirectorAudioCoordinator
                     ?? throw new KeyNotFoundException($"Shot '{mc.ShotId}' was not found in this story.");
                 var mLabel = string.IsNullOrWhiteSpace(mShot.Label) ? $"Clip {mc.ClipSlot}" : mShot.Label.Trim();
                 var mDurMs = Math.Max(1000L, (long)Math.Round(mc.DurationSeconds * 1000.0));
-                var mDlg = string.IsNullOrWhiteSpace(mc.ExpectedDialogue)
-                    ? string.Join(" ", SceneNativeSpeech.Lines(mShot.Prompt))
-                    : mc.ExpectedDialogue.Trim();
+                var mDlg = SceneNativeSpeech.Script(mShot, mc.ExpectedDialogue, mc.TakeId);
                 if (SceneNativeSpeech.IsPlaceholderSpeechText(mDlg)) mDlg = "";
                 var mSfx = mc.ExpectedSfx is { Count: > 0 }
                     ? string.Join("; ", mc.ExpectedSfx.Where(s => !string.IsNullOrWhiteSpace(s)).Take(4))
@@ -156,9 +154,7 @@ public static class SceneDirectorAudioCoordinator
         {
             var vShot = workspace.Prompts?.SingleOrDefault(p => p.Id == vClip.ShotId)
                 ?? throw new KeyNotFoundException($"Shot '{vClip.ShotId}' was not found in this story.");
-            var vCanonical = string.IsNullOrWhiteSpace(vClip.ExpectedDialogue)
-                ? string.Join(" ", SceneNativeSpeech.Lines(vShot.Prompt))
-                : vClip.ExpectedDialogue.Trim();
+            var vCanonical = SceneNativeSpeech.Script(vShot, vClip.ExpectedDialogue, vClip.TakeId);
             if (SceneNativeSpeech.IsPlaceholderSpeechText(vCanonical))
                 vCanonical = "";
             var vHasMeasured = vClip.MeasuredSpeechStartSeconds is { } vWs && vClip.MeasuredSpeechEndSeconds is { } vWe && vWe > vWs;
@@ -265,9 +261,7 @@ public static class SceneDirectorAudioCoordinator
                 .OrderBy(h => h.StartSeconds)
                 .ToArray();
 
-            var canonicalDialogue = string.IsNullOrWhiteSpace(clip.ExpectedDialogue)
-                ? string.Join(" ", SceneNativeSpeech.Lines(shot.Prompt))
-                : clip.ExpectedDialogue.Trim();
+            var canonicalDialogue = SceneNativeSpeech.Script(shot, clip.ExpectedDialogue, clip.TakeId);
             if (SceneNativeSpeech.IsPlaceholderSpeechText(canonicalDialogue))
                 canonicalDialogue = "";
             var hasMeasuredWindow = clip.MeasuredSpeechStartSeconds is { } ws0 && clip.MeasuredSpeechEndSeconds is { } we0 && we0 > ws0;
@@ -502,7 +496,7 @@ public static class SceneDirectorAudioCoordinator
                 {
                     var musicDesc = !string.IsNullOrWhiteSpace(c.Prompt) ? c.Prompt : c.Label;
                     if (!string.IsNullOrWhiteSpace(musicDesc)) previousMusicDescription = musicDesc.Trim();
-                    var baseMusicGain = c.GainDb == 0 ? -7.5 : Math.Clamp(c.GainDb, -18.0, 0.0);
+                    var baseMusicGain = c.GainDb == 0 ? -5.5 : Math.Clamp(c.GainDb, -18.0, 0.0);
                     updated = c with
                     {
                         ClipSlot = clip.ClipSlot,
@@ -519,7 +513,8 @@ public static class SceneDirectorAudioCoordinator
                     var isAmbience = string.Equals(c.Kind, "ambience", StringComparison.OrdinalIgnoreCase);
                     if (!isAmbience && audioHints is { Length: > 0 })
                     {
-                        var near = audioHints.FirstOrDefault(a => Math.Abs(a.StartSeconds - startSec) <= 1.25);
+                        var near = audioHints.Where(a => Math.Abs(a.StartSeconds - startSec) <= 1.25)
+                            .MinBy(a => Math.Abs(a.StartSeconds - startSec));
                         if (near != null)
                         {
                             var snappedStart = Math.Clamp((long)Math.Round(near.StartSeconds * 1000.0), 0, maxMs - 250);
@@ -543,6 +538,23 @@ public static class SceneDirectorAudioCoordinator
                     };
                 }
 
+                if (updated.TrackKind == "audio" && updated.Kind is "sfx" or "ambience")
+                {
+                    updated = updated with { Speaker = null, Voice = null };
+                    var duplicate = finalClipCues.FindIndex(other => SameEffect(other, updated));
+                    if (duplicate >= 0)
+                    {
+                        // Prefer the descriptive Foley cue over a short label from the same hit.
+                        var prior = finalClipCues[duplicate];
+                        var preferred = (updated.Prompt?.Length ?? 0) > (prior.Prompt?.Length ?? 0) ? updated : prior;
+                        var start = Math.Min(prior.StartMs, updated.StartMs);
+                        var end = Math.Max(prior.StartMs + prior.DurationMs, updated.StartMs + updated.DurationMs);
+                        finalClipCues[duplicate] = updated.Kind == "ambience"
+                            ? preferred with { StartMs = start, DurationMs = end - start }
+                            : preferred with { DurationMs = Math.Min(prior.DurationMs, updated.DurationMs) };
+                        continue;
+                    }
+                }
                 finalClipCues.Add(updated);
             }
 
@@ -569,8 +581,9 @@ public static class SceneDirectorAudioCoordinator
                 var dlgCue = clipAllowsSpeech
                     ? finalClipCues.FirstOrDefault(c => c.TrackKind == "speech" && !SceneNativeSpeech.IsPlaceholderSpeechText(c.Prompt))
                     : null;
-                if (dlgCue != null)
+                if (dlgCue != null && !(shot.TimedEvents ?? []).Any(e => e.Protected && e.Id == $"cue-auto-dlg-{scopeKey}"))
                 {
+                    var savedWords = string.IsNullOrWhiteSpace(canonicalDialogue) ? dlgCue.Prompt! : canonicalDialogue;
                     var dlgEnd = Math.Clamp(dlgCue.StartMs + Math.Max(250, dlgCue.DurationMs), dlgCue.StartMs + 250, maxMs);
                     var charIds = entities
                         .Where(e => string.Equals(e.Kind, "Character", StringComparison.OrdinalIgnoreCase)
@@ -586,7 +599,7 @@ public static class SceneDirectorAudioCoordinator
                         EntityIds: charIds,
                         Status: statusTag,
                         TakeId: takeId,
-                        Dialogue: dlgCue.Prompt!.Length > 4000 ? dlgCue.Prompt[..4000] : dlgCue.Prompt);
+                        Dialogue: savedWords.Length > 4000 ? savedWords[..4000] : savedWords);
                     workspace = await store.SaveTimedEventAsync(workspaceId, clip.ShotId, ScenePromptReducer.Revision(workspace), dlgEv, ct);
                     savedDialogueCount++;
                 }
@@ -596,7 +609,7 @@ public static class SceneDirectorAudioCoordinator
                     var currentShot = workspace.Prompts?.SingleOrDefault(p => p.Id == clip.ShotId);
                     var bogusDlgIds = (currentShot?.TimedEvents ?? [])
                         .Where(e => string.Equals(e.Kind, "dialogue", StringComparison.OrdinalIgnoreCase)
-                            && SceneNativeSpeech.IsPlaceholderSpeechText(e.Dialogue))
+                            && !e.Protected && SceneNativeSpeech.IsPlaceholderSpeechText(e.Dialogue))
                         .Select(e => e.Id)
                         .ToArray();
                     foreach (var oldId in bogusDlgIds)
@@ -609,7 +622,7 @@ public static class SceneDirectorAudioCoordinator
                 var currentShot = workspace.Prompts?.SingleOrDefault(p => p.Id == clip.ShotId);
                 var staleIds = (currentShot?.TimedEvents ?? [])
                     .Where(e => string.Equals(e.Kind, "sound", StringComparison.OrdinalIgnoreCase)
-                        && e.Id.StartsWith($"cue-auto-sfx-{scopeKey}-", StringComparison.Ordinal))
+                        && !e.Protected && e.Id.StartsWith($"cue-auto-sfx-{scopeKey}-", StringComparison.Ordinal))
                     .Select(e => e.Id)
                     .ToArray();
                 foreach (var oldId in staleIds)
@@ -622,6 +635,8 @@ public static class SceneDirectorAudioCoordinator
                     .ToArray();
                 for (var idx = 0; idx < soundCues.Length; idx++)
                 {
+                    if ((currentShot?.TimedEvents ?? []).Any(e => e.Protected && e.Id == $"cue-auto-sfx-{scopeKey}-{idx + 1}"))
+                        continue;
                     var sc = soundCues[idx];
                     var sEnd = Math.Clamp(sc.StartMs + Math.Max(250, sc.DurationMs), sc.StartMs + 250, maxMs);
                     var desc = (!string.IsNullOrWhiteSpace(sc.Prompt) ? sc.Prompt : sc.Label).Trim();
@@ -697,6 +712,24 @@ public static class SceneDirectorAudioCoordinator
             traces.Complete(traceId, "failed", ex.Message);
             throw;
         }
+    }
+
+    internal static bool SameEffect(SceneTimelineCue a, SceneTimelineCue b)
+    {
+        if (a.TrackKind != "audio" || b.TrackKind != "audio" || a.Kind != b.Kind)
+            return false;
+        static string Source(SceneTimelineCue cue)
+        {
+            var text = (cue.Prompt ?? cue.Label).Trim().ToLowerInvariant();
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(?:foot)?steps?\b")) return "steps";
+            if (text.Contains("chair") || text.Contains("cushion")) return "chair";
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\brain(?:fall|ing)?\b")) return "rain";
+            return text;
+        }
+        var sameTime = Math.Abs(a.StartMs - b.StartMs) <= 120;
+        var overlappingBeds = a.Kind == "ambience"
+            && Math.Min(a.StartMs + a.DurationMs, b.StartMs + b.DurationMs) > Math.Max(a.StartMs, b.StartMs);
+        return (sameTime || overlappingBeds) && Source(a) == Source(b);
     }
 
     private static string NormalizeMode(string? mode) => (mode ?? "both").Trim().ToLowerInvariant() switch

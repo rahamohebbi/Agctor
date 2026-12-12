@@ -224,6 +224,56 @@ public sealed class SceneAudioEngineerTests
         Assert.Single(plan.Cues, c => c.Kind == "ambience");
     }
 
+    [Fact]
+    public async Task ArrangeDirectorClip_uses_script_over_labels_and_stale_transcript_and_routes_foley()
+    {
+        var handler = new Handler("""
+        {
+          "summary": "Maya greeting with ambience",
+          "cues": [
+            {"trackKind":"speech","trackIndex":1,"startMs":1560,"durationMs":6720,"label":"Maya monologue","kind":"speech","speaker":"Maya"},
+            {"trackKind":"speech","trackIndex":2,"startMs":1400,"durationMs":350,"label":"Firm step","kind":"sfx","prompt":"Firm step"}
+          ]
+        }
+        """);
+        var ctx = new SceneDirectorClipContext(
+            StoryPrompt: "Mayay promo",
+            ClipPrompt: "Maya smiles and says <d>[English] Great stories need more than random clips. They need memory, direction, and true continuity.</d>",
+            ClipSlot: 1,
+            ClipCount: 1,
+            DurationSeconds: 15,
+            Mode: "all",
+            DirectorNote: null,
+            VisualCues: null,
+            MeasuredSpeech: null,
+            AudioEvents: null,
+            VisualMotionWindows: null,
+            Entities: [new("ent-1", "Maya", "Character", null)],
+            AvailableVoices: [new("am_adam", "Adam", "kokoro", "male")],
+            AssignedSpeakerVoices: new Dictionary<string, string>(),
+            ExpectedSpeechText: SceneNativeSpeech.Script("<d>[English] Great stories need more than random clips. They need memory, direction, and true continuity.</d>", "Wrong words from a previous take."),
+            PreviousMusicDescription: null,
+            ContinuousMusic: false,
+            MusicAvailable: false);
+
+        var plan = await Agent(handler).ArrangeDirectorClipAsync(ctx, "fake", default);
+        Assert.NotNull(plan);
+        var speech = Assert.Single(plan!.Cues, c => c.TrackKind == "speech");
+        Assert.Equal("Great stories need more than random clips. They need memory, direction, and true continuity.", speech.Prompt);
+        Assert.Single(plan.Cues, c => c.Kind == "sfx" && c.TrackKind == "audio");
+    }
+
+    [Fact]
+    public void Director_merges_duplicate_hits_and_overlapping_beds_but_keeps_distinct_sounds()
+    {
+        var hit = new SceneTimelineCue("audio", 2, 450, 350, "First footstep", "sfx");
+        Assert.True(SceneDirectorAudioCoordinator.SameEffect(hit, hit with { Prompt = "A firm step on wood" }));
+        Assert.False(SceneDirectorAudioCoordinator.SameEffect(hit, hit with { StartMs = 1400 }));
+        Assert.False(SceneDirectorAudioCoordinator.SameEffect(hit, hit with { Prompt = "Clock chime" }));
+        var bed = new SceneTimelineCue("audio", 3, 0, 10000, "Soft rain", "ambience");
+        Assert.True(SceneDirectorAudioCoordinator.SameEffect(bed, bed with { StartMs = 8450, Prompt = "Rainfall outside" }));
+    }
+
     private static OllamaSceneAudioEngineer Agent(Handler handler)
     {
         var clients = new Mock<IHttpClientFactory>();
