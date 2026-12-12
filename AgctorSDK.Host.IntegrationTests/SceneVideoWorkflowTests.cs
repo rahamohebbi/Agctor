@@ -3064,6 +3064,9 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Contains("Make the transition seamless and keep warm natural oven light", userContent);
         Assert.Contains("priorCamera", userContent);
         Assert.Contains("\"forbidSpeech\":true", userContent);
+        var systemContent = outerDoc.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+        Assert.Contains("DOWNSTREAM MODELS READ SCENE MEMORY LITERALLY", systemContent);
+        Assert.Contains("emotional peak", systemContent);
     }
 
     private sealed class CaptureHandler(Func<string, string> reply) : HttpMessageHandler
