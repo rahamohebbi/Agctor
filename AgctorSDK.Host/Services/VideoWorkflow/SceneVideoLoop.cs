@@ -106,6 +106,25 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             state.RepeatedFailureCount = 0;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (PlannerRequestException ex)
+        {
+            run.Failures++;
+            var limit = Math.Clamp(state.MaxAttempts, 1, 5);
+            var target = FilmSlot(state) is { } slot ? $"Clip {slot}" : "Video";
+            var step = run.Phase == "visual-revise" ? "visual revision" : "planning";
+            summary = $"{target} {step} paused. {ex.Message}";
+            log.LogWarning("Scene video run {RunId} during {Phase}: {Code}", run.Id, run.Phase, ex.Code);
+            if (ex.Transient && run.Failures < limit)
+            {
+                summary += $" Retrying automatically ({run.Failures}/{limit}).";
+                run.DueAt = DateTimeOffset.UtcNow.AddSeconds(Math.Pow(2, run.Failures));
+            }
+            else
+            {
+                summary += " Your saved clips are unchanged.";
+                Ask(run, "retry", summary, [new("retry", $"Retry {step}"), new("cancel", "Stop here")], ex.Code);
+            }
+        }
         catch (SceneRenderInterventionException ex)
         {
             log.LogWarning("Scene video run {RunId} paused for intervention during {Phase}: code={InterventionCode}",
@@ -609,7 +628,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             var durations = new List<int>();
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)
                 durations.Add(Math.Min(left, state.Input.ClipSeconds));
-            var plan = await planner.PlanAsync(SceneVideoMemoryScope.Select(workspace, state), state, durations, ct);
+            state.ReplacementStageWindow = Stage3DVideoChoreographyCompiler.ReplacementWindow(state, workspace, durations.Count);
+            var plan = await planner.PlanAsync(SceneVideoMemoryScope.ForPlanning(workspace, state), state, durations, ct);
             if (!string.IsNullOrWhiteSpace(plan.Question))
             {
                 Ask(run, "planning", plan.Question, (plan.Choices ?? []).Select((v, i) => new AgentChoice(i.ToString(), v)).ToArray());
@@ -762,7 +782,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                     clip.TransitionCorrection ?? "",
                     string.IsNullOrWhiteSpace(clip.TransitionCorrection) ? [] : [clip.TransitionCorrection]);
                 var revised = await planner.ReviseVisualPromptAsync(
-                    SceneVideoMemoryScope.Select(workspace, state, state.Current),
+                    SceneVideoMemoryScope.ForPlanning(workspace, state),
                     state,
                     clip,
                     feedback,

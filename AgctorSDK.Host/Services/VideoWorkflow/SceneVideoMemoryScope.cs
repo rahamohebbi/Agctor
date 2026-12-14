@@ -5,6 +5,24 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 /// <summary>Read-only retrieval scope: library availability never grants participation in a new video task.</summary>
 public static class SceneVideoMemoryScope
 {
+    // At a mid-film cut, the saved take and later shots are not the opening state.
+    // Resolve cast against the whole film first, then use only prior facts and the
+    // explicit next-shot anchor. Do not change the workspace used for commits.
+    public static SceneWorkspace ForPlanning(SceneWorkspace workspace, SceneVideoState state)
+    {
+        var scoped = Select(workspace, state);
+        if (state.Input.ReplaceClipIndex is not { } slot || slot < 1 ||
+            workspace.Prompts is not { Count: > 0 } shots || slot > shots.Count)
+            return scoped;
+
+        var later = shots.Skip(slot - 1).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        later.ExceptWith(state.Clips.Take(state.Current).Select(c => c.ShotId));
+        return scoped with
+        {
+            History = scoped.History.Where(f => f.PromptId == null || !later.Contains(f.PromptId)).ToArray()
+        };
+    }
+
     public static SceneWorkspace Select(SceneWorkspace workspace, SceneVideoState state, int? completedClips = null)
     {
         var intent = state.Input.Prompt + "\n" + state.Clarifications;

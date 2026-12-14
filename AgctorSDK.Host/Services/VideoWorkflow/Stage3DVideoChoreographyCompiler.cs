@@ -39,6 +39,27 @@ public static partial class Stage3DVideoChoreographyCompiler
         return stagings[^1];
     }
 
+    // Capture the original slot range before replacement shots are appended to memory.
+    // The same source span drives planning, retries, camera review and clip-local foley.
+    public static SceneStageWindow? ReplacementWindow(SceneVideoState state, SceneWorkspace workspace, int count)
+    {
+        if (state.Input.KeepLaterClips != true || state.Input.ReplaceClipIndex is not { } slot ||
+            slot < 1 || count < 1 || workspace.Prompts is not { Count: > 0 } shots ||
+            state.FilmClipCount is { } filmCount && filmCount != shots.Count ||
+            slot - 1 + count > shots.Count || shots.Any(s => s.DurationSeconds is not > 0))
+            return null;
+        var total = shots.Sum(s => s.DurationSeconds!.Value);
+        var start = shots.Take(slot - 1).Sum(s => s.DurationSeconds!.Value);
+        var end = start + shots.Skip(slot - 1).Take(count).Sum(s => s.DurationSeconds!.Value);
+        return new(start / total, end / total);
+    }
+
+    private static (double Offset, double Scale) SourceMapping(SceneVideoState state, double stageDur, double totalVideoSec)
+    {
+        var span = state.ReplacementStageWindow ?? new SceneStageWindow(0, 1);
+        return (stageDur * span.StartFraction, stageDur * (span.EndFraction - span.StartFraction) / totalVideoSec);
+    }
+
     public static IReadOnlyList<Stage3DClipChoreographyDirective>? BuildPlannerDirectives(
         SceneVideoState state,
         IReadOnlyList<int> durations)
@@ -50,7 +71,7 @@ public static partial class Stage3DVideoChoreographyCompiler
         var setSummary = BuildSetSummary(state.VerifiedSetBlueprints?.FirstOrDefault());
         double totalVideoSec = Math.Max(1.0, durations.Sum());
         double stageDur = staging.DurationSeconds > 0.5 ? staging.DurationSeconds : totalVideoSec;
-        double scale = stageDur / totalVideoSec;
+        var (offset, scale) = SourceMapping(state, stageDur, totalVideoSec);
 
         var directives = new List<Stage3DClipChoreographyDirective>(durations.Count);
         double videoCursor = 0.0;
@@ -61,8 +82,8 @@ public static partial class Stage3DVideoChoreographyCompiler
             double clipVideoEnd = videoCursor + durations[i];
             videoCursor = clipVideoEnd;
 
-            double srcStart = Math.Round(clipVideoStart * scale, 2);
-            double srcEnd = Math.Round(clipVideoEnd * scale, 2);
+            double srcStart = Math.Round(offset + clipVideoStart * scale, 2);
+            double srcEnd = Math.Round(offset + clipVideoEnd * scale, 2);
 
             var overlappingShots = staging.CameraShots
                 .Where(s => s.EndSec > srcStart + 0.05 && s.StartSec < srcEnd - 0.05)
@@ -179,11 +200,11 @@ public static partial class Stage3DVideoChoreographyCompiler
 
         double totalVideoSec = Math.Max(1.0, state.Clips.Sum(c => Math.Max(1, c.DurationSeconds)));
         double stageDur = staging.DurationSeconds > 0.5 ? staging.DurationSeconds : totalVideoSec;
-        double scale = stageDur / totalVideoSec;
+        var (offset, scale) = SourceMapping(state, stageDur, totalVideoSec);
 
         double videoStart = state.Clips.Take(clipZeroIndex).Sum(c => Math.Max(1, c.DurationSeconds));
-        double srcStart = videoStart * scale;
-        double srcEnd = (videoStart + clipDurationSeconds) * scale;
+        double srcStart = offset + videoStart * scale;
+        double srcEnd = offset + (videoStart + clipDurationSeconds) * scale;
 
         var cues = new List<SceneVisualCue>();
         foreach (var line in rawCues)

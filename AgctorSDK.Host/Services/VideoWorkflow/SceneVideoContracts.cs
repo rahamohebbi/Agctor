@@ -30,6 +30,7 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Stage3DStageId = null,
     /// <summary>Optional AGCTOR scene-stage-3d run ID linked via IGraphBridge and Scene Memory.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null);
+public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
     public StartSceneVideoRun Input { get; set; } = null!;
@@ -78,6 +79,7 @@ public sealed class SceneVideoState
     public string ExpectedSpeechLanguage { get; set; } = "auto";
     /// <summary>Observed ending boundary of the immediately preceding clip in the film when continuing a story (Clip 1 of a continue run).</summary>
     public SceneBoundaryObservation? PriorFilmBoundary { get; set; }
+    public SceneStageWindow? ReplacementStageWindow { get; set; }
     /// <summary>Total clips in the existing Cynelo film when the project is prepared.</summary>
     public int? FilmClipCount { get; set; }
     /// <summary>Observed opening/camera anchor of the kept clip immediately following a mid-film replacement (e.g. Clip 2 when replacing Clip 1, or Clip 3 when replacing Clip 2).</summary>

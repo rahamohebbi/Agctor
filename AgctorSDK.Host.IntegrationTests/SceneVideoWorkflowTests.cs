@@ -37,6 +37,146 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         return (await runs.GetAsync(id))!;
     }
     [Fact]
+    public async Task Replacement_planner_compacts_memory_and_expands_only_on_context_overflow()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var workspace = new SceneWorkspace("ws", "Film", now, [new("maya", "Maya", "Character")],
+            [new(1, "maya", "coat", "red", "", now),
+             new(2, "maya", "coat", "blue", new string('X', 70000), now),
+             new(3, "maya", "action", "steps forward", "private note", now, IsEvent: true, ParticipantIds: ["maya"])]);
+        var state = new SceneVideoState
+        {
+            Input = new("r", "ws", "Bridge the doorway", 10, 10, ReplaceClipIndex: 2, KeepLaterClips: true),
+            Model = "test-model",
+            NextFilmAnchor = new(3, "third", "Maya turns left", 10, null, null)
+        };
+        var sizes = new List<int>();
+        var contexts = new List<string>();
+        var client = new TracedClientFactory(request =>
+        {
+            var payload = JsonDocument.Parse(request.Content!.ReadAsStringAsync().Result).RootElement;
+            sizes.Add(payload.GetProperty("options").GetProperty("num_ctx").GetInt32());
+            contexts.Add(payload.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            Assert.Equal("test-model", payload.GetProperty("model").GetString());
+            return sizes.Count == 1
+                ? new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"the prompt is longer than the context length currently available to the model"}""") }
+                : new(System.Net.HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { message = new { content = JsonSerializer.Serialize(new { clips = new[] { "Maya walks." } }) } }) };
+        });
+        var plan = await new OllamaSceneVideoPlanner(client).PlanAsync(workspace, state, [10], default);
+        Assert.Equal("Maya walks.", Assert.Single(plan.Clips));
+        Assert.Equal(new[] { 16384, 32768 }, sizes);
+        Assert.Equal(contexts[0], contexts[1]);
+        var data = JsonDocument.Parse(contexts[0]).RootElement;
+        Assert.Equal(2, data.GetProperty("replacingFilmSlot").GetInt32());
+        Assert.Equal("Maya turns left", data.GetProperty("nextClipAnchor").GetProperty("prompt").GetString());
+        Assert.Equal("blue", Assert.Single(data.GetProperty("facts").EnumerateArray()).GetProperty("Value").GetString());
+        Assert.Equal("steps forward", data.GetProperty("recentEvents")[0].GetProperty("Value").GetString());
+        Assert.DoesNotContain("Note", contexts[0]);
+        Assert.Equal(70000, workspace.History[1].Note.Length);
+    }
+
+    [Theory]
+    [InlineData(400, "prompt is longer than the context length", 2, "planner_context_limit")]
+    [InlineData(400, "bad schema", 1, "planner_rejected")]
+    [InlineData(404, "not found", 1, "planner_model_missing")]
+    [InlineData(403, "denied", 1, "planner_access")]
+    [InlineData(503, "busy", 1, null)]
+    public async Task Replacement_planning_handles_rejections_before_any_render(int status, string error, int expectedCalls, string? code)
+    {
+        var run = await Create(seconds: 10);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.Input = state.Input with { StoryMode = "continue", ReplaceClipIndex = 2, KeepLaterClips = true };
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        lease.Run.Phase = "plan";
+        var calls = 0;
+        var client = new TracedClientFactory(_ =>
+        {
+            calls++;
+            return new((System.Net.HttpStatusCode)status) { Content = System.Net.Http.Json.JsonContent.Create(new { error = error + " PRIVATE-DETAIL" }) };
+        });
+        var loop = new SceneVideoLoop(runs, memory, new OllamaSceneVideoPlanner(client), interpreter, renderer,
+            options, NullLogger<SceneVideoLoop>.Instance);
+        await loop.StepAsync(lease, default);
+        run = (await runs.GetAsync(run.Id))!;
+        Assert.Equal(expectedCalls, calls);
+        Assert.Empty(renderer.Requests);
+        Assert.Empty(SceneVideoLoop.State(run).Clips);
+        Assert.Equal(state.WorkspaceRevision, ScenePromptReducer.Revision(await memory.GetAsync(run.WorkspaceId)));
+        Assert.DoesNotContain(await runs.EventsAsync(run.Id), e => e.Message.Contains("PRIVATE-DETAIL"));
+        if (code == null)
+        {
+            Assert.Null(run.Question);
+            Assert.Equal("running", run.Status);
+            Assert.Equal(1, run.Failures);
+            return;
+        }
+        Assert.Equal("waiting", run.Status);
+        Assert.Equal(code, run.Question!.Code);
+        Assert.Contains("Clip 2", run.Question.Prompt);
+        Assert.Contains("Ollama", run.Question.Prompt);
+        Assert.Contains($"HTTP {status}", run.Question.Prompt);
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "retry", null));
+        await Tick(run.Id);
+        run = await Tick(run.Id);
+        Assert.Equal("prepare", run.Phase);
+        Assert.Equal(2, SceneVideoLoop.FilmSlot(SceneVideoLoop.State(run)));
+        Assert.True(SceneVideoLoop.State(run).Input.KeepLaterClips);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public void Replacement_planning_starts_from_previous_shot_without_replaying_future_events()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var shots = new[] { "first", "old", "next" }.Select((id, i) =>
+            new ScenePromptRecord(id, "Maya walks.", "clip", "test", i + 1, i + 1, now, DurationSeconds: 10)).ToArray();
+        var workspace = new SceneWorkspace("ws", "Film", now, [new("maya", "Maya", "Character")],
+            [new(1, "maya", "mood", "calm", "", now, PromptId: "first"),
+             new(2, "maya", "mood", "worried", "", now, PromptId: "old"),
+             new(3, "maya", "action", "runs away", "", now, PromptId: "next", IsEvent: true),
+             new(4, "maya", "hair", "brown", "", now)], shots);
+        var state = new SceneVideoState
+        {
+            Input = new("r", "ws", "Maya looks up.", 10, 10, StoryMode: "continue", ReplaceClipIndex: 2, KeepLaterClips: true),
+            NextFilmAnchor = new(3, "next", "Maya runs away", 10, null, null)
+        };
+        var scoped = SceneVideoMemoryScope.ForPlanning(workspace, state);
+        Assert.Equal(new[] { "calm", "brown" }, scoped.History.Select(f => f.Value));
+        Assert.Equal(4, workspace.History.Count);
+        var span = Stage3DVideoChoreographyCompiler.ReplacementWindow(state, workspace, 1)!;
+        Assert.Equal(10, 30 * span.StartFraction, 6);
+        Assert.Equal(20, 30 * span.EndFraction, 6);
+    }
+
+    [Fact]
+    public void Clip_two_replacement_uses_original_time_span_for_3D_direction_and_foley()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var shots = new[] { 8, 12, 10 }.Select((seconds, i) =>
+            new ScenePromptRecord($"shot{i}", "shot", "clip", "fake", i, i, now, DurationSeconds: seconds)).ToArray();
+        var workspace = new SceneWorkspace("ws", "Film", now, [], [], shots);
+        var state = new SceneVideoState
+        {
+            Input = new("r", "ws", "Bridge the doorway", 10, 10, ReplaceClipIndex: 2, KeepLaterClips: true),
+            FilmClipCount = 3,
+            Clips = [new() { ShotId = "new", DurationSeconds = 10 }],
+            VerifiedShotStagings = [new("ws", "shot", "stage", 1, 30, 1, 95, [], [], null, "stage", now,
+                ActionBeats: ["1s-3s: enters", "10s-12s: sits", "22s-24s: leaves"],
+                SoundCues: ["1s-3s [foley]: door", "11s-12s [foley]: chair", "22s-24s [foley]: footsteps"])]
+        };
+        state.ReplacementStageWindow = Stage3DVideoChoreographyCompiler.ReplacementWindow(state, workspace, 1);
+        state = JsonSerializer.Deserialize<SceneVideoState>(JsonSerializer.Serialize(state))!;
+        var directive = Assert.Single(Stage3DVideoChoreographyCompiler.BuildPlannerDirectives(state, [10])!);
+        Assert.Equal(8, directive.SourceStartSec);
+        Assert.Equal(20, directive.SourceEndSec);
+        Assert.Equal("10s-12s: sits", directive.SubjectBlockingDirective);
+        var cue = Assert.Single(Stage3DVideoChoreographyCompiler.ExtractGrounded3DFoleyCues(state, 0, 10));
+        Assert.Equal("chair", cue.Description);
+        Assert.Equal(2.5, cue.StartSeconds);
+    }
+
+    [Fact]
     public async Task Three_clips_preserve_order_durations_memory_and_continuation_frames()
     {
         var run = await Create();
@@ -1830,7 +1970,7 @@ public sealed class SceneVideoWorkflowTests : IDisposable
     }
     private sealed class TracedClientFactory(Func<HttpRequestMessage, HttpResponseMessage> respond) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(new SceneVideoTraceHandler("cynelo") { InnerHandler = new StubHandler(respond) });
+        public HttpClient CreateClient(string name) => new(new SceneVideoTraceHandler(name == "SceneVideoPlanner" ? "ollama" : "cynelo") { InnerHandler = new StubHandler(respond) });
     }
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
