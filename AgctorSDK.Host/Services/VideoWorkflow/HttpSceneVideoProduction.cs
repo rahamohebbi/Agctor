@@ -7,6 +7,11 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOptionsMonitor<SceneVideoOptions> options,
     ILogger<HttpSceneVideoProduction>? log = null) : ISceneVideoProduction
 {
+    public Task<SceneVideoProject> RecoverRetakeAsync(string runId, string storyId, string name, string projectId,
+        int slot, int seconds, int filmClipCount, CancellationToken ct) =>
+        Send<SceneVideoProject>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/project",
+            new { storyId, mode = "continue", name, projectId, replaceClipIndex = slot, continuityMedia = "original",
+                keepLaterClips = true, recover = new { seconds, filmClipCount } }, ct);
     public Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
         int slot, string retakeId, CancellationToken ct) =>
         Send<SceneVideoProject>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/project",

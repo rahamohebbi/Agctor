@@ -164,7 +164,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             log.LogWarning(ex, "Shot plan validation failed for {RunId}, clip {ClipNumber}", run.Id, state.ReviewIndex + 1);
             run.Failures++;
             state.PlanProblem = ScenePlanProblem.From(state.ReviewIndex, ex);
-            summary = $"Clip {state.ReviewIndex + 1}: {FailureReason(ex)}. {state.PlanProblem.Stage}. " +
+            summary = $"Clip {ClipFilmSlot(state, state.ReviewIndex) ?? state.ReviewIndex + 1}: {FailureReason(ex)}. {state.PlanProblem.Stage}. " +
                 string.Join(" ", state.PlanProblem.Issues) + " Checked shots and narration are preserved. Resume the failed check, start this shot’s planning over, or revise its instructions.";
             // The interpreter already exhausted its bounded repairs/splitting. Repeating that
             // entire cycle automatically with the same checkpoint is not recovery.
@@ -197,9 +197,39 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             run.Status == "waiting" ? run.Question?.Prompt ?? summary : summary, ct, role == "Director" ? null : new(role, "Director", dispatchedPhase, exchangeId));
     }
 
+    private const string RetryCheckLabel = "Retry failed check · keep checked sections";
+
+    // Compatibility only for the stock prompts emitted by the old empty Replace form.
+    // Never reinterpret creator direction, a resized/open slot, or work that reached submission.
+    private static bool IsDefaultReplacement(SceneVideoState state)
+    {
+        var input = state.Input;
+        if (!state.ProductionEnabled || state.Retake != null || input.RetakeId != null || !input.ReviewPlan ||
+            input.StoryMode != "continue" || input.KeepLaterClips != true || input.ReplaceClipIndex is not { } slot ||
+            state.FilmClipCount is not { } count || slot < 1 || slot > count || state.Current != 0 ||
+            state.ProjectId == null || input.ProjectId != state.ProjectId || input.ClipSeconds != input.TotalSeconds ||
+            state.PlanReviewed || state.ReviewIndex != 0 || !string.IsNullOrWhiteSpace(state.Clarifications) ||
+            state.HumanNotes.Any(note => note != RetryCheckLabel) || input.AudioModel != null ||
+            input.ContinuityMedia != null || input.NarrationMode != "native" || input.SpeechLanguage != null ||
+            input.Stage3DStageId != null || input.PeerStage3DRunId != null || input.References is { Count: > 0 } ||
+            state.Clips is not ([] or [{ Status: "planned", Preview: null, VideoUrl: null, RenderAttempt: 1,
+                SubmittedAt: null, ProviderJobId: null }])) return false;
+        var template = slot == count ? "Continue this story at this shot using Scene Memory."
+            : slot == 1 ? "Replace clip 1 so it leads smoothly into clip 2 using Scene Memory."
+            : $"Replace clip {slot} so it bridges smoothly from clip {slot - 1} into clip {slot + 1} using Scene Memory.";
+        return input.Prompt == template;
+    }
+
+    private static string ResolveSavedRetake(AgentRun run, SceneVideoState state)
+    {
+        state.ResolvingSavedRetake = true;
+        run.Phase = "project";
+        return $"Verifying the saved take for clip {state.Input.ReplaceClipIndex} without replanning the film.";
+    }
+
     private static bool CanDefer(AgentRun run, SceneVideoState state, Exception ex)
     {
-        if (state.Input.DirectorMode != true && state.Input.RetakeId == null) return false;
+        if (state.Input.DirectorMode != true && state.Input.RetakeId == null && !state.ResolvingSavedRetake) return false;
         if (state.ServiceDeferrals >= 8 || run.Phase is not ("project" or "submit" or "poll" or "finish"
             or "audio-process" or "clip-audio-process")) return false;
         return ex switch
@@ -659,6 +689,31 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 currentWorkspace = await SeedStarterReferencesAsync(state, currentWorkspace, ct);
                 state.WorkspaceRevision = ScenePromptReducer.Revision(currentWorkspace);
             }
+            if (state.ResolvingSavedRetake)
+            {
+                if (!IsDefaultReplacement(state) || await UnchangedAsync(run, state, ct) == null)
+                {
+                    AskConflict(run);
+                    return "The saved replacement changed before it could be resumed.";
+                }
+                var slot = state.Input.ReplaceClipIndex!.Value;
+                var recovered = await production!.RecoverRetakeAsync(run.Id, state.StoryId!, state.StoryName!,
+                    state.ProjectId!, slot, state.Input.TotalSeconds, state.FilmClipCount!.Value, ct);
+                if (recovered.ProjectId != state.ProjectId || recovered.FilmClipCount != state.FilmClipCount ||
+                    recovered.Retake is not { } source || source.Seconds != state.Input.TotalSeconds ||
+                    string.IsNullOrWhiteSpace(source.TakeId) || string.IsNullOrWhiteSpace(source.ShotId))
+                    throw new SceneRenderInterventionException("Cynelo could not verify this saved take. Reopen the project and choose Replace on the current clip.", "film_changed");
+                state.Retake = source;
+                state.Input = state.Input with { RetakeId = source.TakeId, ContinuityMedia = "original", ReviewPlan = false };
+                state.ResolvingSavedRetake = state.AudioEnabled = state.SpeechReviewEnabled = false;
+                state.ReviewWorkspace = null;
+                state.PlanProblem = null;
+                state.PriorFilmBoundary = null;
+                state.NextFilmAnchor = null;
+                state.Clips.Clear();
+                run.Phase = "plan";
+                return $"Recovered clip {slot} from Scene Memory. Keeping the original soundtrack and both cuts.";
+            }
             var project = state.Input.RetakeId is { } takeId
                 ? await production!.EnsureRetakeAsync(run.Id, state.StoryId!, state.StoryName!, state.Input.ProjectId!,
                     state.Input.ReplaceClipIndex!.Value, takeId, ct)
@@ -714,6 +769,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
         if (run.Phase == "plan")
         {
+            if (state.Clips.Count == 0 && IsDefaultReplacement(state))
+                return ResolveSavedRetake(run, state);
             var workspace = await UnchangedAsync(run, state, ct);
             if (workspace == null) return "Scene Memory changed.";
             await LoadPriorFilmBoundaryAsync(run, state, workspace, ct);
@@ -1075,7 +1132,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     {
         var run = lease.Run;
         if (run.Phase == "plan-review" && run.Question?.Kind == "retry") {
-            Ask(run, "planning-retry", $"Clip {state.ReviewIndex + 1} could not finish its scene check. Earlier checked shots and narration are preserved. Resume the failed check, start this shot’s planning over, or revise its instructions.", PlanningChoicesFor(run, state.PlanProblem));
+            Ask(run, "planning-retry", $"Clip {ClipFilmSlot(state, state.ReviewIndex) ?? state.ReviewIndex + 1} could not finish its scene check. Earlier checked shots and narration are preserved. Resume the failed check, start this shot’s planning over, or revise its instructions.", PlanningChoicesFor(run, state.PlanProblem));
             await runs.SaveAsync(lease, "Planner", "waiting", run.Question!.Prompt, ct);
             return;
         }
@@ -1386,7 +1443,12 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             try
             {
                 using (SceneVideoTrace.SwitchRole(SceneVideoRoles.VisualCritic))
-                    anchorEvidence = await production.AnchorEvidenceAsync(run.Id, state.ProjectId!, nextSlot, ContinuityMedia(state), ct);
+                {
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    if (state.Retake != null) budget.CancelAfter(TimeSpan.FromSeconds(5));
+                    anchorEvidence = await production.AnchorEvidenceAsync(run.Id, state.ProjectId!, nextSlot,
+                        ContinuityMedia(state), budget.Token).WaitAsync(budget.Token);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
@@ -1408,7 +1470,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             : nextShot?.Prompt?.Trim();
 
         SceneBoundaryState? observedOpening = null;
-        if (anchorEvidence?.Opening?.Valid() == true && critic != null)
+        // A retake is conditioned on the actual next frame in Cynelo. Do not hold
+        // submission behind a second vision-model description of the same frame.
+        if (state.Retake == null && anchorEvidence?.Opening?.Valid() == true && critic != null)
         {
             try
             {
@@ -1860,6 +1924,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         if (question.Kind == "conflict")
         { run.Status = "waiting"; run.Reply = null; return question.Prompt; }
         if (run.Phase == "plan-review" && question.Kind is "retry" or "planning-retry") {
+            if (reply.Choice == "retry" && string.IsNullOrWhiteSpace(reply.Text) && IsDefaultReplacement(state))
+            {
+                run.Question = null;
+                run.Reply = null;
+                run.Status = "running";
+                return ResolveSavedRetake(run, state);
+            }
             var failed = state.Clips[state.ReviewIndex];
             if (reply.Choice == "revise-shot" && (string.IsNullOrWhiteSpace(reply.Text) || reply.Text.Length > 6000)) {
                 run.Reply = null; run.Status = "waiting";
@@ -2400,7 +2471,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 : null);
         var retryChoice = new AgentChoice(
             "retry",
-            "Retry failed check · keep checked sections",
+            RetryCheckLabel,
             Recommended: !recommendContinue ? true : null,
             RecommendationReason: !recommendContinue
                 ? "Recommended first — checked sections are saved so resuming avoids redoing completed work."

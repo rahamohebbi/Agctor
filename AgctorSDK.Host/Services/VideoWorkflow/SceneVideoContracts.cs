@@ -36,6 +36,7 @@ public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
     public SceneRetake? Retake { get; set; }
+    public bool ResolvingSavedRetake { get; set; }
     // Stored with the run so process restarts never reset a retry budget.
     public int ServiceDeferrals { get; set; }
     public string? DeferredPhase { get; set; }
@@ -306,13 +307,15 @@ public sealed record SceneAnchorEvidence(
 /// <summary>Frame-difference of the three ending stills. Not optical flow.</summary>
 public sealed record SceneMotionSummary(double Change, string Direction, bool Consistent);
 public sealed record SceneRetake(string ShotId, string? PreviousShotId, string? PreviousKey,
-    string? NextShotId, int Seconds, double StartFraction, double EndFraction);
+    string? NextShotId, int Seconds, double StartFraction, double EndFraction, string? TakeId = null);
 public sealed record SceneVideoProject(string ProjectId, bool? ContinuousMusic = null, int? FilmClipCount = null,
     SceneRetake? Retake = null);
 public sealed record SceneVideoDelivery(string VideoUrl);
 /// <summary>Idempotent studio operations, invoked only by leased specialist actors.</summary>
 public interface ISceneVideoProduction
 {
+    Task<SceneVideoProject> RecoverRetakeAsync(string runId, string storyId, string name, string projectId,
+        int slot, int seconds, int filmClipCount, CancellationToken ct) => throw new NotSupportedException("Update the studio to resume this replacement.");
     Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
         int slot, string retakeId, CancellationToken ct) => throw new NotSupportedException("Studio retakes are unavailable.");
     Task<SceneVideoProject> EnsureProjectAsync(string runId, string storyId, string mode, string name, CancellationToken ct,
