@@ -214,6 +214,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 "AUDIBLE-ONLY FOLEY SOUND DESIGN (CRITICAL):\n" +
                 "- NEVER create SFX or Ambience cues for purely visual/cinematography movements, framing, mouth movements, gaze, or posture pauses! Banned examples: 'Establishing shot...', 'Camera glides/pans/zooms...', 'Fox mouth movements', 'Movement/posture change', 'Subtle movement or pause', 'Visible flower'. If a beat makes NO real sound, emit NOTHING for it.\n" +
                 "- Only emit a physical source established by the shot, a confirmed action or explicit direction. Silence is valid. A room, weathered window, camera move or emotional beat alone makes no sound. Never add HVAC, traffic, wildlife, chimes or score swells as filler. Use one concise sound source and its evidenced material per prompt. Expected SFX are suggestions only.\n" +
+                "- Match previousAmbience only if the same source continues here. Keep its timbre, level and perspective across the cut. Never repeat a discrete hit at the cut or add transition whooshes. A visible prop does not make a sound without an action.\n" +
                 "- Read performance and previousSpeech. Preserve each actor’s identity and cadence, changing delivery only with their character state. Use scene emotion to shape dynamics and space, never to invent additional sounds.\n" +
                 "- Limit to at most 1 continuous ambience cue per clip and up to 2 well-spaced discrete SFX hits per clip — never stack multiple similar cues at the same timestamp.\n" +
                 "PRECISION TIMING & CONTINUITY:\n" +
@@ -221,7 +222,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                 "- ALWAYS use canonicalExpected as exact spoken words if provided; never propagate garbled/flagged Whisper words.\n" +
                 DownstreamModelWords.Guidance + "\n" +
                 "- A speech cue prompt is only the spoken line. A music cue prompt is the Music sentence. A sound cue prompt is the Sound sentence. Do not copy a score sentence into speech.\n" +
-                "- Anchor discrete SFX hits to measured audioEvents or matching visualCues 'action-hit' / visualMotionWindows timestamps (or well-spaced clip moments when expectedSfx lists sounds not yet timed) only for supported sounds.\n" +
+                "- Time hits to confirmed Scene Memory events or matching visible action. Audio peaks and motion windows can refine timing only. Leave uncertain hits out.\n" +
                 "- Keep speaker->voice assignments strictly consistent with assignedSpeakerVoices across clips, choosing only from availableVoices. Follow creator's directorNote when given.\n" +
                 "Return JSON matching the schema with a concise director/sound summary.",
                 JsonSerializer.Serialize(new
@@ -245,6 +246,7 @@ public sealed class OllamaSceneAudioEngineer(IHttpClientFactory clients) : IScen
                     visualCues = filteredVisualCues,
                     performance = context.Performance,
                     previousSpeech = context.PreviousSpeech,
+                    previousAmbience = context.PreviousAmbience,
                     expectedSfx = context.ExpectedSfx,
                     audioEvents = context.AudioEvents,
                     visualMotionWindows = context.VisualMotionWindows,

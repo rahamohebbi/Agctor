@@ -62,4 +62,58 @@ public sealed class ScenePerformanceTests
         var result = evidence.Review(new("audio", 3, 0, 2000, "Rain on glass, urban hum, air conditioning", "ambience"));
         Assert.Equal("Soft rain tapping on window glass, heard from inside", result?.Prompt);
     }
+
+    [Theory]
+    [InlineData("She stands beside a closed door.", "Door slam")]
+    [InlineData("A chair stands in the studio.", "Chair creaking")]
+    [InlineData("Maya considers her next steps.", "Footsteps")]
+    [InlineData("She walks across the studio.", "Footsteps and applause")]
+    [InlineData("A warm wooden floor in a studio.", "Deep wooden floor rumble")]
+    [InlineData("A camera glides toward Maya.", "Transition whoosh")]
+    public void Props_and_unrelated_actions_do_not_authorize_foley(string shot, string effect)
+    {
+        var evidence = new SceneSoundEvidence(Shot(shot), null, null);
+        Assert.Null(evidence.Review(new("audio", 2, 0, 1800, effect, "sfx")));
+    }
+
+    [Fact]
+    public void Separates_a_continuous_hum_from_an_unverified_squeak()
+    {
+        var evidence = new SceneSoundEvidence(Shot("The rack rolls on metal wheels. Soft oven hum."), null, null);
+        var bed = evidence.Review(new("audio", 3, 0, 10000, "Soft oven hum and metal wheel sounds", "ambience"));
+        var hit = evidence.Review(new("audio", 2, 900, 500, "Metal wheels squeaking", "sfx"));
+        Assert.Equal("oven hum", bed?.Prompt);
+        Assert.Equal("Metal wheels rolling", hit?.Prompt);
+        Assert.Null(evidence.Review(new("audio", 3, 0, 10000, "Engine hum", "ambience")));
+    }
+
+    [Fact]
+    public void Matching_take_beats_an_unrelated_burst_and_previous_automatic_guesses()
+    {
+        var shot = Shot("Maya in a studio.") with { TimedEvents = [
+            new("user", "sound", "Footstep", new(72, 84, 24), [], "confirmed", "take1"),
+            new("cue-auto-sfx-old", "sound", "Thunder", new(0, 500), [], "confirmed", "take1"),
+        ]};
+        var evidence = new SceneSoundEvidence(shot, null, null, "take1");
+        var cue = new SceneTimelineCue("audio", 2, 1600, 2000, "Footstep", "sfx");
+        var result = evidence.Review(cue, 10000);
+        Assert.Equal(3000, result?.StartMs);
+        Assert.Equal(500, result?.DurationMs);
+        Assert.Equal(3000, result?.SyncAnchor?.ObservedMs);
+        Assert.Null(evidence.Review(cue with { Label = "Thunder" }));
+        Assert.Null(new SceneSoundEvidence(shot, null, null, "take2").Review(cue));
+    }
+
+    [Fact]
+    public void A_single_footfall_stays_short_and_follows_the_matching_visual_action()
+    {
+        var shot = Shot("Maya walks on a hardwood floor.");
+        var evidence = new SceneSoundEvidence(shot, null, new([
+            new(1.5, 2, "action-hit", "chair", "Chair creaks", 0.3),
+            new(4.25, 4.6, "action-hit", "Maya", "Footstep", 0.9)], ""));
+        var result = evidence.Review(new("audio", 2, 1500, 2200, "First footstep", "sfx"));
+        Assert.Equal(4250, result?.StartMs);
+        Assert.Equal(700, result?.DurationMs);
+        Assert.Equal("One soft footstep on wood", result?.Prompt);
+    }
 }

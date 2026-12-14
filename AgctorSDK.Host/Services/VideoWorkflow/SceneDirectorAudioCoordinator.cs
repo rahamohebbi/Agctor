@@ -64,6 +64,7 @@ public static class SceneDirectorAudioCoordinator
         var assignedSpeakerVoices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var lastSpeech = new Dictionary<string, (string Shot, SpeechTransition Speech)>(StringComparer.OrdinalIgnoreCase);
         string? previousMusicDescription = null;
+        string? previousAmbience = null;
 
         var clipSummaries = new List<DirectorAudioClipSummary>(clipCount);
         var plannedCues = new List<DirectorAudioPlannedCue>();
@@ -175,6 +176,7 @@ public static class SceneDirectorAudioCoordinator
                 var vAudioHints = vClip.CueFrames?.AudioEvents?
                     .Where(h => double.IsFinite(h.StartSeconds) && double.IsFinite(h.EndSeconds) && h.EndSeconds > h.StartSeconds && h.StartSeconds >= 0)
                     .Select(h => new SceneCueTimeHint(h.StartSeconds, h.EndSeconds, double.IsFinite(h.Strength) ? Math.Clamp(h.Strength, 0.1, 1.0) : 0.8))
+                    .Where(h => OutsideSpeech(vClip, h))
                     .OrderBy(h => h.StartSeconds)
                     .ToArray();
                 var vMotionHints = vClip.CueFrames?.VisualMotionWindows?
@@ -193,13 +195,12 @@ public static class SceneDirectorAudioCoordinator
                     vClip.MeasuredSpeechStartSeconds,
                     vClip.MeasuredSpeechEndSeconds,
                     vClip.CueFrames.SpeechTailEndSeconds);
-                var sfxHint = vClip.ExpectedSfx is { Count: > 0 }
-                    ? "\nPotential sound cues to verify timing for: " + string.Join("; ", vClip.ExpectedSfx.Where(s => !string.IsNullOrWhiteSpace(s)).Take(6))
-                    : "";
+                // Keep the visual pass independent. Feeding previous guesses to the
+                // critic lets a stale automatic cue become its own confirmation.
                 var vcEx = traces.StartCall(traceId, "Director", "Visual critic", "agent", "agent", "visual-cues", $"Inspect Clip {vClip.ClipSlot}", $"Visual critic inspecting {cueFrames.Frames.Count} frame(s) and {(vAudioHints?.Length ?? 0)} acoustic burst(s) for Clip {vClip.ClipSlot}.");
                 var vcSw = Stopwatch.StartNew();
                 var vReport = await critic!.InspectCuesAsync(
-                    vShot.Prompt + sfxHint,
+                    vShot.Prompt,
                     cueFrames,
                     string.IsNullOrWhiteSpace(vCanonical) ? null : vCanonical,
                     ct);
@@ -272,6 +273,7 @@ public static class SceneDirectorAudioCoordinator
             var audioHints = clip.CueFrames?.AudioEvents?
                 .Where(h => double.IsFinite(h.StartSeconds) && double.IsFinite(h.EndSeconds) && h.EndSeconds > h.StartSeconds && h.StartSeconds >= 0)
                 .Select(h => new SceneCueTimeHint(h.StartSeconds, h.EndSeconds, double.IsFinite(h.Strength) ? Math.Clamp(h.Strength, 0.1, 1.0) : 0.8))
+                .Where(h => OutsideSpeech(clip, h))
                 .OrderBy(h => h.StartSeconds)
                 .ToArray();
             var motionHints = clip.CueFrames?.VisualMotionWindows?
@@ -406,7 +408,8 @@ public static class SceneDirectorAudioCoordinator
                     MusicAvailable: body.MusicAvailable && !unifiedMusicHandled,
                     ExpectedSfx: clip.ExpectedSfx,
                     Performance: performance,
-                    PreviousSpeech: lastSpeech.Values.Select(v => v.Speech).ToArray());
+                    PreviousSpeech: lastSpeech.Values.Select(v => v.Speech).ToArray(),
+                    PreviousAmbience: previousAmbience);
                 var aeEx = traces.StartCall(traceId, "Director", "Audio Engineer", "agent", "agent", "arrange", $"Arrange Clip {clip.ClipSlot}", $"Audio Engineer curating {mode} tracks for Clip {clip.ClipSlot} ({shotLabel}).");
                 var llmEx = traces.StartCall(traceId, "Audio Engineer", "Ollama", "agent", "llm", "arrange", $"Model {model}", $"Calling Ollama ({model}) for Clip {clip.ClipSlot} audio plan.", toDetail: model);
                 var aeSw = Stopwatch.StartNew();
@@ -445,7 +448,7 @@ public static class SceneDirectorAudioCoordinator
             var takeId = string.IsNullOrWhiteSpace(clip.TakeId) ? null : clip.TakeId.Trim();
             var statusTag = takeId != null ? "confirmed" : "planned";
             var scopeKey = takeId ?? "plan";
-            var maxMs = Math.Max(1000L, durationSec * 1000L);
+            var maxMs = Math.Max(1000L, (long)Math.Round(clip.DurationSeconds * 1000));
             var whisperDelivery = $"{body.DirectorNote} {shot.Prompt}".Contains("whisper", StringComparison.OrdinalIgnoreCase);
 
             var measuredUsable = measuredSpeech != null
@@ -454,6 +457,7 @@ public static class SceneDirectorAudioCoordinator
                 && !SceneNativeSpeech.IsPlaceholderSpeechText(measuredSpeech.Transcript);
             var clipAllowsSpeech = wantSpeech && (!string.IsNullOrWhiteSpace(canonicalDialogue) || measuredUsable || SceneNativeSpeech.HasExplicitSpokenLines(body.DirectorNote));
 
+            var evidence = new SceneSoundEvidence(shot, body.DirectorNote, visualCues, takeId);
             var finalClipCues = new List<SceneTimelineCue>();
             foreach (var c in arranged.Cues)
             {
@@ -473,7 +477,7 @@ public static class SceneDirectorAudioCoordinator
                 {
                     var isMusic = string.Equals(c.Kind, "music", StringComparison.OrdinalIgnoreCase) || string.Equals(c.Kind, "original-bed", StringComparison.OrdinalIgnoreCase);
                     if (isMusic && (!wantMusic || unifiedMusicHandled)) continue;
-                    if (!isMusic && !wantSfx) continue;
+                    if (!isMusic && (!wantSfx || c.Kind is not ("ambience" or "sfx"))) continue;
                     if (!isMusic && OllamaSceneAudioEngineer.LooksLikeSilentCameraDirection($"{c.Prompt} {c.Label}"))
                         continue;
                 }
@@ -531,22 +535,21 @@ public static class SceneDirectorAudioCoordinator
                 }
                 else
                 {
-                    // Snap discrete SFX start to nearby measured acoustic burst when close (<1.25s)
+                    // Snap discrete SFX start to nearby measured acoustic burst only for small timing corrections
                     var startSec = c.StartMs / 1000.0;
-                    var durSec = c.DurationMs / 1000.0;
                     var isAmbience = string.Equals(c.Kind, "ambience", StringComparison.OrdinalIgnoreCase);
-                    if (!isAmbience && audioHints is { Length: > 0 })
+                    if (!isAmbience && c.SyncAnchor == null && audioHints is { Length: > 0 })
                     {
-                        var near = audioHints.Where(a => Math.Abs(a.StartSeconds - startSec) <= 1.25)
+                        var near = audioHints.Where(a => Math.Abs(a.StartSeconds - startSec) <= 0.35 && a.Strength >= 0.5)
                             .MinBy(a => Math.Abs(a.StartSeconds - startSec));
                         if (near != null)
                         {
                             var snappedStart = Math.Clamp((long)Math.Round(near.StartSeconds * 1000.0), 0, maxMs - 250);
-                            var snappedEnd = Math.Clamp((long)Math.Round(Math.Max(near.EndSeconds, near.StartSeconds + durSec) * 1000.0), snappedStart + 250, maxMs);
                             updated = c with
                             {
                                 StartMs = snappedStart,
-                                DurationMs = Math.Clamp(snappedEnd - snappedStart, 250, maxMs - snappedStart),
+                                DurationMs = Math.Clamp(c.DurationMs, 250, maxMs - snappedStart),
+                                SyncAnchor = new("audio-burst", snappedStart, near.Strength, c.Label, "Audio Engineer"),
                             };
                         }
                     }
@@ -582,8 +585,7 @@ public static class SceneDirectorAudioCoordinator
                 finalClipCues.Add(updated);
             }
 
-            // Guarantee reliable first-run SFX whenever Audio Engineer omitted audible SFX/ambience for a clip
-            // that has measured audio bursts, visual action hits, Scene Memory expectedSfx, or audible prompt cues.
+            // Recovered candidates go through the same evidence review as model proposals.
             if (wantSfx && !finalClipCues.Any(c => c.TrackKind == "audio" && c.Kind is "sfx" or "ambience"))
             {
                 var recoveredSfx = BuildDeterministicSfxCues(
@@ -596,11 +598,22 @@ public static class SceneDirectorAudioCoordinator
             }
 
             foreach (var (name, transition) in transitions) lastSpeech[name] = (shot.Id, transition);
-            var evidence = new SceneSoundEvidence(shot, body.DirectorNote, visualCues);
-            var accepted = finalClipCues.Select(evidence.Review).OfType<SceneTimelineCue>().ToList();
+            var accepted = new List<SceneTimelineCue>();
+            foreach (var candidate in finalClipCues)
+            {
+                var reviewed = evidence.Review(candidate, maxMs);
+                if (reviewed == null) continue;
+                if (reviewed.Kind is "sfx" or "ambience")
+                {
+                    if (accepted.Any(other => SameEffect(other, reviewed))) continue;
+                    if (reviewed.Kind == "ambience" && accepted.Any(other => other.Kind == "ambience")) continue;
+                }
+                accepted.Add(reviewed);
+            }
             if (accepted.Count < finalClipCues.Count)
-                agentSteps.Add($"Omitted {finalClipCues.Count - accepted.Count} unsupported sound cue(s).");
+                agentSteps.Add($"Omitted {finalClipCues.Count - accepted.Count} unsupported or duplicate sound cue(s).");
             finalClipCues = accepted;
+            previousAmbience = accepted.FirstOrDefault(c => c.Kind == "ambience")?.Prompt;
 
             // Persist curated cues cleanly into Scene Memory
             var savedDialogueCount = 0;
@@ -747,6 +760,14 @@ public static class SceneDirectorAudioCoordinator
         }
     }
 
+    // A consonant is not an independent timecode for an effect.
+    private static bool OutsideSpeech(DirectorAudioClipInput clip, SceneCueTimeHint hint)
+    {
+        if (clip.MeasuredSpeechStartSeconds is not { } start ||
+            clip.MeasuredSpeechEndSeconds is not { } end || end <= start) return true;
+        return hint.EndSeconds <= start || hint.StartSeconds >= Math.Max(end, clip.CueFrames?.SpeechTailEndSeconds ?? 0);
+    }
+
     internal static bool SameEffect(SceneTimelineCue a, SceneTimelineCue b)
     {
         if (a.TrackKind != "audio" || b.TrackKind != "audio" || a.Kind != b.Kind)
@@ -802,7 +823,7 @@ public static class SceneDirectorAudioCoordinator
         Dictionary<string, string> assignedSpeakerVoices)
     {
         var cues = new List<SceneTimelineCue>();
-        var maxMs = Math.Max(1000L, durationSec * 1000L);
+        var maxMs = Math.Max(1000L, (long)Math.Round(clip.DurationSeconds * 1000));
         var wantSpeech = mode is "all" or "both" or "speech";
         var wantSfx = mode is "all" or "both" or "sfx";
 
@@ -857,13 +878,13 @@ public static class SceneDirectorAudioCoordinator
     {
         var list = new List<SceneTimelineCue>();
         var hits = (visualCues?.Cues ?? [])
-            .Where(c => c.Kind == "action-hit" && !OllamaSceneAudioEngineer.LooksLikeSilentCameraDirection(c.Description))
+            .Where(c => SceneSoundEvidence.IsReliableHit(c) && c.StartSeconds * 1000 < maxMs)
             .Take(2)
             .ToList();
         foreach (var hit in hits)
         {
             var startMs = Math.Clamp((long)Math.Round(hit.StartSeconds * 1000.0), 0, maxMs - 250);
-            var durMs = Math.Clamp((long)Math.Round((hit.EndSeconds - hit.StartSeconds) * 1000.0), 300, maxMs - startMs);
+            var durMs = Math.Clamp((long)Math.Round((hit.EndSeconds - hit.StartSeconds) * 1000.0), 250, maxMs - startMs);
             var isAmb = hit.Description.Contains("ambience", StringComparison.OrdinalIgnoreCase) && durMs >= Math.Round(maxMs * 0.65);
             list.Add(new SceneTimelineCue(
                 "audio", isAmb ? 3 : 2, startMs, durMs,
@@ -886,8 +907,11 @@ public static class SceneDirectorAudioCoordinator
                 .ToList();
             var bursts = (audioHints ?? [])
                 .Concat(motionHints ?? [])
+                .Where(b => b.Strength >= 0.6 && b.StartSeconds * 1000 < maxMs)
                 .Where(b => (b.EndSeconds - b.StartSeconds) * 1000.0 < maxMs * 0.72)
                 .OrderByDescending(b => b.Strength)
+                .Take(discreteExpected.Count)
+                .OrderBy(b => b.StartSeconds)
                 .ToList();
 
             for (var i = 0; i < discreteExpected.Count; i++)
@@ -899,13 +923,15 @@ public static class SceneDirectorAudioCoordinator
                 if (i < bursts.Count)
                 {
                     startMs = Math.Clamp((long)Math.Round(bursts[i].StartSeconds * 1000.0), 0, maxMs - 300);
-                    durMs = Math.Clamp((long)Math.Round((bursts[i].EndSeconds - bursts[i].StartSeconds) * 1000.0), 500, Math.Min(3500L, maxMs - startMs));
+                    durMs = Math.Clamp((long)Math.Round((bursts[i].EndSeconds - bursts[i].StartSeconds) * 1000.0), 250, Math.Min(3500L, maxMs - startMs));
                     syncMode = "visual-cue";
                 }
                 else
                 {
-                    startMs = Math.Clamp(i == 0 ? Math.Min(1500L, maxMs / 4) : Math.Min(maxMs - 1800L, (maxMs * 3) / 5), 0, maxMs - 300);
-                    durMs = Math.Clamp(2200L, 400L, maxMs - startMs);
+                    // Untimed suggestions alone cannot justify a hit at an arbitrary point.
+                    // Review resolves this placeholder to an actual saved event or rejects it.
+                    startMs = 0;
+                    durMs = 500;
                     syncMode = "scene-memory";
                 }
                 list.Add(new SceneTimelineCue(
@@ -913,7 +939,7 @@ public static class SceneDirectorAudioCoordinator
                     "SFX: " + desc, "sfx", desc, null, null, "local-sfx",
                     ApplyDirectorVolumeHints(-3.5, "sfx", directorNote),
                     clip.ClipSlot,
-                    new SceneTimelineSyncAnchor(syncMode, startMs, 0.78, desc, "Director audio/motion safety net")));
+                    new SceneTimelineSyncAnchor(syncMode, startMs, i < bursts.Count ? 0.78 : 0, desc, "Director audio/motion safety net")));
             }
         }
 
