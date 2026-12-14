@@ -1511,6 +1511,87 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         else Assert.Single(production.Deliveries);
     }
 
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("paused")]
+    [InlineData("custom")]
+    [InlineData("changed")]
+    [InlineData("unverified")]
+    [InlineData("revised")]
+    public async Task Replacement_recovery_never_replans_the_stock_bridge_or_discards_real_direction(string scenario)
+    {
+        var run = await ProductionRun();
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        foreach (var id in new[] { "intro", "superseded", "outro", "active" })
+            ws = await memory.ApplyPromptAsync(ws.Id, new(id, ScenePromptReducer.Revision(ws),
+                $"Traveler walking through the {id} gate", id, "test", new([], [], []), DurationSeconds: 10));
+        production.Retake = scenario == "unverified" ? null :
+            new("active", "intro", "opening-key", "outro", 10, 1d / 3, 2d / 3, "take-2");
+        production.Anchors[3] = new(3, 10, "Ending", "take-3", ["frame"],
+            Opening: new(["a", "b", "c"], [0, .25, .5]));
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.FilmClipCount = 3;
+        state.AudioEnabled = true;
+        state.ProjectId = "project";
+        state.Input = state.Input with {
+            Prompt = scenario == "custom" ? "Change the camera to a close-up" :
+                "Replace clip 2 so it bridges smoothly from clip 1 into clip 3 using Scene Memory.",
+            ProjectId = "project", ReplaceClipIndex = 2, KeepLaterClips = true, TotalSeconds = 10, ClipSeconds = 10,
+            NarrationMode = "native"
+        };
+        lease.Run.Phase = "plan";
+        if (scenario != "fresh")
+        {
+            // Saved by a previous release, after all sections timed out in final verification.
+            state.HumanNotes.Add(scenario == "revised" ? "Revise this shot\nUse a close-up" :
+                "Retry failed check · keep checked sections");
+            state.Clips = [new() { ShotId = "uncommitted", Prompt = "Old draft", DurationSeconds = 10 }];
+            state.ReviewWorkspace = ws;
+            lease.Run.Phase = "plan-review";
+            lease.Run.Status = "waiting";
+            lease.Run.Question = new("previous", "planning-retry", "Retry failed check", [new("retry", "Retry failed check")]);
+        }
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Saved");
+        if (scenario == "changed")
+            await memory.UpdatePromptMetadataAsync(ws.Id, "active", "external change", null, null);
+        run = (await runs.GetAsync(run.Id))!;
+        if (scenario != "fresh")
+            await runs.ReplyAsync(run.Id, run.Revision, new(run.Question!.Id, "retry", null));
+        for (var i = 0; i < 18; i++)
+        {
+            run = await ActorTick(run.Id);
+            if (run.IsTerminal || run.Status == "waiting") break;
+        }
+        if (scenario is "custom" or "revised")
+        {
+            Assert.Equal("review", run.Question!.Kind);
+            Assert.Equal(0, production.RecoveryCalls);
+            Assert.NotEmpty(interpreter.HistorySizes);
+            Assert.Empty(renderer.Requests);
+            return;
+        }
+        Assert.Empty(interpreter.HistorySizes);
+        Assert.Equal(0, critic.OpeningCalls);
+        Assert.Equal(0, production.AudioCalls);
+        Assert.Equal(4, (await memory.GetAsync(ws.Id)).Prompts!.Count);
+        if (scenario is "changed" or "unverified")
+        {
+            Assert.Equal("waiting", run.Status);
+            Assert.Empty(renderer.Requests);
+            Assert.Empty(production.Deliveries);
+            return;
+        }
+        Assert.Equal("completed", run.Status);
+        Assert.Equal(1, production.RecoveryCalls);
+        Assert.Equal("active", Assert.Single(renderer.Requests).ShotId);
+        Assert.Equal("take-2", SceneVideoLoop.State(run).Input.RetakeId);
+        Assert.Equal((2, "original", true), production.LastFinishReplace);
+        Assert.Single(production.Deliveries);
+    }
+
     [Fact]
     public async Task Replace_clip2_keep_later_bridges_clip1_ending_and_clip3_opening_anchors()
     {
@@ -3080,6 +3161,16 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         public Dictionary<int, SceneAnchorEvidence> Anchors = new();
         public List<int> RequestedAnchorSlots = [];
         public SceneRetake? Retake;
+        public int RecoveryCalls;
+        public Task<SceneVideoProject> RecoverRetakeAsync(string runId, string storyId, string name, string projectId,
+            int slot, int seconds, int filmClipCount, CancellationToken ct)
+        {
+            RecoveryCalls++;
+            Assert.Equal(2, slot);
+            Assert.Equal(10, seconds);
+            Assert.Equal(3, filmClipCount);
+            return Task.FromResult(new SceneVideoProject(projectId, FilmClipCount: filmClipCount, Retake: Retake));
+        }
         public Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
             int slot, string retakeId, CancellationToken ct) =>
             Task.FromResult(new SceneVideoProject(projectId, FilmClipCount: 3, Retake: Retake));
