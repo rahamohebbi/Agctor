@@ -150,6 +150,11 @@ public sealed class SceneVideoScenario(
         // Keep-later only makes sense with a replace slot; omit/false keeps the trim-from-N path.
         if (input.KeepLaterClips != null && input.ReplaceClipIndex == null)
             throw new ArgumentException("Keep later clips requires a replace clip index.");
+        if (input.RetakeId != null && (string.IsNullOrWhiteSpace(input.RetakeId) || input.RetakeId.Length > 128 ||
+            input.ProjectId == null || input.ReplaceClipIndex == null || input.KeepLaterClips != true ||
+            input.ClipSeconds != input.TotalSeconds || input.ContinuityMedia != "original" || input.ReviewPlan ||
+            input.NarrationMode != "native" || input.References is { Count: > 0 }))
+            throw new ArgumentException("Replace one existing take at its saved duration.");
         if (string.IsNullOrWhiteSpace(input.RequestId) || input.RequestId.Length > 128 ||
             input.WorkspaceId?.Length > 100 || string.IsNullOrWhiteSpace(input.Prompt) || input.Prompt.Length > 12000 ||
             input.TotalSeconds is < 1 or > 360 || input.ClipSeconds is < 1 or > 15 ||
@@ -164,7 +169,7 @@ public sealed class SceneVideoScenario(
         var config = scenario.Flow.Nodes.Single(IsDirector).Config!.Value;
         // Topology.audioEnabled is the product flag; flow Audio Engineer is the fallback.
         var topo = topology.GetForScenario(scenarioId);
-        var audioEnabled = topo?.AudioEnabled ?? scenario.Flow.Nodes.Any(IsAudio);
+        var audioEnabled = input.RetakeId == null && (topo?.AudioEnabled ?? scenario.Flow.Nodes.Any(IsAudio));
         if (input.NarrationMode == "dedicated" && !audioEnabled) throw new ArgumentException("Dedicated narration requires an Audio Engineer.");
         var state = new SceneVideoState { SpeechReviewEnabled = audioEnabled && (input.SpeechLanguage != null || input.NarrationMode == "dedicated"),
             ExpectedSpeechLanguage = input.SpeechLanguage ?? "auto", ProductionEnabled = true, AudioEnabled = audioEnabled,

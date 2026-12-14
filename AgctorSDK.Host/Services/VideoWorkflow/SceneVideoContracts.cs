@@ -29,10 +29,12 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     /// <summary>Optional Cynelo3D stage ID whose compiled 3D animation, camera trajectory, and sound cues this video sequence must mimic.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Stage3DStageId = null,
     /// <summary>Optional AGCTOR scene-stage-3d run ID linked via IGraphBridge and Scene Memory.</summary>
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeId = null);
 public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
+    public SceneRetake? Retake { get; set; }
     public StartSceneVideoRun Input { get; set; } = null!;
     public string Model { get; set; } = "";
     public bool UsesRuntimeDefaultModel { get; set; }
@@ -291,11 +293,16 @@ public sealed record SceneAnchorEvidence(
     SceneCameraMotionEvidence? EndingCamera = null);
 /// <summary>Frame-difference of the three ending stills. Not optical flow.</summary>
 public sealed record SceneMotionSummary(double Change, string Direction, bool Consistent);
-public sealed record SceneVideoProject(string ProjectId, bool? ContinuousMusic = null, int? FilmClipCount = null);
+public sealed record SceneRetake(string ShotId, string? PreviousShotId, string? PreviousKey,
+    string? NextShotId, int Seconds, double StartFraction, double EndFraction);
+public sealed record SceneVideoProject(string ProjectId, bool? ContinuousMusic = null, int? FilmClipCount = null,
+    SceneRetake? Retake = null);
 public sealed record SceneVideoDelivery(string VideoUrl);
 /// <summary>Idempotent studio operations, invoked only by leased specialist actors.</summary>
 public interface ISceneVideoProduction
 {
+    Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
+        int slot, string retakeId, CancellationToken ct) => throw new NotSupportedException("Studio retakes are unavailable.");
     Task<SceneVideoProject> EnsureProjectAsync(string runId, string storyId, string mode, string name, CancellationToken ct,
         string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null);
     Task<SceneVideoEvidence> EvidenceAsync(string key, CancellationToken ct);

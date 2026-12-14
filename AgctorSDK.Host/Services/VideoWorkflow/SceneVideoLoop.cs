@@ -582,8 +582,17 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 currentWorkspace = await SeedStarterReferencesAsync(state, currentWorkspace, ct);
                 state.WorkspaceRevision = ScenePromptReducer.Revision(currentWorkspace);
             }
-            var project = await production!.EnsureProjectAsync(run.Id, state.StoryId!, state.Input.StoryMode!, state.StoryName!, ct,
-                state.Input.ProjectId, state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
+            var project = state.Input.RetakeId is { } takeId
+                ? await production!.EnsureRetakeAsync(run.Id, state.StoryId!, state.StoryName!, state.Input.ProjectId!,
+                    state.Input.ReplaceClipIndex!.Value, takeId, ct)
+                : await production!.EnsureProjectAsync(run.Id, state.StoryId!, state.Input.StoryMode!, state.StoryName!, ct,
+                    state.Input.ProjectId, state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
+            if (state.Input.RetakeId != null)
+            {
+                if (project.Retake == null || project.Retake.Seconds != state.Input.TotalSeconds)
+                    throw new InvalidOperationException("The studio could not confirm the selected take.");
+                state.Retake = project.Retake;
+            }
             if (state.Input.ProjectId != null && project.ProjectId != state.Input.ProjectId)
                 throw new InvalidOperationException("The studio returned a different project for this sequence.");
             if (string.IsNullOrWhiteSpace(project.ProjectId)) throw new InvalidOperationException("Missing project identity.");
@@ -625,6 +634,22 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             await LoadPriorFilmBoundaryAsync(run, state, workspace, ct);
             await LoadNextFilmAnchorAsync(run, state, workspace, ct);
             await SyncAndHydrateStage3DTruthAsync(run, state, ct);
+            // The approved shot is the plan. A retake must never append another story beat.
+            if (state.Retake is { } retake)
+            {
+                var shot = workspace.Prompts?.SingleOrDefault(p => p.Id == retake.ShotId);
+                if (shot == null) { AskConflict(run); return "The saved shot is missing from Scene Memory."; }
+                state.ReplacementStageWindow = new(retake.StartFraction, retake.EndFraction);
+                state.Clips = [new SceneVideoClip
+                {
+                    ShotId = shot.Id, Prompt = shot.Prompt, Status = "ready",
+                    DurationSeconds = retake.Seconds, NativeSpeechVersion = 1,
+                    VideoPrompt = SceneVideoPromptBuilder.Prepare(workspace, shot.Id, state.WorkspaceRevision).Prompt
+                }];
+                state.PlanReviewed = true;
+                run.Phase = "submit";
+                return $"Matching clip {state.Input.ReplaceClipIndex} to its neighbors using the approved shot.";
+            }
             var durations = new List<int>();
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)
                 durations.Add(Math.Min(left, state.Input.ClipSeconds));
@@ -1206,7 +1231,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             new("accept", state.SpeechReviewEnabled ? "Keep visuals · review audio next" : "Keep these visuals") };
         if (state.SpeechReviewEnabled || state.AudioEnabled)
             choices.Add(new("accept-skip-audio", "Keep visuals · skip audio"));
-        if (clip.VisualRetries < 2)
+        if (clip.VisualRetries < 2 && state.Retake == null)
             choices.Add(new("improve-visuals", "Improve visuals using this review · regenerate clip"));
         choices.Add(new("recheck", "Check the transition again · no new render"));
         if (clip.VisualRetries < 2) choices.Add(new("regenerate", "Regenerate this clip · keep earlier clips"));
@@ -1223,10 +1248,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             ? Math.Min(slot - 2, prompts.Count - 1)
             : prompts.Count - 1;
         if (prevIndex < 0) return;
-        var prevShot = prompts[prevIndex];
+        var prevShot = state.Retake is { } retake
+            ? prompts.FirstOrDefault(p => p.Id == retake.PreviousShotId)
+            : prompts[prevIndex];
+        if (prevShot == null) return;
         try
         {
-            var boundaries = await memory.ReadBoundariesAsync(run.WorkspaceId, prevShot.Id, null, ct);
+            var boundaries = await memory.ReadBoundariesAsync(run.WorkspaceId, prevShot.Id, state.Retake?.PreviousKey, ct);
             var observed = boundaries
                 .Where(b => b.Ending is { Status: "observed" } e && e.Valid())
                 .OrderByDescending(b => b.ObservedAt)
@@ -1268,7 +1296,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
 
         var prompts = workspace.Prompts ?? [];
-        var nextShot = nextSlot - 1 >= 0 && nextSlot - 1 < prompts.Count ? prompts[nextSlot - 1] : null;
+        var nextShot = state.Retake is { } retake
+            ? prompts.FirstOrDefault(p => p.Id == retake.NextShotId)
+            : nextSlot - 1 >= 0 && nextSlot - 1 < prompts.Count ? prompts[nextSlot - 1] : null;
         if (anchorEvidence == null && nextShot == null) return;
         // Without studio film confirmation or anchor evidence, do not assume a later clip exists when FilmClipCount is known smaller.
         if (anchorEvidence == null && state.FilmClipCount == null && nextShot == null) return;
@@ -2001,7 +2031,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 run.Phase = "prepare"; break;
             case "continuity":
                 if (reply.Choice == "recheck") { run.Phase = "critic"; break; }
-                if (reply.Choice == "improve-visuals") {
+                if (reply.Choice == "improve-visuals" && state.Retake == null) {
                     var target = state.Clips[state.Current];
                     if (target.VisualRetries >= 2) throw new InvalidOperationException("Visual correction limit reached.");
                     var reviewSummary = (target.Continuity?.Summary ?? "").Trim();

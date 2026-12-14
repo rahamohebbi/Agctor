@@ -1350,6 +1350,40 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Contains("Marina standing at the edge of the misty pier", rendered.BoundaryInstruction);
     }
 
+    [Theory]
+    [InlineData("passed", "completed")]
+    [InlineData("concerns", "waiting")]
+    public async Task Retake_reuses_selected_memory_without_replanning_or_expanding_the_film(string review, string status)
+    {
+        var run = await ProductionRun(false);
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        foreach (var id in new[] { "opening", "superseded", "ending", "active" })
+            ws = await memory.ApplyPromptAsync(ws.Id, new(id, ScenePromptReducer.Revision(ws),
+                $"Traveler walking past the {id} gate", id, "plan-model", new([], [], []), DurationSeconds: 5));
+        production.Retake = new("active", "opening", "opening-key", "ending", 5, 1d / 3, 2d / 3);
+        critic.Status = review;
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.Input = state.Input with
+        {
+            RetakeId = "take-2", TotalSeconds = 5, ClipSeconds = 5, ReplaceClipIndex = 2,
+            ContinuityMedia = "original", KeepLaterClips = true, ProjectId = Guid.NewGuid().ToString("N")
+        };
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Retake ready");
+        for (var i = 0; i < 30 && !run.IsTerminal && run.Status != "waiting"; i++)
+            run = await ActorTick(run.Id);
+        Assert.Equal(status, run.Status);
+        var rendered = Assert.Single(renderer.Requests);
+        Assert.Equal("active", rendered.ShotId);
+        Assert.Equal(2, rendered.ReplaceClipIndex);
+        Assert.Contains(3, production.RequestedAnchorSlots);
+        Assert.Equal(4, (await memory.GetAsync(ws.Id)).Prompts!.Count);
+        if (status == "waiting") Assert.Equal("continuity", run.Question!.Kind);
+        else Assert.Single(production.Deliveries);
+    }
+
     [Fact]
     public async Task Replace_clip2_keep_later_bridges_clip1_ending_and_clip3_opening_anchors()
     {
@@ -2902,6 +2936,10 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         public int? FilmClipCount;
         public Dictionary<int, SceneAnchorEvidence> Anchors = new();
         public List<int> RequestedAnchorSlots = [];
+        public SceneRetake? Retake;
+        public Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
+            int slot, string retakeId, CancellationToken ct) =>
+            Task.FromResult(new SceneVideoProject(projectId, FilmClipCount: 3, Retake: Retake));
         public Task<SceneVideoProject> EnsureProjectAsync(string run, string story, string mode, string name, CancellationToken ct,
             string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {
             RequestedProject = projectId; RequestedReplaceClipIndex = replaceClipIndex; RequestedContinuityMedia = continuityMedia;
