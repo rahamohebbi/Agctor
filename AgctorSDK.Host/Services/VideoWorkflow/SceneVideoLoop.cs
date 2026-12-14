@@ -102,10 +102,22 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 summary = await AdvanceAsync(run, state, ct);
             }
             run.Failures = 0;
+            state.ServiceDeferrals = 0;
+            state.DeferredPhase = null;
             state.LastFailureSignature = null;
             state.RepeatedFailureCount = 0;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (run.Reply == null && CanDefer(run, state, ex))
+        {
+            // The studio owns submission receipts. Do not advance the attempt or change the request key.
+            state.DeferredPhase = run.Phase;
+            state.ServiceDeferrals++;
+            var delay = Math.Min(45, 3 * (1 << Math.Min(4, state.ServiceDeferrals - 1))) + Random.Shared.Next(3);
+            run.DueAt = DateTimeOffset.UtcNow.AddSeconds(delay);
+            summary = $"The studio is temporarily unavailable. Retrying the same step in {delay}s ({state.ServiceDeferrals}/8).";
+            log.LogInformation("Deferring {RunId}/{Phase} by {Delay}s without changing attempts", run.Id, run.Phase, delay);
+        }
         catch (PlannerRequestException ex)
         {
             run.Failures++;
@@ -124,6 +136,21 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 summary += " Your saved clips are unchanged.";
                 Ask(run, "retry", summary, [new("retry", $"Retry {step}"), new("cancel", "Stop here")], ex.Code);
             }
+        }
+        catch (SceneRenderInterventionException ex) when (run.Phase == "finish" &&
+            state.VerifiedMixHash != null && ex.Code is "audio_changed" or "mix_verification_failed")
+        {
+            // Never keep retrying delivery with a stale approval or silently downgrade to another mix.
+            state.VerifiedMixHash = state.AudioChoice = null;
+            state.AudioDraft = null;
+            state.AudioReview = null;
+            state.DeliveryCheck = ex.Code == "audio_changed"
+                ? "The film or soundtrack changed after review."
+                : "The export has no audible full-length soundtrack.";
+            summary = state.DeliveryCheck + " Your approved shots are saved.";
+            run.Phase = "audio-decision";
+            Ask(run, "audio-review", summary, [new("retry", "Check the current mix"),
+                new("original", "Keep original audio"), new("cancel", "Stop here")], ex.Code);
         }
         catch (SceneRenderInterventionException ex)
         {
@@ -170,6 +197,20 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             run.Status == "waiting" ? run.Question?.Prompt ?? summary : summary, ct, role == "Director" ? null : new(role, "Director", dispatchedPhase, exchangeId));
     }
 
+    private static bool CanDefer(AgentRun run, SceneVideoState state, Exception ex)
+    {
+        if (state.Input.DirectorMode != true && state.Input.RetakeId == null) return false;
+        if (state.ServiceDeferrals >= 8 || run.Phase is not ("project" or "submit" or "poll" or "finish"
+            or "audio-process" or "clip-audio-process")) return false;
+        return ex switch
+        {
+            SceneRenderInterventionException { Code: "renderer_busy" or "recovery_pending" or "comfyui_unavailable" } => true,
+            HttpRequestException http => http.StatusCode == null || (int)http.StatusCode is 408 or 429 or 502 or 503 or 504,
+            TimeoutException or OperationCanceledException => true,
+            _ => false
+        };
+    }
+
     // Map validated categories to public copy. Model output and transport exception text are untrusted.
     private static string FailureReason(Exception error) => error switch
     {
@@ -189,9 +230,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
 
     private async Task<string> AdvanceAsync(AgentRun run, SceneVideoState state, CancellationToken ct)
     {
-        if (run.Phase != "poll" && ++run.Steps > 512)
+        if (run.Phase != "poll" && state.DeferredPhase != run.Phase && ++run.Steps > 512)
         { run.Status = "failed"; return "The workflow reached its step limit. Completed clips remain available."; }
-        if (run.Phase != "poll" && DetectPhaseLoop(state, run.Phase))
+        if (run.Phase != "poll" && state.DeferredPhase != run.Phase && DetectPhaseLoop(state, run.Phase))
         {
             log.LogWarning("Scene video run {RunId} broke out of a repeated phase loop during {Phase}", run.Id, run.Phase);
             state.RecentPhaseKeys.Clear();
@@ -332,7 +373,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             if (state.SilenceAllAudio || (isClipSilent && !isContinueRun && state.Current == 0))
                 state.AudioPlan ??= new(false, "All audio tracks removed at creator request.");
             else
-                state.AudioPlan ??= await audio!.PlanAsync(System.Text.Json.JsonSerializer.Serialize(new { story = state.Input.Prompt, clarifications = state.Clarifications, previousContinuousMusic = state.PreviousContinuousMusic }), state.Model, ct);
+                state.AudioPlan ??= await audio!.PlanAsync(SceneDirectorPolicy.SharedMix(state)
+                    ? SceneDirectorPolicy.Brief(state) : System.Text.Json.JsonSerializer.Serialize(new { story = state.Input.Prompt, clarifications = state.Clarifications, previousContinuousMusic = state.PreviousContinuousMusic }), state.Model, ct);
             if (run.Phase == "clip-audio-plan" && state.Current < state.Clips.Count)
             {
                 var activeClip = state.Clips[state.Current];
@@ -390,6 +432,17 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         if (run.Phase == "clip-audio-process")
         {
             var previewClip = state.Clips[state.Current];
+            if (SceneDirectorPolicy.SharedMix(state))
+            {
+                // The Audio Engineer saves each shot's timed cues, then mixes the film once.
+                // No repeated separation and encoding of every prefix of the sequence.
+                var slot = SceneDirectorPolicy.FirstSlot(state) + state.Current;
+                if (previewClip.TimelineCues is { Cues.Count: > 0 } timeline)
+                    await production!.SyncRequiredTimelineAsync(run.Id, new(state.ProjectId!, slot, timeline.Cues,
+                        ReplaceClipCues: true, RenderMix: false), ct);
+                previewClip.TimelinePrepared = true;
+                return AdvanceClip(run, state, $"Clip {slot}") + " Timing saved for the shared mix.";
+            }
             previewClip.AudioPreview = await production!.PrepareClipAudioAsync(run.Id, state.ProjectId!, audioKeys.Take(state.Current + 1).ToArray(), state.AudioPlan!, ct,
                 state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
             if (previewClip.AudioPreview.ImprovedAvailable && string.IsNullOrWhiteSpace(previewClip.AudioPreview.PreviewVersion))
@@ -435,23 +488,47 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         {
             state.AudioDraft = await production!.PrepareAudioAsync(run.Id, state.ProjectId!, audioKeys, state.AudioPlan!, ct,
                 state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
+            state.AudioReview = null;
+            state.DeliveryCheck = state.VerifiedMixHash = null;
+            state.AudioReviewAttempts = 0;
             run.Phase = "audio-review";
-            return state.AudioDraft.Summary;
+            return "The soundtrack is ready for the Audio Engineer’s checks.";
         }
         if (run.Phase == "audio-review")
         {
-            state.AudioReview = await audio!.ReviewAsync(state.Input.Prompt, state.Model, state.AudioDraft!, ct);
+            var shared = SceneDirectorPolicy.SharedMix(state);
+            state.AudioReview = await audio!.ReviewAsync(shared ? SceneDirectorPolicy.Brief(state) : state.Input.Prompt,
+                state.Model, state.AudioDraft!, ct);
+            state.AudioReviewAttempts++;
+            if (shared && state.AudioDraft!.ImprovedAvailable && state.AudioReview.Status == "uncertain" && state.AudioReviewAttempts == 1)
+            {
+                run.DueAt = DateTimeOffset.UtcNow.AddSeconds(3);
+                return "Rechecking the saved audio evidence without rebuilding the mix.";
+            }
             run.Phase = "audio-decision";
             return "Audio Engineer returned its inspection to the Director. " + state.AudioReview.Summary;
         }
         if (run.Phase == "audio-decision")
         {
+            if (SceneDirectorPolicy.SharedMix(state))
+            {
+                state.DeliveryCheck = SceneDirectorPolicy.Concern(state);
+                if (state.DeliveryCheck == null)
+                {
+                    state.VerifiedMixHash = state.AudioDraft!.MixHash;
+                    state.AudioChoice = "improved";
+                    run.Phase = "finish";
+                    return "The Director cleared the reviewed shots and measured soundtrack for delivery.";
+                }
+            }
             var choices = new List<AgentChoice>();
             if (state.AudioDraft!.ImprovedAvailable) choices.Add(new("improved", "Use improved audio"));
             choices.Add(new("original", "Keep original audio"));
             choices.Add(new("retry", "Check audio again"));
             if (Dedicated(state) && state.Clips.Any(c => c.ApprovedAudioVersion == null)) choices.Add(new("narration", "Revise narration · keep video"));
-            Ask(run, "audio-review", state.AudioDraft.ImprovedAvailable
+            Ask(run, "audio-review", state.DeliveryCheck != null
+                ? state.DeliveryCheck + " Listen to the saved audio before choosing a version."
+                : state.AudioDraft.ImprovedAvailable
                 ? (state.SilenceAllAudio
                     ? "All audio tracks were removed as requested. Preview the silent result and choose Use improved audio to finish, or Keep original audio."
                     : state.Clips.Any(c => c.MuteAllAudio)
@@ -603,7 +680,10 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         {
             if (state.Clips.Any(c => !c.Accepted || c.VideoUrl == null)) throw new InvalidOperationException("Unapproved clips cannot be assembled.");
             var keys = state.Clips.Select((c, i) => $"{run.Id}-{i + 1}-{c.RenderAttempt}").ToArray();
-            var result = state.AudioEnabled
+            var result = state.VerifiedMixHash is { } hash
+                ? await production!.FinishVerifiedAsync(run.Id, state.ProjectId!, keys, hash, ct,
+                    state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips)
+                : state.AudioEnabled
                 ? await production!.FinishAudioAsync(run.Id, state.ProjectId!, keys, state.AudioChoice ?? throw new InvalidOperationException("Audio approval is required."), ct,
                     state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips)
                 : await production!.FinishAsync(run.Id, state.ProjectId!, keys, ct,
@@ -688,7 +768,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 SceneVideoEvidence? evidence = null;
                 try {
-                    evidence = await production!.EvidenceAsync(RenderKey(run, state), ct);
+                    evidence = clip.VisualRechecks > 0
+                        ? await production!.EvidenceAsync(RenderKey(run, state), true, ct)
+                        : await production!.EvidenceAsync(RenderKey(run, state), ct);
                     var previous = state.Current == 0 ? null : await production.EvidenceAsync(
                         $"{run.Id}-{state.Current}-{state.Clips[state.Current - 1].RenderAttempt}", ct);
                     clip.Continuity = await critic!.CheckAsync(SceneBoundaryGuidance.RenderPrompt(state, clip), evidence, previous, ct);
@@ -712,6 +794,12 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         Concerns = updatedConcerns
                     };
                 }
+                if (SceneDirectorPolicy.Active(state) && clip.Continuity.Status == "uncertain" && clip.VisualRechecks == 0)
+                {
+                    clip.VisualRechecks++;
+                    run.DueAt = DateTimeOffset.UtcNow.AddSeconds(3);
+                    return "Checking a second set of frames from the saved take.";
+                }
                 if (evidence?.Ending?.Valid() == true && clip.Continuity.Ending is { } ending && ending.Valid()) {
                     // A contradictory frame-difference summary cannot stay "observed". The model is not upgraded the other way.
                     if (evidence.EndingMotion is { Consistent: false }) ending = ending with { Status = "uncertain" };
@@ -720,7 +808,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         evidence.OpeningCamera, evidence.EndingCamera);
                     await SaveBoundaryAsync(run.WorkspaceId, clip.Boundary, ct);
                 }
-                clip.VisualAccepted = clip.Continuity.Status == "passed";
+                clip.VisualAccepted = clip.Continuity.Status == "passed" && clip.Continuity.Concerns is { Count: 0 };
                 if (state.AudioEnabled)
                     await InspectVisualCuesAsync(run, state, clip, ct);
                 if (state.SpeechReviewEnabled) {
@@ -732,6 +820,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             case "speech-check":
             {
                 await InspectSpeech(run, state, ct);
+                if (SceneDirectorPolicy.Active(state) && clip.Speech?.Status == "unavailable" && clip.SpeechRechecks == 0)
+                {
+                    clip.SpeechRechecks++;
+                    clip.Speech = null;
+                    run.DueAt = DateTimeOffset.UtcNow.AddSeconds(3);
+                    return "Retrying speech inspection on the same take.";
+                }
                 return ReviewChecks(run, state, label);
             }
             case "prepare":
@@ -1395,9 +1490,12 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     {
         var reviewed = state.Clips[state.Current];
         if (state.AudioEnabled && state.ProductionEnabled && !reviewed.KeepOriginalAudio &&
+            !(reviewed.TimelinePrepared && SceneDirectorPolicy.SharedMix(state)) &&
             (reviewed.ApprovedAudioVersion == null || reviewed.ApprovedAudioVersion != reviewed.AudioPreview?.PreviewVersion)) {
             run.Phase = "clip-audio-plan";
-            return "Visuals approved. Preparing this clip’s improved audio for you to hear before continuing.";
+            return SceneDirectorPolicy.SharedMix(state)
+                ? "The Audio Engineer is timing this shot against the story and recorded dialogue."
+                : "Visuals approved. Preparing this clip’s improved audio for you to hear before continuing.";
         }
         if (reviewed.AudioReviewRequired && !reviewed.KeepOriginalAudio && !(Dedicated(state) ? reviewed.AudioDecision == "replace-with-narration" : reviewed.SpeechAccepted && HasApprovedNativeAudioDecision(reviewed)))
             throw new InvalidOperationException("An explicit audio decision is still required.");
@@ -2363,6 +2461,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
 
     private static void ResetRender(SceneVideoClip clip)
     {
+        clip.VisualRechecks = clip.SpeechRechecks = 0;
+        clip.TimelinePrepared = false;
         clip.Boundary = null;
         clip.AudioPreview = null; clip.AudioPreviewReview = null; clip.ApprovedAudioVersion = null;
         clip.KeepOriginalAudio = false;

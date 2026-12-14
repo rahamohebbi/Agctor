@@ -521,6 +521,120 @@ public sealed class SceneVideoWorkflowTests : IDisposable
     private readonly Production production = new();
     private readonly Critic critic = new();
     private readonly Audio audio = new();
+    [Fact]
+    public async Task Director_works_on_an_independent_story_while_a_specialist_is_blocked()
+    {
+        var blocked = await DirectorRun();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<SceneVideoProject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        production.ProjectGate = ct => { entered.TrySetResult(); return release.Task.WaitAsync(ct); };
+        using var runtime = new InMemoryActorRuntime();
+        await runtime.InitializeAsync(new Dictionary<string, object>());
+        using var worker = new SceneVideoWorker(runs, Loop(), runtime, options, NullLogger<SceneVideoWorker>.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await worker.StartAsync(limit.Token);
+        try
+        {
+            await entered.Task.WaitAsync(limit.Token);
+            var other = await Create(review: true);
+            while ((await runs.GetAsync(other.Id))!.Status != "waiting") await Task.Delay(50, limit.Token);
+            Assert.Equal("project", (await runs.GetAsync(blocked.Id))!.Phase);
+            Assert.Empty(renderer.Requests);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            release.TrySetResult(new SceneVideoProject("project"));
+            await runtime.ShutdownAsync();
+        }
+    }
+
+    private async Task<AgentRun> DirectorRun(int deferrals = 0)
+    {
+        var run = await ProductionRun(false);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.Input = state.Input with { DirectorMode = true, SpeechLanguage = "none" };
+        state.ServiceDeferrals = deferrals;
+        state.AudioEnabled = state.SpeechReviewEnabled = true;
+        state.ExpectedSpeechLanguage = "none";
+        production.Speech = new("no-speech", null, 0, "", "No speech");
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Ready");
+        return (await runs.GetAsync(run.Id))!;
+    }
+
+    [Theory]
+    [InlineData("clean")]
+    [InlineData("clipped")]
+    [InlineData("changed during export")]
+    [InlineData("missing")]
+    [InlineData("unwanted speech")]
+    [InlineData("concerns")]
+    public async Task Director_uses_one_verified_mix_and_hands_back_only_unresolved_decisions(string condition)
+    {
+        var run = await DirectorRun();
+        audio.ReviewStatus = condition == "concerns" ? "concerns" : "passed";
+        production.RejectDelivery = condition == "changed during export";
+        var report = new { clipping = condition == "clipped", clippedSamples = 0, sampleRate = 48000, peakDb = -3, loudnessDb = -17 };
+        var clip = new { seconds = 15, prepared = report };
+        if (condition != "missing") production.MixEvidence = JsonSerializer.SerializeToElement(new {
+            available = true, silenceAll = false, master = report, continuousMusic = true,
+            transcript = condition == "unwanted speech" ? "Unexpected" : "",
+            clips = new[] { clip, clip }, boundaries = new[] { new { improvedLevelJumpDb = 3 } }
+        });
+        for (int i = 0; i < 55 && !run.IsTerminal && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.True(production.AudioCalls == 1, $"Stopped at {run.Phase}, {run.Question?.Kind}, {run.Status}");
+        Assert.Equal(2, renderer.Requests.Count);
+        Assert.Equal(0, production.PreviewCalls);
+        Assert.Equal(2, JsonDocument.Parse(audio.LastReviewPrompt!).RootElement.GetProperty("shots").GetArrayLength());
+        if (condition == "clean")
+        {
+            Assert.Equal("completed", run.Status);
+            Assert.Single(production.Deliveries);
+            Assert.Equal(new string('a', 64), production.ReviewedHash);
+        }
+        else
+        {
+            Assert.Equal("audio-review", run.Question!.Kind);
+            Assert.NotNull(SceneVideoLoop.State(run).DeliveryCheck);
+            Assert.Null(SceneVideoLoop.State(run).VerifiedMixHash);
+            Assert.Empty(production.Deliveries);
+            if (production.RejectDelivery)
+            {
+                Assert.DoesNotContain(run.Question.Choices, c => c.Id == "improved");
+                await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "original", null));
+                run = await ActorTick(run.Id);
+                run = await ActorTick(run.Id);
+                Assert.Equal("completed", run.Status);
+                Assert.Equal("original", production.AudioChoice);
+                Assert.Equal(2, renderer.Requests.Count);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("renderer_busy", 0, true)]
+    [InlineData("recovery_pending", 6, true)]
+    [InlineData("renderer_busy", 8, false)]
+    [InlineData("film_changed", 0, false)]
+    public async Task Director_defers_only_transient_failures_within_budget(string code, int count, bool deferred)
+    {
+        var run = await DirectorRun(count);
+        production.ProjectError = new SceneRenderInterventionException("Studio unavailable", code);
+        run = await ActorTick(run.Id);
+        if (deferred)
+        {
+            Assert.Null(run.Question);
+            Assert.Equal("project", run.Phase);
+            Assert.Equal(count + 1, SceneVideoLoop.State(run).ServiceDeferrals);
+            Assert.True(run.DueAt > DateTimeOffset.UtcNow);
+            Assert.Null(await runs.ClaimAsync(TimeSpan.FromMinutes(1)));
+        }
+        else Assert.Equal("retry", run.Question!.Kind);
+        Assert.Empty(renderer.Requests);
+    }
+
     private async Task<AgentRun> ProductionRun(bool review = true)
     {
         var run = await Create(review, seconds: 30);
@@ -2880,13 +2994,18 @@ public sealed class SceneVideoWorkflowTests : IDisposable
     }
 
     private sealed class Audio : ISceneAudioEngineer {
+        public string ReviewStatus = "uncertain";
+        public string? LastReviewPrompt;
         public Task<IReadOnlyList<string>> NarrationAsync(string prompt,string model,IReadOnlyList<SceneVideoClip> clips,CancellationToken ct)=>Task.FromResult<IReadOnlyList<string>>(clips.Select(_=>"A journey begins.").ToArray());
         public string Language="unknown";
         public Task<string> SpeechLanguageAsync(string prompt,string model,CancellationToken ct)=>Task.FromResult(Language);
         public bool Understood=true;
         public Task<bool> SpeechUnderstoodAsync(string prompt,string model,SceneSpeechReport speech,CancellationToken ct)=>Task.FromResult(Understood);
         public Task<SceneAudioPlan> PlanAsync(string prompt, string model, CancellationToken ct) => Task.FromResult(new SceneAudioPlan(true, "Continuous music"));
-        public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) => Task.FromResult(new SceneContinuityReport("uncertain", "Compare the versions", []));
+        public Task<SceneContinuityReport> ReviewAsync(string prompt, string model, SceneAudioDraft draft, CancellationToken ct) {
+            LastReviewPrompt = prompt;
+            return Task.FromResult(new SceneContinuityReport(ReviewStatus, "Compare the versions", []));
+        }
         public Func<string, string, SceneAudioInstructionPlan>? InstructionInterpreter;
         public Task<SceneAudioInstructionPlan> InterpretInstructionAsync(string instruction, string questionKind, string storyPrompt, int clipNumber, int clipCount, string model, CancellationToken ct) =>
             Task.FromResult(InstructionInterpreter?.Invoke(instruction, questionKind) ?? new SceneAudioInstructionPlan("none", questionKind == "audio-review" ? "all-clips" : "current-clip", "No audio track edit requested."));
@@ -2921,12 +3040,23 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             return Task.FromResult(new SceneAudioDraft(PreviewAvailable, "Clip audio prepared", JsonSerializer.SerializeToElement(new { }), PreviewAvailable ? "version-" + keys.Count : null));
         }
         public bool AudioAvailable = true; public int AudioCalls; public string? AudioChoice;
+        public JsonElement? MixEvidence;
+        public string? ReviewedHash;
+        public bool RejectDelivery;
+        public Func<CancellationToken, Task<SceneVideoProject>>? ProjectGate;
+        public Task<SceneVideoDelivery> FinishVerifiedAsync(string run, string project, IReadOnlyList<string> keys,
+            string reviewedHash, CancellationToken ct, int? replaceClipIndex, string? continuityMedia, bool? keepLaterClips)
+        {
+            if (RejectDelivery) throw new SceneRenderInterventionException("Review again", "audio_changed");
+            ReviewedHash = reviewedHash;
+            return FinishAudioAsync(run, project, keys, "improved", ct, replaceClipIndex, continuityMedia, keepLaterClips);
+        }
         public Task<SceneAudioDraft> PrepareAudioAsync(string run, string project, IReadOnlyList<string> keys, SceneAudioPlan plan, CancellationToken ct,
             int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {
             AudioCalls++; AudioPlan=plan;
             LastAudioReplace = (replaceClipIndex, continuityMedia, keepLaterClips);
             if (AudioError != null) throw AudioError;
-            return Task.FromResult(new SceneAudioDraft(AudioAvailable, "Compared audio", JsonSerializer.SerializeToElement(new { })));
+            return Task.FromResult(new SceneAudioDraft(AudioAvailable, "Compared audio", MixEvidence ?? JsonSerializer.SerializeToElement(new { }), MixHash: new string('a', 64)));
         }
         public Task<SceneVideoDelivery> FinishAudioAsync(string run, string project, IReadOnlyList<string> keys, string choice, CancellationToken ct,
             int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {
@@ -2944,6 +3074,7 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {
             RequestedProject = projectId; RequestedReplaceClipIndex = replaceClipIndex; RequestedContinuityMedia = continuityMedia;
             RequestedKeepLaterClips = keepLaterClips;
+            if (ProjectGate != null) return ProjectGate(ct);
             if (ProjectError != null) throw ProjectError;
             return Task.FromResult(new SceneVideoProject(projectId ?? "project", FilmClipCount: FilmClipCount));
         }

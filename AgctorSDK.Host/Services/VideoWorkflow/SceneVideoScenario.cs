@@ -160,6 +160,8 @@ public sealed class SceneVideoScenario(
             input.TotalSeconds is < 1 or > 360 || input.ClipSeconds is < 1 or > 15 ||
             Math.Ceiling((double)input.TotalSeconds / input.ClipSeconds) > 24 || input.Model?.Length > 200)
             throw new ArgumentException("Provide a request ID, prompt, 1–360 total seconds, and 1–15 seconds per clip (maximum 24 clips).");
+        if (input.DirectorMode == true && input.RetakeId == null)
+            input = input with { SpeechLanguage = input.SpeechLanguage ?? "auto" };
         var normalizedReferences = NormalizeReferences(input.References);
         var scenario = catalog.Get(scenarioId) ?? throw new KeyNotFoundException("Scenario not found.");
         if (scenario.Flow == null || !scenario.Flow.Nodes.Any(IsDirector)) throw new ArgumentException("This scenario has no AgentLoop workflow.");
@@ -182,7 +184,7 @@ public sealed class SceneVideoScenario(
             Instructions = config.TryGetProperty("instructions", out var guidance) ? guidance.GetString()! : "" };
         // Preserve existing-client hashes for requests that specified a workspace before story modes existed.
         var serialized = input.StoryMode == null && mode == "continue" && input.AudioModel == null && input.SpeechLanguage == null && input.ProjectId == null && input.NarrationMode == null
-            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null && input.References == null
+            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null && input.References == null && input.DirectorMode == null
             ? JsonSerializer.Serialize(new { scenarioId, input = new { input.RequestId, input.WorkspaceId, input.Prompt, input.TotalSeconds, input.ClipSeconds, input.Model, input.ReviewPlan } })
             : JsonSerializer.Serialize(new { scenarioId, input });
         return await runs.CreateAsync(new AgentRun { RequestId = input.RequestId, ScenarioId = scenarioId,
