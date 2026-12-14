@@ -385,7 +385,8 @@ public sealed record SceneDirectorClipContext(
     bool ContinuousMusic = false,
     bool MusicAvailable = false,
     IReadOnlyList<string>? ExpectedSfx = null,
-    ScenePerformance? Performance = null, IReadOnlyList<SpeechTransition>? PreviousSpeech = null);
+    ScenePerformance? Performance = null, IReadOnlyList<SpeechTransition>? PreviousSpeech = null,
+    string? PreviousAmbience = null);
 
 public interface ISceneAudioEngineer
 {

@@ -369,7 +369,7 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
                 Clips:
                 [
                     new(1, "shot-1", "take-1", 15.0,
-                        CueFrames: new(["f1", "f2"], [1.0, 11.2], 15.0, AudioEvents: [new(4.1, 5.4, 0.9)]),
+                        CueFrames: new(["f1", "f2"], [1.0, 11.2], 15.0, AudioEvents: [new(4.1, 5.4, 0.9), new(11.32, 11.5, 0.9)]),
                         MeasuredSpeechStartSeconds: 11.24, MeasuredSpeechEndSeconds: 13.1,
                         MeasuredSpeechTranscript: "Are you waiting for the moon, too?"),
                     new(2, "shot-2", "take-2", 15.0,
@@ -390,6 +390,8 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         // Camera-only cue was filtered out deterministically
         Assert.DoesNotContain(result.Cues, c => c.Prompt.Contains("Establishing shot", StringComparison.OrdinalIgnoreCase));
         // Discrete SFX snapped to measured audio onset (4.10s / 6.30s)
+        var nonSpeechHits = Assert.Single(fakeAudio.Calls[0].AudioEvents!);
+        Assert.Equal(4.1, nonSpeechHits.StartSeconds);
         var clip2Sfx = Assert.Single(result.Cues, c => c.ClipSlot == 2 && c.Kind == "sfx");
         Assert.Equal(6300, clip2Sfx.ClipLocalStartMs);
         // Voice continuity enforced on Clip 2 output even if fake suggested af_heart
@@ -883,6 +885,15 @@ public sealed class SceneTimedEventsHttpTests(SceneStudioWebApplicationFactory f
         var singleAllMusic = Assert.Single(musicCuesInAll);
         Assert.Equal(0, singleAllMusic.ClipSlot);
         Assert.Equal(60_000, singleAllMusic.DurationMs);
+
+        // A recut can lengthen the film without changing the approved theme.
+        var recut = clips.Select(c => c with { DurationSeconds = 18.0 }).ToArray();
+        var longer = await Read<DirectorAudioResponse>(await client.PostAsJsonAsync(
+            $"/api/scene-memory/v1/workspaces/{w.Id}/director-audio",
+            new DirectorAudioRequest(allAudio.Timeline.Revision, "music", recut, MusicAvailable: true)));
+        Assert.Equal(72_000, Assert.Single(longer.Cues).DurationMs);
+        Assert.Equal(72_000, longer.Timeline.FilmMusic!.DurationMs);
+        Assert.Equal(unifiedCue.Prompt, longer.Cues[0].Prompt);
     }
 
     [Fact]

@@ -206,6 +206,13 @@ public static partial class SceneMusicComposer
         var coveredSlots = coveredClips.Select(c => c.ClipSlot).ToArray();
         var isFullFilmSpan = !explicitRange || rawDurMs >= (long)Math.Round(totalFilmMs * 0.80);
 
+        // The model or a shorter previous edit must not set the end of a full-film score.
+        // A requested range or an authored early ending still has priority.
+        var earlyEnding = orderedClips.Select(c => c.Prompt).Append(cleanDirection ?? "").Any(text =>
+            Regex.IsMatch(text, @"\b(?:(?:last|final)\s+\w+\s+seconds?\s+(?:silent|without music|free of music)|(?:cut|stop|end|drop|fade out)\s+(?:the )?(?:music|score|soundtrack)\s+(?:at|by|before|after|early)|(?:music|score|soundtrack)\s+(?:ends?|stops?|fades? out|drops? out)\s+(?:at|by|before|after|early)|(?:silent|unscored) ending)\b", RegexOptions.IgnoreCase));
+        long ScoreLength(long start, long suggested) =>
+            earlyEnding && suggested > 0 ? Math.Clamp(suggested, 250, totalFilmMs - start) : totalFilmMs - start;
+
         var mcEx = !string.IsNullOrWhiteSpace(traceId)
             ? traces.StartCall(traceId!, "Director", AgentName, "agent", "agent", "compose-music",
                 existingProfile == null ? "Compose & save film music" : "Curate unified music",
@@ -218,12 +225,19 @@ public static partial class SceneMusicComposer
         // Fast path: reuse saved Scene Memory full-film soundtrack when no new direction or forced update was given.
         if (existingProfile != null && cleanDirection == null && !forceUpdateMemory && isFullFilmSpan)
         {
-            var reuseStartMs = explicitRange
+            var reuseStartMs = explicitRange && (rawStartMs != 0 || rawEndMs != totalFilmMs)
                 ? rawStartMs
                 : Math.Clamp(existingProfile.StartMs, 0L, Math.Max(0L, totalFilmMs - 250L));
             var reuseDurMs = explicitRange
-                ? rawDurMs
-                : Math.Clamp(existingProfile.DurationMs > 0 ? existingProfile.DurationMs : (totalFilmMs - reuseStartMs), 250L, Math.Max(250L, totalFilmMs - reuseStartMs));
+                ? rawEndMs - reuseStartMs
+                : ScoreLength(reuseStartMs, existingProfile.DurationMs);
+            var resized = !explicitRange && (reuseDurMs != existingProfile.DurationMs || reuseStartMs != existingProfile.StartMs);
+            if (resized)
+            {
+                (workspace, existingProfile) = await SceneMusicMemory.SaveAsync(store, workspaceId, workspace,
+                    existingProfile with { StartMs = reuseStartMs, DurationMs = reuseDurMs },
+                    "Music Composer fitted the existing score to the current cut.", ct);
+            }
             var cue = BuildUnifiedCue(existingProfile, coveredClips, orderedClips.Count, reuseStartMs, reuseDurMs, cleanDirection);
             var reuseSummary = $"Reused film-wide soundtrack '{existingProfile.Theme}' from Scene Memory ({reuseDurMs / 1000.0:0.#}s unified across {DescribeScope(coveredSlots, orderedClips.Count)}).";
             mcSw.Stop();
@@ -234,7 +248,7 @@ public static partial class SceneMusicComposer
             }
             return new SceneMusicCompositionResult(
                 workspace, existingProfile, cue, coveredSlots,
-                SavedToSceneMemory: false, CreatedInSceneMemory: false, UsedAi: false, Summary: reuseSummary);
+                SavedToSceneMemory: resized, CreatedInSceneMemory: false, UsedAi: false, Summary: reuseSummary);
         }
 
         // Compose or evolve music via Music Composer LLM (falling back deterministically if Ollama is unavailable).
@@ -289,7 +303,7 @@ public static partial class SceneMusicComposer
         if (!explicitRange)
         {
             finalStartMs = Math.Clamp(composed.StartMs, 0L, Math.Max(0L, totalFilmMs - 250L));
-            finalDurMs = Math.Clamp(composed.DurationMs > 0 ? composed.DurationMs : (totalFilmMs - finalStartMs), 250L, Math.Max(250L, totalFilmMs - finalStartMs));
+            finalDurMs = ScoreLength(finalStartMs, composed.DurationMs);
         }
         else if (rawStartMs == 0 && isFullFilmSpan && composed.StartMs > 0 && composed.StartMs < rawDurMs - 250L)
         {
@@ -425,7 +439,7 @@ public static partial class SceneMusicComposer
             - Read every clip beat in coveredClips in chronological order and craft ONE seamless musical journey that evolves naturally across the beats (quiet entrance, gentle build, warm and quiet high point, soft resolution).
             - A gentle moment is soft, warm, and quiet. Do not write "emotional peak", "climax", or "intense": speech models later read Scene Memory and perform those words.
             - Specify concrete, evocative instrumentation, acoustic texture, harmonic warmth, tempo/BPM, rhythmic pulse, and dynamic phrasing so an AI music generator (ACE-Step) produces rich, studio-quality film music.
-            - Follow each sceneEmotion through dynamics and instrumentation. Preserve the same motif across cuts.
+            - Follow each sceneEmotion through gradual changes of dynamics and instrumentation. Sustain the motif, pulse and room across cuts, without stingers or restarts. Carry the score beneath the last spoken line and resolve only at the end of the requested range unless a deliberate early stop is specified.
             - Default to purely instrumental music with NO vocals/lyrics/singing unless creatorDirection explicitly requests vocals. Explicitly include "instrumental, no vocals" in musicPrompt when vocalPolicy is "instrumental".
             - Respect any story timing cues: if the story asks to leave the first N seconds free of music (e.g. "leave the first two seconds free of music") and requestedRange was not explicitly forced to 0s, set startMs accordingly (e.g. 2000) and durationMs = totalFilmMs - startMs.
             - If existingFilmMusic is provided:
