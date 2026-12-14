@@ -50,6 +50,8 @@ namespace AgctorSDK.Core.Adapters
         public string Name => "InMemoryActorRuntime";
         public string Version => "1.0.0";
         public bool IsInitialized => _isInitialized;
+        /// <summary>Live request/reply waits, excluding abandoned and expired requests.</summary>
+        public int PendingRequestCount => _pendingRequests.Count;
         public IReadOnlyDictionary<string, object> Configuration => _configuration;
 
         public event EventHandler<ActorSpawnedEventArgs>? ActorSpawned;
@@ -437,12 +439,7 @@ namespace AgctorSDK.Core.Adapters
             var messageId = Guid.NewGuid().ToString();
             var correlationId = Guid.NewGuid().ToString(); // Unique ID for this request-response pair
 
-            var tcs = new TaskCompletionSource<IMessageEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_pendingRequests.TryAdd(correlationId, tcs))
-            {
-                // This should be rare if correlationIds are unique GUIDs
-                throw new InvalidOperationException($"Failed to register pending request for correlationId '{correlationId}'.");
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             var mcpHeaders = headers != null ? new Dictionary<string, string>(headers) : new Dictionary<string, string>();
             mcpHeaders[AgctorMessageHeaders.SenderId] = senderId ?? "system";
@@ -470,38 +467,34 @@ namespace AgctorSDK.Core.Adapters
             
             LogTrace($"Attempting to send request-response message '{messageId}' (CorrId: {correlationId}) from '{senderId ?? "system"}' to '{targetActorId}' (Type: {mcpHeaders[AgctorMessageHeaders.MessageType]})");
 
-            if (!actorInstance.MessageQueue.Writer.TryWrite(envelope))
-            {
-                _pendingRequests.TryRemove(correlationId, out _); // Clean up TCS
-                throw new InvalidOperationException($"Failed to enqueue request message to actor '{targetActorId}'.");
-            }
-            
-            Interlocked.Increment(ref _totalMessagesProcessed);
-            MessageSent?.Invoke(this, new MessageSentEventArgs(messageId, senderId, targetActorId, mcpHeaders[AgctorMessageHeaders.MessageType]));
-            LogTrace($"Successfully enqueued request-response message '{messageId}' to '{targetActorId}'");
-
-            // Await response with timeout
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownTokenSource.Token);
-            if (timeout > TimeSpan.Zero)
-            {
-                var delayTask = Task.Delay(timeout, linkedCts.Token);
-                var completedTask = await Task.WhenAny(tcs.Task, delayTask);
+            linkedCts.Token.ThrowIfCancellationRequested();
+            var tcs = new TaskCompletionSource<IMessageEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_pendingRequests.TryAdd(correlationId, tcs))
+                throw new InvalidOperationException($"Failed to register pending request for correlationId '{correlationId}'.");
 
-                if (completedTask == delayTask)
-                {
-                    _pendingRequests.TryRemove(correlationId, out _);
-                    tcs.TrySetCanceled(); // Attempt to cancel to prevent resource leaks if not already completed
-                    throw new TimeoutException($"Request to actor '{targetActorId}' with correlation ID '{correlationId}' timed out after {timeout.TotalMilliseconds}ms.");
-                }
-            }
-            else // No timeout, wait indefinitely or until cancellation
+            IMessageEnvelope responseEnvelope;
+            try
             {
-                await tcs.Task.WaitAsync(linkedCts.Token); // Use WaitAsync for better cancellation behavior
-            }
-            
-            _pendingRequests.TryRemove(correlationId, out _); // Clean up TCS once done
+                if (!actorInstance.MessageQueue.Writer.TryWrite(envelope))
+                    throw new InvalidOperationException($"Failed to enqueue request message to actor '{targetActorId}'.");
 
-            var responseEnvelope = await tcs.Task; // Get the result (or rethrow exception if set)
+                Interlocked.Increment(ref _totalMessagesProcessed);
+                MessageSent?.Invoke(this, new MessageSentEventArgs(messageId, senderId, targetActorId, mcpHeaders[AgctorMessageHeaders.MessageType]));
+                LogTrace($"Successfully enqueued request-response message '{messageId}' to '{targetActorId}'");
+
+                // WaitAsync releases the timer on early replies and keeps cancellation distinct from a deadline.
+                responseEnvelope = await tcs.Task.WaitAsync(timeout > TimeSpan.Zero ? timeout : System.Threading.Timeout.InfiniteTimeSpan,
+                    linkedCts.Token).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex) when (!tcs.Task.IsFaulted)
+            {
+                throw new TimeoutException($"Request to actor '{targetActorId}' with correlation ID '{correlationId}' timed out after {timeout.TotalMilliseconds}ms.", ex);
+            }
+            finally
+            {
+                _pendingRequests.TryRemove(correlationId, out _);
+            }
 
             if (responseEnvelope.Payload is TResponse typedResponse)
             {

@@ -19,7 +19,7 @@ internal sealed class PlannerRequestException(string code, string message, bool 
 public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients, Microsoft.Extensions.Options.IOptionsMonitor<SceneVideoOptions>? options = null) : ISceneVideoPlanner
 {
     // Share one deadline across loading, context recovery and schema repair.
-    // Leave time for checkpointing before the Director's nine-minute deadline.
+    // Leave time for the Director to checkpoint the specialist's reply.
     private TimeSpan PlanningTimeout
     {
         get
@@ -139,7 +139,10 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients, Microsof
         var clipCountRule = durations.Count == 1
             ? $"EXACT CLIP COUNT: clipCount is 1 (durations = [{durations[0]}s]). When returning clips (question is empty), you MUST return a clips array with EXACTLY 1 string describing the entire {durations[0]}-second continuous shot. Do NOT split a single clip into multiple clips."
             : $"EXACT CLIP COUNT: clipCount is {durations.Count} (durations = [{string.Join(", ", durations)}s]). When returning clips (question is empty), you MUST return a clips array with EXACTLY {durations.Count} consecutive strings, one for each supplied duration.";
-        var systemPrompt = clipCountRule + "\n" + """
+        var direction = SceneDirectorPolicy.Active(state)
+            ? "The creator delegated routine filmmaking choices to the Director. Use Scene Memory and the approved 3D blocking to resolve details. Choose compatible staging, pace, lighting and framing yourself. Ask only about a conflicting requirement or a missing fact essential to the requested outcome. Preserve exact dialogue, duration, cast and reference constraints. Never invent a user answer or spending permission.\n"
+            : "";
+        var systemPrompt = direction + clipCountRule + "\n" + """
             You are the scene-video planner. Produce consecutive clip prompts matching the exact supplied clipCount and durations.
             Return JSON {clips:[string], question:string, choices:[string]}. Use an empty question and choices when clear.
             Each clip describes ONLY its next chronological action; never restart or repeat previous action.

@@ -38,6 +38,10 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
         int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) =>
         Send<SceneVideoDelivery>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/finish",
             new { projectId, keys, audioChoice = choice, replaceClipIndex, keepLaterClips, continuityMedia }, ct);
+    public Task<SceneVideoDelivery> FinishVerifiedAsync(string runId, string projectId, IReadOnlyList<string> keys,
+        string reviewedHash, CancellationToken ct, int? replaceClipIndex, string? continuityMedia, bool? keepLaterClips) =>
+        Send<SceneVideoDelivery>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/finish",
+            new { projectId, keys, audioChoice = "improved", reviewedHash, replaceClipIndex, keepLaterClips, continuityMedia }, ct);
     public async Task<bool> MatchingMusicAvailableAsync(CancellationToken ct)
     {
         try { return await Send<bool>(HttpMethod.Get, "matching-music-available", null, ct); }
@@ -64,9 +68,12 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) { return null; }
     }
+    public Task SyncRequiredTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) =>
+        Send<JsonElement>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/timeline", request, ct);
+
     public async Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct)
     {
-        try { await Send<JsonElement>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/timeline", request, ct); }
+        try { await SyncRequiredTimelineAsync(runId, request, ct); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
         {
             log?.LogWarning(ex, "Multi-track timeline sync unavailable for run {RunId}", runId);
@@ -105,6 +112,7 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
     /// <summary>Same code vocabulary Cynelo SceneMemoryException uses on production routes.</summary>
     internal static string ConflictMessage(string? code) => code switch
     {
+        "mix_verification_failed" => "The export has no audible full-length soundtrack. Check the mix before delivery.",
         "audio_changed" => "This audio draft belongs to a different version of the film. Review the clip in Cynelo, then retry or continue without word timing if clocks are stuck.",
         "audio_approval_changed" => "The approved clip audio no longer matches this take. Review its audio again in Cynelo.",
         "audio_script_changed" => "Approved narration changed. Review a revised clip before assembly.",

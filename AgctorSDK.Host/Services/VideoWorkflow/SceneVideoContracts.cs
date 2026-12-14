@@ -30,11 +30,18 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Stage3DStageId = null,
     /// <summary>Optional AGCTOR scene-stage-3d run ID linked via IGraphBridge and Scene Memory.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? DirectorMode = null);
 public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
     public SceneRetake? Retake { get; set; }
+    // Stored with the run so process restarts never reset a retry budget.
+    public int ServiceDeferrals { get; set; }
+    public string? DeferredPhase { get; set; }
+    public int AudioReviewAttempts { get; set; }
+    public string? DeliveryCheck { get; set; }
+    public string? VerifiedMixHash { get; set; }
     public StartSceneVideoRun Input { get; set; } = null!;
     public string Model { get; set; } = "";
     public bool UsesRuntimeDefaultModel { get; set; }
@@ -152,6 +159,9 @@ public sealed class SceneVideoClip
     public int ChecksVersion { get; set; }
     public bool VisualAccepted { get; set; }
     public bool SpeechAccepted { get; set; }
+    public int VisualRechecks { get; set; }
+    public int SpeechRechecks { get; set; }
+    public bool TimelinePrepared { get; set; }
     public bool? SpeechVerified { get; set; }
     public string? ExpectedSpeechText { get; set; }
     /// <summary>Dialogue Supervisor diagnosis: matched | hallucinated-speech | mismatched-dialogue | uncertain | repaired-vocal-strip | repaired-adr.</summary>
@@ -241,6 +251,8 @@ public sealed class SceneVideoOptions
 {
     public string? StorePath { get; set; }
     public bool WorkerEnabled { get; set; } = true;
+    // Independent leased runs only. The studio still owns GPU admission.
+    public int MaxConcurrentRuns { get; set; } = 2;
     /// <summary>Trusted server configuration, never a URL accepted from a run prompt.</summary>
     public string? RendererBaseUrl { get; set; } = "http://127.0.0.1:5080/api/agctor/render";
     public int PollSeconds { get; set; } = 5;
@@ -316,12 +328,17 @@ public interface ISceneVideoProduction
         int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) => throw new NotSupportedException("Clip audio production is not configured.");
     Task<SceneVideoDelivery> FinishAudioAsync(string runId, string projectId, IReadOnlyList<string> keys, string choice, CancellationToken ct,
         int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) => throw new NotSupportedException("Audio production is not configured.");
+    Task<SceneVideoDelivery> FinishVerifiedAsync(string runId, string projectId, IReadOnlyList<string> keys,
+        string reviewedHash, CancellationToken ct, int? replaceClipIndex, string? continuityMedia, bool? keepLaterClips) =>
+        throw new NotSupportedException("The studio cannot deliver a versioned mix.");
     Task<bool> MatchingMusicAvailableAsync(CancellationToken ct) => Task.FromResult(false);
     Task<IReadOnlyList<string>> NarrationModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["kokoro"]);
     Task<SceneSpeechReport> InspectSpeechAsync(string key, CancellationToken ct) => throw new NotSupportedException("Speech inspection is not configured.");
     Task<SceneCueFrames?> CueFramesAsync(string key, CancellationToken ct) => Task.FromResult<SceneCueFrames?>(null);
     Task<SceneAnchorEvidence?> AnchorEvidenceAsync(string runId, string projectId, int filmSlot, string? continuityMedia, CancellationToken ct) => Task.FromResult<SceneAnchorEvidence?>(null);
     Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) => Task.CompletedTask;
+    Task SyncRequiredTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) =>
+        SyncTimelineAsync(runId, request, ct);
 }
 public sealed record SceneCueTimeHint(double StartSeconds, double EndSeconds, double Strength = 0.8);
 public sealed record SceneCueFrames(
@@ -371,7 +388,7 @@ public sealed record SceneSpeechReport(string Status, string? Language, double C
 // UTF-16 offsets into the original transcript. Zero length denotes missing expected words.
 public sealed record SceneSpeechIssue(int Start, int Length, string Reason);
 public sealed record SceneSpeechUnderstanding(bool Understood, IReadOnlyList<SceneSpeechIssue> Issues, bool Available = true);
-public sealed record SceneAudioDraft(bool ImprovedAvailable, string Summary, System.Text.Json.JsonElement Evidence, string? PreviewVersion = null);
+public sealed record SceneAudioDraft(bool ImprovedAvailable, string Summary, System.Text.Json.JsonElement Evidence, string? PreviewVersion = null, string? MixHash = null);
 public sealed record SceneDirectorVoiceOption(string Id, string Label, string Model, string? Style = null);
 public sealed record SceneDirectorEntityInfo(string Id, string Name, string Kind, string? VoiceDescription = null);
 public sealed record SceneDirectorClipContext(
