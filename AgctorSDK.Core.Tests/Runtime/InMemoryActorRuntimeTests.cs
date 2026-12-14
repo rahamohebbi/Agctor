@@ -32,6 +32,7 @@ namespace AgctorSDK.Core.Tests.Runtime
             public IMessageEnvelope? LastReceivedEnvelope { get; private set; }
             public int MessagesReceivedCount { get; private set; } = 0;
 
+            public TaskCompletionSource<IMessageEnvelope>? HoldReply { get; set; }
             public InspectableActor(string id) { Id = id; }
             public Task InitializeAsync(CancellationToken cancellationToken = default) 
             { 
@@ -42,6 +43,7 @@ namespace AgctorSDK.Core.Tests.Runtime
             public Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
             {
                 LastReceivedEnvelope = envelope;
+                if (HoldReply is { } hold) return hold.Task;
                 MessagesReceivedCount++;
                 // Echo back a simple ack for request-response tests if needed
                 var ackPayload = $"Ack for {envelope.Id}";
@@ -335,6 +337,41 @@ namespace AgctorSDK.Core.Tests.Runtime
             Assert.AreEqual(actorId, actor.LastReceivedEnvelope.Headers["ReceiverId"]);
             Assert.AreEqual(correlationId, actor.LastReceivedEnvelope.Metadata["CorrelationId"]);
             Assert.AreEqual("1.0", actor.LastReceivedEnvelope.Headers["Version"]);
+        }
+
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(30)]
+        public async Task Cancelled_request_releases_its_waiter_and_does_not_consume_the_next_reply(int seconds)
+        {
+            await _runtime.InitializeAsync(new Dictionary<string, object>());
+            var hold = new TaskCompletionSource<IMessageEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var actor = new InspectableActor("held") { HoldReply = hold };
+            await _runtime.RegisterActorAsync(actor);
+            using var cancellation = new CancellationTokenSource();
+            try
+            {
+                var pending = _runtime.SendMessageAsync<string>(actor.Id, "first", TimeSpan.FromSeconds(seconds),
+                    cancellationToken: cancellation.Token);
+                cancellation.Cancel();
+                try
+                {
+                    await pending;
+                    Assert.Fail("The caller cancelled this request.");
+                }
+                catch (OperationCanceledException) { }
+                Assert.AreEqual(0, _runtime.PendingRequestCount);
+                await Assert.ThrowsExceptionAsync<TimeoutException>(() =>
+                    _runtime.SendMessageAsync<string>(actor.Id, "expired", TimeSpan.FromMilliseconds(30)));
+                Assert.AreEqual(0, _runtime.PendingRequestCount);
+            }
+            finally
+            {
+                actor.HoldReply = null;
+                hold.TrySetResult(new MessageEnvelope("late"));
+            }
+            var response = await _runtime.SendMessageAsync<string>(actor.Id, "second", TimeSpan.FromSeconds(2));
+            Assert.AreEqual($"Ack for {actor.LastReceivedEnvelope!.Id}", response);
         }
 
         [TestMethod]

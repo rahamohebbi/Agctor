@@ -680,6 +680,11 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         {
             if (state.Clips.Any(c => !c.Accepted || c.VideoUrl == null)) throw new InvalidOperationException("Unapproved clips cannot be assembled.");
             var keys = state.Clips.Select((c, i) => $"{run.Id}-{i + 1}-{c.RenderAttempt}").ToArray();
+            if (state.VerifiedMixHash != null && await UnchangedAsync(run, state, ct) == null)
+            {
+                state.VerifiedMixHash = null;
+                return "Scene Memory changed after the shots were checked. Automatic delivery is paused.";
+            }
             var result = state.VerifiedMixHash is { } hash
                 ? await production!.FinishVerifiedAsync(run.Id, state.ProjectId!, keys, hash, ct,
                     state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips)

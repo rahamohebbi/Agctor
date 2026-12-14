@@ -568,6 +568,7 @@ public sealed class SceneVideoWorkflowTests : IDisposable
     [InlineData("clean")]
     [InlineData("clipped")]
     [InlineData("changed during export")]
+    [InlineData("memory changed")]
     [InlineData("missing")]
     [InlineData("unwanted speech")]
     [InlineData("concerns")]
@@ -583,12 +584,24 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             transcript = condition == "unwanted speech" ? "Unexpected" : "",
             clips = new[] { clip, clip }, boundaries = new[] { new { improvedLevelJumpDb = 3 } }
         });
-        for (int i = 0; i < 55 && !run.IsTerminal && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        for (int i = 0; i < 55 && !run.IsTerminal && run.Status != "waiting"; i++)
+        {
+            if (run.Phase == "finish" && condition == "memory changed")
+                await memory.UpdatePromptMetadataAsync(run.WorkspaceId, SceneVideoLoop.State(run).Clips[0].ShotId,
+                    "Changed while mixing", null, null);
+            run = await ActorTick(run.Id);
+        }
         Assert.True(production.AudioCalls == 1, $"Stopped at {run.Phase}, {run.Question?.Kind}, {run.Status}");
         Assert.Equal(2, renderer.Requests.Count);
         Assert.Equal(0, production.PreviewCalls);
         Assert.Equal(2, JsonDocument.Parse(audio.LastReviewPrompt!).RootElement.GetProperty("shots").GetArrayLength());
-        if (condition == "clean")
+        if (condition == "memory changed")
+        {
+            Assert.Equal("conflict", run.Question!.Kind);
+            Assert.Null(SceneVideoLoop.State(run).VerifiedMixHash);
+            Assert.Empty(production.Deliveries);
+        }
+        else if (condition == "clean")
         {
             Assert.Equal("completed", run.Status);
             Assert.Single(production.Deliveries);
