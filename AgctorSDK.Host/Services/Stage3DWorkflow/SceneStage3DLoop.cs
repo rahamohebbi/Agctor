@@ -630,6 +630,7 @@ public sealed class SceneStage3DLoop(
 
                 // Pull end position from diagnostics if available
                 var endPos = pos;
+                IReadOnlyList<SceneMotionSample>? path = null;
                 if (state.LatestDiagnostics is { ValueKind: JsonValueKind.Object } diag &&
                     JsonElementValues.TryArray(diag, "entities", out var diagEnts))
                 {
@@ -637,11 +638,15 @@ public sealed class SceneStage3DLoop(
                         x.ValueKind == JsonValueKind.Object &&
                         string.Equals(JsonElementValues.ReadString(x, "entityId"), eid, StringComparison.OrdinalIgnoreCase));
                     if (match.ValueKind == JsonValueKind.Object)
+                    {
                         endPos = ReadVec3(match, "endPosition", pos);
+                        path = SceneMotionPath.Read(match);
+                    }
                 }
 
                 entityTransforms.Add(new SceneEntityShotTransform(
-                    eid, ename, pos, rotY, endPos, rotY, "standing", holder, holder, surf, surf));
+                    eid, ename, path?.First().Position ?? pos, rotY, path?.Last().Position ?? endPos,
+                    rotY, "standing", holder, holder, surf, surf, path));
             }
         }
 

@@ -65,6 +65,8 @@ public sealed record SceneEntitySpatialProfile(
     double? SeatHeightRatio,
     DateTimeOffset UpdatedAt);
 
+public sealed record SceneMotionSample(double TimeSec, SceneVec3 Position);
+
 public sealed record SceneEntityShotTransform(
     string EntityId,
     string Name,
@@ -76,7 +78,9 @@ public sealed record SceneEntityShotTransform(
     string? StartHolderEntityId,
     string? EndHolderEntityId,
     string? StartSurfaceEntityId,
-    string? EndSurfaceEntityId);
+    string? EndSurfaceEntityId,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<SceneMotionSample>? MotionPath = null);
 
 public sealed record SceneVerifiedCameraShot(
     string CameraShotId,

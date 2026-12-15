@@ -114,7 +114,7 @@ public static class SceneVideoPromptBuilder
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 
-    public static SceneVideoPromptResponse Prepare(SceneWorkspace workspace, string shotId, string expectedRevision)
+    public static SceneVideoPromptResponse Prepare(SceneWorkspace workspace, string shotId, string expectedRevision, IReadOnlyList<string>? filmPrefixShotIds = null)
     {
         var revision = ScenePromptReducer.Revision(workspace);
         if (expectedRevision != revision)
@@ -155,6 +155,49 @@ public static class SceneVideoPromptBuilder
                 text.AppendLine($"- {pair.Key.Replace("design_", "").Replace('_', ' ')}: {pair.Value}");
         }
         if (entities.All(e => e.Studio == null)) text.AppendLine("No linked designs for the participants in this shot.");
+        // The canonical draft still verifies the approved action and revision. For an in-place
+        // retake, replay only the takes that are actually before this slot, in film order.
+        string? filmPrompt = null;
+        if (filmPrefixShotIds != null)
+        {
+            var active = new Dictionary<(string, string), SceneFact>();
+            var history = workspace.History.Where(f => !f.IsEvent && relevant.Contains(f.EntityId))
+                .OrderBy(f => f.Sequence).ToArray();
+            var shots = workspace.Prompts!.ToDictionary(p => p.Id);
+            void Apply(SceneFact fact)
+            {
+                var key = (fact.EntityId, fact.Property.ToLowerInvariant());
+                if (fact.Removed) active.Remove(key);
+                else active[key] = fact;
+            }
+            var first = shots.Values.Min(p => p.FirstSequence);
+            foreach (var f in history.Where(f => f.Sequence < first)) Apply(f);
+            void Replay(string id)
+            {
+                if (!shots.TryGetValue(id, out var record)) return;
+                foreach (var f in history.Where(f => f.Sequence >= record.FirstSequence && f.Sequence <= record.LastSequence))
+                    Apply(f);
+            }
+            foreach (var id in filmPrefixShotIds)
+                if (!string.IsNullOrWhiteSpace(id)) Replay(id);
+            // A spoken line belongs to its shot. Keep voice identity, never replay past dialogue.
+            foreach (var key in active.Keys.Where(k => k.Item2 is "speech" or "dialogue" or "spoken_words" or "narration").ToArray())
+                active.Remove(key);
+            bool Visible(SceneFact f) => f.RelatedEntityId == null || relevant.Contains(f.RelatedEntityId);
+            var opening = active.Where(p => Visible(p.Value)).ToDictionary();
+            var film = new StringBuilder(text.ToString());
+            film.AppendLine().AppendLine("START OF SHOT — continue from the actual opening frame. Keep its pose and spatial relationships.");
+            foreach (var fact in opening.Values) film.AppendLine("- " + Fact(fact));
+            Replay(shotId);
+            film.AppendLine().AppendLine("END OF SHOT — changes during this action only");
+            foreach (var (key, fact) in active.Where(p => Visible(p.Value)))
+                if (!opening.TryGetValue(key, out var old) || old.Value != fact.Value || old.RelatedEntityId != fact.RelatedEntityId)
+                    film.AppendLine("- " + Fact(fact));
+            foreach (var (key, fact) in opening)
+                if (!active.ContainsKey(key))
+                    film.AppendLine($"- {Name(fact.EntityId)} — {fact.Property.Replace('_', ' ')}: cleared in this shot.");
+            filmPrompt = film.ToString().Trim();
+        }
         text.AppendLine().AppendLine("START OF SHOT — saved state before the action");
         foreach (var fact in before) text.AppendLine("- " + Fact(fact));
         if (before.Length == 0) text.AppendLine("No earlier state recorded for these participants.");
@@ -166,6 +209,6 @@ public static class SceneVideoPromptBuilder
             text.AppendLine($"- {Name(fact.EntityId)} — {fact.Property.Replace('_', ' ')}: cleared in this shot (was {fact.Value}).");
         if (after.Length == 0 && before.Length == 0) text.AppendLine("No additional state constraints recorded; follow the approved shot action.");
         return new(workspace.Id, revision, shot.Id, shot.Label, SceneShotDuration.Resolve(shot.DurationSeconds, shot.Prompt), text.ToString().Trim(), entities, before, after,
-            ["Uses the latest linked designs for this shot's participants. Story action and historical facts stay unchanged.", "Reference images and video generation settings are selected separately in Cynelo."]);
+            ["Uses the latest linked designs for this shot's participants. Story action and historical facts stay unchanged.", "Reference images and video generation settings are selected separately in Cynelo."], filmPrompt);
     }
 }

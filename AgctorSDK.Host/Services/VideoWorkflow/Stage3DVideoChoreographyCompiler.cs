@@ -68,7 +68,11 @@ public static partial class Stage3DVideoChoreographyCompiler
         if (staging == null || durations.Count == 0)
             return null;
 
-        var setSummary = BuildSetSummary(state.VerifiedSetBlueprints?.FirstOrDefault());
+        // Prefer the room whose fixed objects actually participate in this staging.
+        var ids = staging.EntityTransforms.Select(t => t.EntityId).ToHashSet(StringComparer.Ordinal);
+        var set = state.VerifiedSetBlueprints?.Where(b => b.WorkspaceId == staging.WorkspaceId)
+            .OrderByDescending(b => b.AnchoredFurniture.Count(f => ids.Contains(f.EntityId))).FirstOrDefault();
+        var setSummary = BuildSetSummary(set);
         double totalVideoSec = Math.Max(1.0, durations.Sum());
         double stageDur = staging.DurationSeconds > 0.5 ? staging.DurationSeconds : totalVideoSec;
         var (offset, scale) = SourceMapping(state, stageDur, totalVideoSec);
@@ -92,8 +96,8 @@ public static partial class Stage3DVideoChoreographyCompiler
             if (overlappingShots.Count == 0 && staging.CameraShots.Count > 0)
                 overlappingShots.Add(staging.CameraShots[^1]);
 
-            var camDirective = BuildCameraDirective(overlappingShots);
-            var blockingDirective = BuildBlockingDirective(staging, srcStart, srcEnd, stageDur);
+            var camDirective = BuildCameraDirective(overlappingShots, srcStart, srcEnd, durations[i]);
+            var blockingDirective = BuildBlockingDirective(staging, set, srcStart, srcEnd, stageDur, durations[i]);
             var soundDirective = BuildSoundDirective(staging, state, srcStart, srcEnd);
             var primaryMotion = InferPrimaryCameraMotion(overlappingShots);
 
@@ -252,29 +256,40 @@ public static partial class Stage3DVideoChoreographyCompiler
         return string.Join("; ", parts) + ".";
     }
 
-    private static string BuildCameraDirective(IReadOnlyList<SceneVerifiedCameraShot> shots)
+    private static string BuildCameraDirective(IReadOnlyList<SceneVerifiedCameraShot> shots, double start, double end, int seconds)
     {
         if (shots.Count == 0) return "Smooth eye-level 35mm dolly-in maintaining clear three-quarter subject framing.";
         var pieces = new List<string>(shots.Count);
         foreach (var s in shots)
         {
-            if (!string.IsNullOrWhiteSpace(s.ScreenTrajectorySummary))
+            var timing = LocalTimes(s.StartSec, s.EndSec, start, end, seconds);
+            // Rebuild legacy summaries with literal "02f" coordinates or a malformed
+            // blend duration from the numeric fields, without mutating Scene Memory.
+            var summary = s.ScreenTrajectorySummary;
+            var duration = Math.Min(s.TransitionDurationSec ?? 1.2, Math.Max(0, s.EndSec - s.StartSec));
+            bool blend = string.Equals(s.ContinuityIn, "Blend", StringComparison.OrdinalIgnoreCase);
+            var durationText = FormattableString.Invariant($"{duration:0.0}s");
+            if (!string.IsNullOrWhiteSpace(summary) && !summary.Contains("02f", StringComparison.OrdinalIgnoreCase) &&
+                (!blend || (s.StartSec >= start && summary.Contains($"({durationText})", StringComparison.Ordinal))))
             {
-                pieces.Add($"{s.StartSec:0.#}s-{s.EndSec:0.#}s: {s.ScreenTrajectorySummary}");
+                pieces.Add($"{timing}: {summary}");
+                continue;
             }
-            else
-            {
-                var blend = string.Equals(s.ContinuityIn, "Blend", StringComparison.OrdinalIgnoreCase)
-                    ? $"smooth {s.TransitionDurationSec ?? 1.2:0.1}s blend transition into "
-                    : "";
-                var motion = !string.IsNullOrWhiteSpace(s.CameraDescription) ? s.CameraDescription : s.Movement;
-                pieces.Add($"{s.StartSec:0.#}s-{s.EndSec:0.#}s: {blend}{s.LensMm:0}mm {s.Angle} {s.ShotSize} ({motion}, pitch {s.PitchDeg:0.#}°, azimuth {s.AzimuthDeg:0.#}°)");
-            }
+            var prefix = blend && s.StartSec >= start ? $"Smooth blend transition ({durationText}) into " : "";
+            var motion = !string.IsNullOrWhiteSpace(s.CameraDescription) ? s.CameraDescription : s.Movement;
+            pieces.Add(FormattableString.Invariant($"{timing}: {prefix}{s.LensMm:0}mm {s.Angle} {s.ShotSize} ({motion}, pitch {s.PitchDeg:0.#}°, azimuth {s.AzimuthDeg:0.#}°)"));
         }
         return string.Join(" -> ", pieces);
     }
 
-    private static string BuildBlockingDirective(SceneShotStaging staging, double srcStart, double srcEnd, double stageDur)
+    private static string LocalTimes(double from, double to, double start, double end, int seconds)
+    {
+        double Local(double t) => Math.Clamp((t - start) / Math.Max(0.01, end - start), 0, 1) * seconds;
+        return FormattableString.Invariant($"{Local(from):0.##}s-{Local(to):0.##}s");
+    }
+
+    private static string BuildBlockingDirective(SceneShotStaging staging, SceneSetBlueprint? set,
+        double srcStart, double srcEnd, double stageDur, int seconds)
     {
         var segments = new List<string>();
         if (staging.ActionBeats is { Count: > 0 })
@@ -287,7 +302,7 @@ public static partial class Stage3DVideoChoreographyCompiler
                     double.TryParse(m.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture, out var be))
                 {
                     if (be > srcStart + 0.05 && bs < srcEnd - 0.05)
-                        segments.Add(beat);
+                        segments.Add($"{LocalTimes(bs, be, srcStart, srcEnd, seconds)}: {m.Groups["desc"].Value}");
                 }
                 else
                 {
@@ -296,8 +311,10 @@ public static partial class Stage3DVideoChoreographyCompiler
             }
         }
 
-        foreach (var et in staging.EntityTransforms.Take(6))
+        var actions = string.Join("; ", segments);
+        foreach (var entity in staging.EntityTransforms.Take(24))
         {
+            var et = SceneMotionPath.Slice(entity, srcStart, srcEnd);
             double dx = et.EndPosition.X - et.StartPosition.X;
             double dz = et.EndPosition.Z - et.StartPosition.Z;
             double dist = Math.Sqrt(dx * dx + dz * dz);
@@ -306,15 +323,27 @@ public static partial class Stage3DVideoChoreographyCompiler
                 string dir = Math.Abs(dx) >= Math.Abs(dz)
                     ? (dx < 0 ? "right-to-left (-X)" : "left-to-right (+X)")
                     : (dz < 0 ? "foreground-toward-back-wall (-Z)" : "back-toward-foreground (+Z)");
-                segments.Add($"{et.Name} travels {dist:0.1}m {dir}");
+                // Only whole-stage endpoints are known. Replaying their full displacement
+                // in every clip makes a subject walk again after reaching the mark.
+                var whole = srcStart <= 0.01 && srcEnd >= stageDur - 0.01;
+                if (!whole && et.MotionPath == null && staging.ActionBeats is { Count: > 0 } &&
+                    !actions.Contains(et.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (SceneSpatialBlocking.Approach(set, et) is { } route)
+                    segments.Insert(0, $"During {et.Name}’s approach only, continue from the current position. {route}");
+                else if (whole || et.MotionPath != null)
+                    segments.Add(FormattableString.Invariant($"{et.Name} travels {dist:0.0}m {dir}"));
             }
             else if (!string.IsNullOrWhiteSpace(et.StartSurfaceEntityId))
             {
-                segments.Add($"{et.Name} rests on surface '{et.StartSurfaceEntityId}'");
+                var surface = staging.EntityTransforms.FirstOrDefault(e => e.EntityId == et.StartSurfaceEntityId);
+                segments.Add($"{et.Name} rests on {surface?.Name ?? et.StartSurfaceEntityId}");
             }
         }
 
-        return segments.Count > 0 ? string.Join("; ", segments.Distinct()) : staging.Summary;
+        if (set?.AnchoredFurniture.Count > 0 && segments.Count > 0)
+            segments.Add("Keep solid set pieces fixed. Follow a continuous visible path around their edges; preserve clearance, natural occlusion and weight-bearing contact. Stay at the mark once the action is complete.");
+        return segments.Count > 0 ? string.Join("; ", segments.Distinct()) :
+            staging.ActionBeats is { Count: > 0 } ? "" : staging.Summary;
     }
 
     private static string BuildSoundDirective(SceneShotStaging staging, SceneVideoState state, double srcStart, double srcEnd)

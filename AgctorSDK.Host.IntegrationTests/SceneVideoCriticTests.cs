@@ -171,6 +171,30 @@ public sealed class SceneVideoCriticTests
         Assert.Equal("Baker at counter", state.Position);
         Assert.Equal("Settle camera cleanly on counter", state.CameraTrack!.TransitionGuidance);
     }
+    [Fact]
+    public async Task Action_review_preserves_both_cuts_and_flags_a_collision_even_if_the_cuts_match()
+    {
+        var handler = new Handler(async request => {
+            var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement;
+            var messages = body.GetProperty("messages");
+            Assert.Contains("physical intersections", messages[0].GetProperty("content").GetString());
+            Assert.Contains("Normal occlusion", messages[0].GetProperty("content").GetString());
+            Assert.Contains("ACTION samples at seconds [2.2,5,7.8]", messages[1].GetProperty("content").GetString());
+            Assert.Equal(new[] { "p1","p3","o1","o3","a1","a2","a3","e1","e3","n1","n3" },
+                messages[1].GetProperty("images").EnumerateArray().Select(x => x.GetString()));
+            var ending = new { status = "observed", position = "Behind", motion = "Still", heldObjects = "None", completedActions = "Seated", camera = "Wide" };
+            return new(HttpStatusCode.OK) { Content = JsonContent(new { status = "passed", summary = "Cuts match",
+                concerns = new[] { "Body crosses solid counter at 2.2s" }, transitionStatus = "passed", ending }) };
+        });
+        var evidence = new SceneVideoEvidence(["start","middle","end"], PreviousExpected: true,
+            Opening: new(["o1","o2","o3"], [0,.75,1.5]), Ending: new(["e1","e2","e3"], [8.5,9,9.75]),
+            PreviousEnding: new(["p1","p2","p3"], [8.5,9,9.75]), NextExpected: true,
+            NextOpening: new(["n1","n2","n3"], [0,.75,1.5]), Interior: new(["a1","a2","a3"], [2.2,5,7.8]));
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).CheckAsync("Walk around the counter", evidence, null, default);
+        Assert.Equal("concerns", result.Status);
+        Assert.Equal("passed", result.TransitionStatus);
+    }
+
     private static StringContent JsonContent(object report) => new(JsonSerializer.Serialize(new { message = new { content = JsonSerializer.Serialize(report) } }));
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory { public HttpClient CreateClient(string name) => new(handler, false); }
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler {
