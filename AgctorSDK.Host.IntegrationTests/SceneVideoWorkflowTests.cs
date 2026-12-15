@@ -36,6 +36,112 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Equal(id, lease.Run.Id); await Loop().StepAsync(lease, default);
         return (await runs.GetAsync(id))!;
     }
+    private async Task<AgentRun> DialoguePlan(string? draft, int seconds = 30)
+    {
+        var run = await Create(review: true, seconds: seconds);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.Input = state.Input with { Prompt = "Title: \"Beyond Five Seconds\". Narrator: \"Someone answered.\"" };
+        state.SpeechReviewEnabled = true;
+        state.ExpectedSpeechLanguage = "en";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "setup", "Ready");
+        planner.Spoken = draft;
+        return await Tick(run.Id);
+    }
+
+    [Fact]
+    public async Task Six_shot_repair_sends_only_the_spoken_words_to_the_planner_lock()
+    {
+        var run = await DialoguePlan(null, 60);
+        var state = SceneVideoLoop.State(run);
+        state.Input = state.Input with { ClipSeconds = 10 };
+        var workspace = await memory.CreateAsync("Commercial");
+        var client = new TracedClientFactory(request =>
+        {
+            var payload = JsonDocument.Parse(request.Content!.ReadAsStringAsync().Result).RootElement;
+            var context = JsonDocument.Parse(payload.GetProperty("messages")[1].GetProperty("content").GetString()!).RootElement;
+            Assert.Equal("Someone answered.", Assert.Single(context.GetProperty("lockedDialogue").EnumerateArray()).GetString());
+            var clips = Enumerable.Range(1, 6).Select(i => $"Shot {i}." + (i == 6 ? " <d>[English] Someone answered.</d>" : ""));
+            return new(System.Net.HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(
+                new { message = new { content = JsonSerializer.Serialize(new { clips }) } }) };
+        });
+        var plan = await new OllamaSceneVideoPlanner(client).PlanAsync(workspace, state, [10, 10, 10, 10, 10, 10], default);
+        Assert.Equal(6, plan.Clips.Count);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task Restores_single_tagged_slot_without_touching_visual_text_or_skipping_approval()
+    {
+        var run = await DialoguePlan("Sign says \"Hello\". Narrator: \"Someone called.\"", 15);
+        Assert.Equal("review", run.Question!.Kind);
+        Assert.Equal("Sign says \"Hello\". Narrator: <d>[English] Someone answered.</d>",
+            Assert.Single(SceneVideoLoop.State(run).Clips).Prompt);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task Missing_speech_gets_one_persisted_retry_then_only_applicable_choices()
+    {
+        var run = await DialoguePlan(null);
+        Assert.Null(run.Question);
+        Assert.True(SceneVideoLoop.State(run).DialogueRepairAttempted);
+        run = await Tick(run.Id);
+        Assert.Equal("dialogue-review", run.Question!.Kind);
+        Assert.Equal(new[] { "original", "edit", "silent" }, run.Question.Choices.Select(c => c.Id));
+        var review = SceneVideoLoop.State(run).DialogueReview!;
+        Assert.Equal("Someone answered.", Assert.Single(review.Requested));
+        Assert.Empty(review.Proposed);
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "original", null));
+        await Tick(run.Id);
+        planner.Spoken = "Narrator: \"Someone answered.\"";
+        run = await Tick(run.Id);
+        Assert.Equal("review", run.Question!.Kind);
+        Assert.Null(SceneVideoLoop.State(run).DialogueReview);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Theory]
+    [InlineData("edit", "Hello.\nGoodbye.", "Narrator: \"Hello.\" Narrator: \"Goodbye.\"", "Hello. Goodbye.")]
+    [InlineData("accept", null, "Narrator: \"Not approved.\"", "Someone called.")]
+    [InlineData("silent", null, "The traveller smiles.", "")]
+    public async Task Dialogue_choice_preserves_the_review_gate(string choice, string? edit, string next, string expected)
+    {
+        var run = await DialoguePlan("Narrator: \"Someone called.\"");
+        run = await Tick(run.Id);
+        Assert.Equal("dialogue-review", run.Question!.Kind);
+        Assert.Contains(run.Question.Choices, c => c.Id == "accept");
+        Assert.Equal("Someone called.", Assert.Single(SceneVideoLoop.State(run).DialogueReview!.Proposed));
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, choice, edit));
+        await Tick(run.Id);
+        planner.Spoken = next;
+        run = await Tick(run.Id);
+        Assert.Equal("review", run.Question!.Kind);
+        var state = SceneVideoLoop.State(run);
+        Assert.False(state.PlanReviewed);
+        Assert.Equal(expected, SceneNativeSpeech.Expected(state.Clips[0]));
+        Assert.Null(state.DialogueReview);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task Invalid_edits_and_unwanted_speech_cannot_bypass_review()
+    {
+        var run = await DialoguePlan("Narrator: <d>[French] Bonjour.</d>");
+        run = await Tick(run.Id);
+        Assert.DoesNotContain(run.Question!.Choices, c => c.Id == "accept");
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "edit", "  "));
+        run = await Tick(run.Id);
+        Assert.Equal("dialogue-review", run.Question!.Kind);
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "silent", null));
+        await Tick(run.Id);
+        run = await Tick(run.Id);
+        Assert.Equal("dialogue-review", run.Question!.Kind);
+        Assert.DoesNotContain(run.Question.Choices, c => c.Id == "accept");
+        Assert.Empty(renderer.Requests);
+    }
+
     [Fact]
     public async Task Replacement_planner_compacts_memory_and_expands_only_on_context_overflow()
     {

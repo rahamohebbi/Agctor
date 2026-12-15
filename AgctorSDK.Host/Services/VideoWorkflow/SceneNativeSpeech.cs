@@ -120,13 +120,28 @@ public static partial class SceneNativeSpeech
     public static string Expected(SceneVideoClip clip) => string.Join(" ", Lines(
         Lines(clip.SpeechInstruction ?? "").Count > 0 ? clip.SpeechInstruction! : clip.Prompt));
 
+    // A single tagged line in a single shot has an unambiguous slot. Never guess
+    // where to insert missing speech, move it across cuts, or rewrite visual text.
+    internal static string RestoreSingleLine(string prompt, string words)
+    {
+        var blocks = Dialogue().Matches(prompt);
+        if (blocks.Count != 1 || Lines(prompt).Count != 1 || words.Contains('<')) return prompt;
+        var span = blocks[0].Groups["words"];
+        return prompt[..span.Index] + words + prompt[(span.Index + span.Length)..];
+    }
+
     public static string? PlanConcern(string original, string clarifications, IReadOnlyList<string> clips, IReadOnlyList<int> durations, string language)
+    {
+        var approved = Lines(clarifications);
+        return PlanConcern(approved.Count == 0 ? Lines(original) : approved, clips, durations, language);
+    }
+
+    internal static string? PlanConcern(IReadOnlyList<string> approved, IReadOnlyList<string> clips, IReadOnlyList<int> durations, string language)
     {
         if (language is not ("none" or "auto" or "unknown") && clips.Any(p => Dialogue().Matches(p).Any(m =>
             m.Groups["language"].Success
             && !string.Equals(m.Groups["language"].Value, LanguageName(language), StringComparison.OrdinalIgnoreCase))))
             return "The planned dialogue uses a different language from the requested speech. Clarify the intended language before rendering.";
-        var approved = Lines(clarifications); if (approved.Count == 0) approved = Lines(original);
         var planned = clips.SelectMany(Lines).ToArray();
         if (approved.Count > 0 && !Matches(string.Join(" ", approved), string.Join(" ", planned)))
             return "The plan changed or omitted the requested spoken words. Confirm the exact dialogue in quotes, or describe the changes you want. No video has been submitted.";

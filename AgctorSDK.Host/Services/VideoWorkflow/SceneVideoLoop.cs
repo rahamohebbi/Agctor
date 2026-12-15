@@ -796,7 +796,10 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)
                 durations.Add(Math.Min(left, state.Input.ClipSeconds));
             state.ReplacementStageWindow = Stage3DVideoChoreographyCompiler.ReplacementWindow(state, workspace, durations.Count);
-            var plan = await planner.PlanAsync(SceneVideoMemoryScope.ForPlanning(workspace, state), state, durations, ct);
+            // Only explicit acceptance keeps a pending draft across ResumeAsync.
+            var plan = state.DialogueReview is { } accepted
+                ? new SceneVideoPlan(accepted.Prompts)
+                : await planner.PlanAsync(SceneVideoMemoryScope.ForPlanning(workspace, state), state, durations, ct);
             if (!string.IsNullOrWhiteSpace(plan.Question))
             {
                 Ask(run, "planning", plan.Question, (plan.Choices ?? []).Select((v, i) => new AgentChoice(i.ToString(), v)).ToArray());
@@ -806,11 +809,16 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 throw new InvalidOperationException("Planner did not return one prompt per clip.");
             var prompts = plan.Clips.Select(p => state.SpeechReviewEnabled && !Dedicated(state)
                 ? SceneNativeSpeech.Format(p, state.ExpectedSpeechLanguage) : p).ToArray();
-            if (state.SpeechReviewEnabled && !Dedicated(state) && state.ExpectedSpeechLanguage != "none" &&
-                SceneNativeSpeech.PlanConcern(state.Input.Prompt, state.Clarifications, prompts, durations, state.ExpectedSpeechLanguage) is { } concern) {
-                Ask(run, "planning", concern, [new("revise", "Revise the dialogue")]);
-                return "The spoken script needs clarification before rendering.";
+            if (state.SpeechReviewEnabled && !Dedicated(state) &&
+                (state.ExpectedSpeechLanguage != "none" || state.DialogueOverride is []) &&
+                SceneDialogueReview.Check(state, prompts, durations) is { } issue)
+            {
+                if (state.DialogueReview is { } review)
+                    Ask(run, "dialogue-review", issue, review.Choices(durations, state.ExpectedSpeechLanguage));
+                return issue;
             }
+            state.DialogueReview = null;
+            state.DialogueRepairAttempted = false;
             state.Clips = prompts.Select((p, i) => new SceneVideoClip { ShotId = $"{run.Id}-{i + 1}", Prompt = p,
                 DurationSeconds = durations[i], NativeSpeechVersion = 1 }).ToList();
             state.ReviewIndex = 0; state.ReviewWorkspace = state.ProductionEnabled ? workspace : null;
@@ -1984,6 +1992,15 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 state.PlanProblem = null;
             }
         }
+        if (question.Kind == "dialogue-review" &&
+            (state.DialogueReview == null || !state.DialogueReview.Apply(state, reply)))
+        {
+            run.Status = "waiting";
+            run.Reply = null;
+            run.Question = question with { Id = Guid.NewGuid().ToString("N"),
+                Prompt = "Choose an action. To edit, enter the spoken words only, one line at a time, without tags." };
+            return run.Question.Prompt;
+        }
         var answer = question.Choices.FirstOrDefault(c => c.Id == reply.Choice)?.Label ?? "";
         // Boundary words ride only with the prompt choice. The other ending actions stay plain.
         if ((question.Kind != "boundary" || reply.Choice == "prompt") && !string.IsNullOrWhiteSpace(reply.Text))
@@ -2190,11 +2207,24 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 if (reply.Choice != "original" && !(reply.Choice == "improved" && state.AudioDraft?.ImprovedAvailable == true))
                     throw new InvalidOperationException("Choose an available audio version.");
                 state.AudioChoice = reply.Choice; run.Phase = "finish"; break;
+            case "dialogue-review":
+                run.Phase = "plan";
+                break;
             case "planning": case "clarification":
+                // A waiting question from the previous host version has no saved draft.
+                // Count the requested retry as the repair and lock the lines immediately.
+                if (question.Kind == "planning" && reply.Choice == "revise" &&
+                    question.Prompt.StartsWith("The plan changed or omitted the requested spoken words.", StringComparison.Ordinal))
+                    state.DialogueRepairAttempted = true;
                 state.Clarifications = (state.Clarifications + "\n" + answer).TakeLastText(12000); break;
             case "review":
                 if (reply.Choice == "approve" && string.IsNullOrWhiteSpace(reply.Text)) state.PlanReviewed = true;
-                else { state.Clarifications = (state.Clarifications + "\n" + answer).TakeLastText(12000); run.Phase = "plan"; }
+                else {
+                    var revised = SceneNativeSpeech.Lines(reply.Text ?? "");
+                    if (revised.Count > 0 && state.DialogueOverride is { Length: > 0 }) state.DialogueOverride = revised.ToArray();
+                    state.Clarifications = (state.Clarifications + "\n" + answer).TakeLastText(12000);
+                    run.Phase = "plan";
+                }
                 break;
             case "boundary":
                 if (reply.Choice is "continue" or "prompt") {

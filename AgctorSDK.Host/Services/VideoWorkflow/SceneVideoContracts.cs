@@ -50,6 +50,10 @@ public sealed class SceneVideoState
     public string Instructions { get; set; } = "";
     public string WorkspaceRevision { get; set; } = "";
     public string Clarifications { get; set; } = "";
+    public bool DialogueRepairAttempted { get; set; }
+    // Null follows the script. An empty list is an explicit request for no speech.
+    public string[]? DialogueOverride { get; set; }
+    public SceneDialogueReview? DialogueReview { get; set; }
     public string? StoryId { get; set; }
     public string? StoryName { get; set; }
     public List<string> HumanNotes { get; set; } = [];
