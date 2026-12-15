@@ -1940,6 +1940,463 @@
           }
         }
       }
+    },
+    {
+      "id": "scene-stage-3d",
+      "displayName": "Scene Memory \u2014 3D stage agents",
+      "description": "Autonomous 3D stage previsualization graph (3D Director, Set \u0026 Asset Architect, Spatial Blocking agent, Cinematographer, Stage Render agent, 3D Vision critic, Scene Memory agent). Builds, inspects, and self-corrects 3D sets, props, blocking, and 6-DOF cameras up to 3 attempts.",
+      "kind": "declarative",
+      "handler": null,
+      "agentTypes": [],
+      "personaAgentIds": [],
+      "ragProviderId": null,
+      "personaBindings": {
+        "extractor": null,
+        "curator": null,
+        "query": null
+      },
+      "modelDefaults": {
+        "generation": null,
+        "llmRouting": null,
+        "decisionRouting": null
+      },
+      "flow": {
+        "schemaVersion": "1.0",
+        "graphId": "scene-stage-3d",
+        "name": "3D Stage agents",
+        "status": null,
+        "createdAtUtc": null,
+        "updatedAtUtc": null,
+        "outputPolicy": "first_non_empty",
+        "sessionLoopCap": null,
+        "nodes": [
+          {
+            "id": "input",
+            "type": "ChatInput",
+            "label": "3D brief \u0026 references",
+            "config": null
+          },
+          {
+            "id": "director-3d",
+            "type": "AgentLoop",
+            "label": "3D Director",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "maxAttempts": 3,
+              "role": "3d-director",
+              "instructions": "Coordinate 3D architecture, relational spatial blocking, 6-DOF camera framing, and Dual-View 3D Vision Critic verification."
+            }
+          },
+          {
+            "id": "architect",
+            "type": "AgentLoop",
+            "label": "Set \u0026 Asset Architect",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "architect"
+            }
+          },
+          {
+            "id": "blocking",
+            "type": "AgentLoop",
+            "label": "Spatial Blocking agent",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "blocking"
+            }
+          },
+          {
+            "id": "cinematographer",
+            "type": "AgentLoop",
+            "label": "Cinematographer",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "cinematographer"
+            }
+          },
+          {
+            "id": "stage-render",
+            "type": "AgentLoop",
+            "label": "Stage Render agent",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "stage-render"
+            }
+          },
+          {
+            "id": "vision-critic-3d",
+            "type": "AgentLoop",
+            "label": "3D Vision critic",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "3d-vision-critic"
+            }
+          },
+          {
+            "id": "memory-3d",
+            "type": "AgentLoop",
+            "label": "Scene Memory agent",
+            "config": {
+              "workflow": "scene-stage-3d",
+              "role": "memory"
+            }
+          },
+          {
+            "id": "ollama",
+            "type": "Capability",
+            "label": "Ollama",
+            "config": {
+              "kind": "llm",
+              "detail": "Spatial \u0026 Vision models",
+              "ownerRole": "architect"
+            }
+          },
+          {
+            "id": "scene-memory",
+            "type": "Capability",
+            "label": "Scene Memory",
+            "config": {
+              "kind": "memory",
+              "detail": "Blueprints \u0026 6-DOF staging",
+              "ownerRole": "memory"
+            }
+          },
+          {
+            "id": "cynelo3d-compiler",
+            "type": "Capability",
+            "label": "Cynelo3D Stage Compiler",
+            "config": {
+              "kind": "tool",
+              "detail": "Physics, camera \u0026 .glb",
+              "ownerRole": "stage-render"
+            }
+          },
+          {
+            "id": "snapshotter-3d",
+            "type": "Capability",
+            "label": "3D Multi-View Snapshotter",
+            "config": {
+              "kind": "tool",
+              "detail": "Blueprint \u002B Clay \u002B Frustum",
+              "ownerRole": "3d-vision-critic"
+            }
+          },
+          {
+            "id": "output",
+            "type": "Output",
+            "label": "Verified 3D Stage (.glb)",
+            "config": null
+          }
+        ],
+        "edges": [
+          {
+            "id": "start",
+            "fromNodeId": "input",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "finish",
+            "fromNodeId": "director-3d",
+            "toNodeId": "output",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-arch",
+            "fromNodeId": "director-3d",
+            "toNodeId": "architect",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "arch-d",
+            "fromNodeId": "architect",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-block",
+            "fromNodeId": "director-3d",
+            "toNodeId": "blocking",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "block-d",
+            "fromNodeId": "blocking",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-cam",
+            "fromNodeId": "director-3d",
+            "toNodeId": "cinematographer",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "cam-d",
+            "fromNodeId": "cinematographer",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-ren",
+            "fromNodeId": "director-3d",
+            "toNodeId": "stage-render",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "ren-d",
+            "fromNodeId": "stage-render",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-crit",
+            "fromNodeId": "director-3d",
+            "toNodeId": "vision-critic-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "crit-d",
+            "fromNodeId": "vision-critic-3d",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "d-mem",
+            "fromNodeId": "director-3d",
+            "toNodeId": "memory-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "mem-d",
+            "fromNodeId": "memory-3d",
+            "toNodeId": "director-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "arch-llm",
+            "fromNodeId": "architect",
+            "toNodeId": "ollama",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "block-llm",
+            "fromNodeId": "blocking",
+            "toNodeId": "ollama",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "cam-llm",
+            "fromNodeId": "cinematographer",
+            "toNodeId": "ollama",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "crit-llm",
+            "fromNodeId": "vision-critic-3d",
+            "toNodeId": "ollama",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "arch-mem",
+            "fromNodeId": "architect",
+            "toNodeId": "scene-memory",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "block-mem",
+            "fromNodeId": "blocking",
+            "toNodeId": "scene-memory",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "cam-mem",
+            "fromNodeId": "cinematographer",
+            "toNodeId": "scene-memory",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "mem-store",
+            "fromNodeId": "memory-3d",
+            "toNodeId": "scene-memory",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "ren-comp",
+            "fromNodeId": "stage-render",
+            "toNodeId": "cynelo3d-compiler",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "ren-snap",
+            "fromNodeId": "stage-render",
+            "toNodeId": "snapshotter-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          },
+          {
+            "id": "crit-snap",
+            "fromNodeId": "vision-critic-3d",
+            "toNodeId": "snapshotter-3d",
+            "mode": "sequential",
+            "condition": null,
+            "conditionMatch": null,
+            "llmRoutingHint": null,
+            "loopConfig": null
+          }
+        ],
+        "ui": {
+          "nodeLayouts": {
+            "input": {
+              "x": -124.37426023746377,
+              "y": 558.4335195577179
+            },
+            "director-3d": {
+              "x": 140,
+              "y": 376
+            },
+            "architect": {
+              "x": 465.6387898182504,
+              "y": 63.976283147223285
+            },
+            "blocking": {
+              "x": 420,
+              "y": 236
+            },
+            "cinematographer": {
+              "x": 420,
+              "y": 376
+            },
+            "stage-render": {
+              "x": 420,
+              "y": 516
+            },
+            "vision-critic-3d": {
+              "x": 420,
+              "y": 656
+            },
+            "memory-3d": {
+              "x": 420,
+              "y": 796
+            },
+            "ollama": {
+              "x": 799.3699524033143,
+              "y": 197.72249358686486
+            },
+            "cynelo3d-compiler": {
+              "x": 862.2841808542205,
+              "y": 439.8850041834827
+            },
+            "snapshotter-3d": {
+              "x": 853.7273238417129,
+              "y": 621.7263189743526
+            },
+            "scene-memory": {
+              "x": 101.40710000052945,
+              "y": 16.544421880317593
+            },
+            "output": {
+              "x": -117.78202114891565,
+              "y": 162.21407916785995
+            }
+          }
+        }
+      }
     }
   ],
   "suppressedDefaultScenarioIds": []
