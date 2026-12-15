@@ -22,9 +22,11 @@ namespace AgctorSDK.Core.Agents
         private readonly HttpClient _httpClient;
         private readonly string _ollamaApiUrl;
         private readonly string _defaultModel;
+        private readonly bool _followRuntime;
 
         public LLMAgent(string id) : this(id, CreateClient(), GetConfiguredOllamaApiUrl(), GetConfiguredDefaultModel())
         {
+            _followRuntime = true;
         }
 
         public LLMAgent(string id, HttpClient httpClient, string ollamaApiUrl = DefaultOllamaApiUrl, string defaultModel = DefaultModel)
@@ -138,6 +140,7 @@ namespace AgctorSDK.Core.Agents
 
             try
             {
+                var (url, model) = _followRuntime ? OllamaRuntimeConfiguration.GetDefaults() : (_ollamaApiUrl, _defaultModel);
                 var streamId = TryGetHeaderInsensitive(envelope.Headers, AgentStreamHeaders.StreamId);
                 var traceForStream = TryGetHeaderInsensitive(envelope.Headers, "trace-id");
 
@@ -147,14 +150,14 @@ namespace AgctorSDK.Core.Agents
                             !string.IsNullOrWhiteSpace(streamId)
                                 ? OllamaGenerateHttp.SendStreamingGenerateAsync(
                                     _httpClient,
-                                    _ollamaApiUrl,
-                                    _defaultModel,
+                                    url.TrimEnd('/') + "/",
+                                    model,
                                     prompt,
                                     cancellationToken)
                                 : OllamaGenerateHttp.SendNonStreamingGenerateAsync(
                                     _httpClient,
-                                    _ollamaApiUrl,
-                                    _defaultModel,
+                                    url.TrimEnd('/') + "/",
+                                    model,
                                     prompt,
                                     cancellationToken))
                         .ConfigureAwait(false);

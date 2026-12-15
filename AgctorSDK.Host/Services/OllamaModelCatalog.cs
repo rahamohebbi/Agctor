@@ -15,7 +15,12 @@ public sealed class OllamaModelCatalog : IOllamaModelCatalog
     public async Task<IReadOnlyList<OllamaModelListItem>> ListLocalModelsAsync(CancellationToken cancellationToken = default)
     {
         var baseUrl = LLMAgent.GetConfiguredOllamaApiUrl().TrimEnd('/');
-        using var resp = await Http.GetAsync($"{baseUrl}/api/tags", cancellationToken).ConfigureAwait(false);
+        return await ReadTagsAsync(Http, baseUrl, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<OllamaModelListItem>> ReadTagsAsync(HttpClient http, string baseUrl, CancellationToken cancellationToken)
+    {
+        using var resp = await http.GetAsync($"{baseUrl}/api/tags", cancellationToken).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         var payload = await resp.Content.ReadFromJsonAsync<OllamaTagsResponse>(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
@@ -27,6 +32,7 @@ public sealed class OllamaModelCatalog : IOllamaModelCatalog
             .Select(m => new OllamaModelListItem
             {
                 Name = m.Name!.Trim(),
+                Digest = m.Digest,
                 Size = m.Size,
                 ModifiedAt = m.ModifiedAt,
                 ParameterSize = m.Details?.ParameterSize,
@@ -81,6 +87,9 @@ public sealed class OllamaModelCatalog : IOllamaModelCatalog
 
     private sealed class OllamaTagModel
     {
+        [JsonPropertyName("digest")]
+        public string? Digest { get; set; }
+
         [JsonPropertyName("name")]
         public string? Name { get; set; }
 

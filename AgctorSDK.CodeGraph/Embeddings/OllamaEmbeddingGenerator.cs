@@ -1,3 +1,4 @@
+using AgctorSDK.Core.Ollama;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Threading.Tasks;
@@ -6,7 +7,7 @@ namespace AgctorSDK.CodeGraph.Embeddings
 {
     /// <summary>
     /// Embedding generator that hits a local Ollama instance using the nomic-embed-text model (default).
-    /// Endpoint: http://localhost:11434/api/generate (Ollama default REST port).
+    /// Uses the current Ollama host unless the caller supplies an explicit base address.
     /// Configurable via constructor parameters so callers can swap model or host.
     /// </summary>
     public sealed class OllamaEmbeddingGenerator : IEmbeddingGenerator
@@ -26,7 +27,8 @@ namespace AgctorSDK.CodeGraph.Embeddings
         public async Task<float[]> GenerateEmbeddingAsync(string text)
         {
             var request = new { model = _model, prompt = text, stream = false };
-            var resp = await _http.PostAsJsonAsync("/api/embeddings", request);
+            var url = (_http.BaseAddress?.AbsoluteUri ?? OllamaRuntimeConfiguration.GetOllamaApiUrl()).TrimEnd('/');
+            using var resp = await _http.PostAsJsonAsync($"{url}/api/embeddings", request);
             resp.EnsureSuccessStatusCode();
             var payload = await resp.Content.ReadFromJsonAsync<OllamaResponse>();
             return payload?.embedding ?? []; // C# 12 array literal

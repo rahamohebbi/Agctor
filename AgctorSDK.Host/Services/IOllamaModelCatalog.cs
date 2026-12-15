@@ -17,6 +17,7 @@ public interface IOllamaModelCatalog
 public sealed class OllamaModelListItem
 {
     public string Name { get; init; } = "";
+    public string? Digest { get; init; }
     public long? Size { get; init; }
     public string? ModifiedAt { get; init; }
     public string? ParameterSize { get; init; }

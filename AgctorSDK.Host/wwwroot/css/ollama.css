@@ -1,0 +1,29 @@
+#ollama-picker { --op-muted:#526179; --op-border:#dce3ed; --op-bg:white; --op-soft:#f3f6fb; --op-blue:#2856bd; display:grid; gap:14px; min-width:0; font-size:14px }
+.dark #ollama-picker { --op-muted:#adc0d5; --op-border:#3c4a60; --op-bg:#1f2937; --op-soft:#111c2e; --op-blue:#a4bfff }
+#ollama-picker [hidden] { display:none!important }
+#ollama-picker select { appearance:auto; cursor:pointer }
+#ollama-picker.op-panel { background:var(--op-bg); border-radius:14px; border:1px solid var(--op-border); padding:22px; margin-bottom:24px }
+#ollama-picker.op-compact { padding:14px 0; border-block:1px solid var(--op-border); gap:10px }
+#ollama-picker h2 { font-weight:650; font-size:18px }
+#ollama-picker .op-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+#ollama-picker.op-compact .op-grid { grid-template-columns:minmax(0,1fr); gap:9px }
+#ollama-picker .op-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between }
+#ollama-picker .op-actions { justify-content:flex-start }
+#ollama-picker p { color:var(--op-muted); font-size:12px; overflow-wrap:anywhere; margin-top:4px }
+#ollama-picker p:empty { display:none }
+#ollama-picker label,#ollama-picker summary { font-weight:600; font-size:13px }
+#ollama-picker summary { cursor:pointer; color:var(--op-blue) }
+#ollama-picker select,#ollama-picker input { display:block; width:100%; max-width:100%; border:1px solid var(--op-border); background:var(--op-bg); color:inherit; border-radius:8px; padding:9px; font-size:14px; margin-top:5px; min-width:0; font-weight:400; text-overflow:ellipsis }
+#ollama-picker button { padding:6px 10px; border:1px solid var(--op-border); border-radius:8px; background:var(--op-bg); color:var(--op-blue); font-weight:600; font-size:12px; cursor:pointer }
+#ollama-picker button:hover { background:var(--op-soft) }
+#ollama-picker button:disabled { opacity:.5; cursor:default }
+#ollama-picker #op-defaults { display:flex; flex-wrap:wrap; background:var(--op-soft); padding:10px 12px; border-radius:9px; gap:8px 20px }
+#op-defaults div { flex:1 1 240px; overflow-wrap:anywhere; font-size:13px }
+#op-defaults b { display:block; color:var(--op-muted); font-size:11px; letter-spacing:.06em; text-transform:uppercase }
+#op-list .op-row { padding:10px 0; border-bottom:1px solid var(--op-border); margin-bottom:10px }
+#op-list .op-row>div { flex:1 1 180px; overflow-wrap:anywhere }
+#ollama-picker #op-message { color:var(--op-blue) }
+#ollama-picker #op-message.op-error,#ollama-picker #op-status.op-error { color:#bf4635 }
+.dark #ollama-picker #op-message.op-error,.dark #ollama-picker #op-status.op-error { color:#ffa9a1 }
+#op-manager .op-actions { margin-top:10px }
+@media(max-width:620px){ #ollama-picker .op-grid { grid-template-columns:minmax(0,1fr) } }

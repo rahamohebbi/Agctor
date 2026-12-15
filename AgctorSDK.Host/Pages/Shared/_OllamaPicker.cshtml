@@ -1,0 +1,46 @@
+@model bool
+<link rel="stylesheet" href="~/css/ollama.css" asp-append-version="true" />
+<section id="ollama-picker" class="@(Model ? "op-compact" : "op-panel")" aria-label="Ollama settings">
+    <div class="op-row">
+        <h2>Ollama</h2>
+        <button id="op-refresh" type="button">↻ Refresh models</button>
+    </div>
+    <div id="op-defaults" aria-live="polite"></div>
+    <div class="op-grid">
+        <div>
+            <label for="op-server">Server</label>
+            <select id="op-server" required></select>
+            <p id="op-url"></p>
+        </div>
+        <div>
+            <label for="llm-model-select">Ollama model</label>
+            <select id="llm-model-select" required aria-describedby="op-status">
+                <option value="">Loading models…</option>
+            </select>
+            <input id="op-custom" aria-label="Custom model tag" maxlength="160" placeholder="gemma4:latest" autocomplete="off" hidden />
+            <p id="op-status" role="status"></p>
+        </div>
+    </div>
+    <div class="op-row op-actions">
+        @if (!Model)
+        {
+            <button type="button" id="llm-set-default">Set app default</button>
+        }
+        <button type="button" id="op-code">Set coding default</button>
+        <button type="button" id="op-inherit" hidden>Follow app default</button>
+    </div>
+    <details id="op-manager">
+        <summary>Manage servers</summary>
+        <div id="op-list"></div>
+        <div class="op-grid">
+            <label>Server name<input id="op-name" maxlength="60" placeholder="Desktop" autocomplete="off" /></label>
+            <label>Base URL<input id="op-address" maxlength="1024" placeholder="http://desktop:11434" autocomplete="off" /></label>
+        </div>
+        <p>Use a trusted server. Coding sends project excerpts to the selected address.</p>
+        <div class="op-row op-actions">
+            <button type="button" id="op-save">Add server</button>
+            <button type="button" id="op-cancel" hidden>Cancel edit</button>
+        </div>
+    </details>
+    <p id="op-message" role="alert"></p>
+</section>

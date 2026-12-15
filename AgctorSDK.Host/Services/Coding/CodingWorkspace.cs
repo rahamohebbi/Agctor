@@ -1,0 +1,178 @@
+using AgctorSDK.Host.Services.Models;
+using System.Text;
+using System.Text.Json;
+using AgctorSDK.CodeGraph.Workspace;
+using AgctorSDK.Core.Workflows;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace AgctorSDK.Host.Services.Coding;
+
+public sealed record CodingRequest(string Project, bool Create, string Goal, string? Model, string RequestId, string? ServerId = null);
+public sealed record FileTask(string Path, string Instruction);
+public sealed record CodingPlan(string Summary, FileTask[] Files);
+public sealed record Edit(string Search, string Replace);
+public sealed record Patch(Edit[] Edits);
+public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string ResultHash);
+public sealed class CodingState(CodingRequest input)
+{
+    public CodingRequest Input { get; set; } = input;
+    public OllamaServer? Server { get; set; }
+    public SourceContext? Context { get; set; }
+    public CodingPlan? Plan { get; set; }
+    public List<Proposal> Changes { get; set; } = [];
+    public string? Feedback { get; set; }
+    public string? Error { get; set; }
+    public int Attempts { get; set; }
+    public bool Applied { get; set; }
+    public string? Test { get; set; }
+    public string? Output { get; set; }
+    public static CodingState Read(AgentRun run) => run.State.Deserialize<CodingState>(JsonSerializerOptions.Web)!;
+}
+
+public sealed class CodingWorkspace(IConfiguration configuration)
+{
+    public string Root { get; } = Path.GetFullPath(configuration["Agctor:Coding:Root"] ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects"));
+    // Keep source-bearing checkpoints out of the public scenario runs API.
+    private static string Database(IConfiguration configuration) => configuration["Agctor:Coding:StorePath"] ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agctor", "coding.db");
+    private readonly Lazy<SqliteAgentRunStore> _store = new(() => new(Database(configuration)));
+    public bool HasDatabase => File.Exists(Database(configuration));
+    public IAgentRunStore Store => _store.Value;
+    public SemaphoreSlim Signal { get; } = new(0, 1);
+    public void Wake() { try { Signal.Release(); } catch (SemaphoreFullException) { } }
+
+    public string Project(string project)
+    {
+        if (string.IsNullOrWhiteSpace(project) || !SourceFiles.Allowed(project))
+            throw new ArgumentException("Choose one project folder under the coding root.");
+        var path = Path.Combine(Root, project);
+        if (SourceFiles.Linked(Root) || SourceFiles.Linked(path) || File.Exists(path))
+            throw new ArgumentException("Choose a regular project folder.");
+        return path;
+    }
+
+    public IEnumerable<string> Projects() => Directory.Exists(Root) && !SourceFiles.Linked(Root)
+        ? Directory.EnumerateDirectories(Root).Where(p => SourceFiles.Allowed(Path.GetFileName(p)) && !SourceFiles.Linked(p))
+            .Select(p => Path.GetFileName(p)).Order(StringComparer.OrdinalIgnoreCase) : [];
+
+    public static void ValidatePlan(string root, CodingPlan plan)
+    {
+        if (string.IsNullOrWhiteSpace(plan.Summary) || plan.Summary.Length > 1500 || plan.Files is not { Length: >= 1 and <= 12 })
+            throw new ArgumentException("Plan must include a summary and 1–12 files.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in plan.Files)
+        {
+            if (file == null || string.IsNullOrWhiteSpace(file.Path) || string.IsNullOrWhiteSpace(file.Instruction)
+                || file.Instruction.Length > 800 || !seen.Add(file.Path.Normalize()))
+                throw new ArgumentException("Specify each source file once, with a short instruction.");
+            SourceFiles.Resolve(root, file.Path);
+        }
+    }
+
+    public static string? Original(string root, string relative)
+    {
+        var path = SourceFiles.Resolve(root, relative);
+        if (Directory.Exists(path)) throw new ArgumentException("A directory occupies the file path.");
+        return File.Exists(path) ? SourceFiles.Read(path) : null;
+    }
+
+    public static string Render(string? original, Edit[] edits)
+    {
+        if (edits is not { Length: >= 1 and <= 12 } || edits.Any(e => e?.Search == null || e.Replace == null || e.Replace.Contains('\0')))
+            throw new ArgumentException("Provide 1–12 text edits.");
+        if (original == null)
+        {
+            if (edits.Length != 1 || edits[0].Search != "" || string.IsNullOrWhiteSpace(edits[0].Replace))
+                throw new ArgumentException("New files require exactly one empty search with complete content.");
+            return edits[0].Replace;
+        }
+        var newline = original.Contains("\r\n") ? "\r\n" : "\n";
+        var replacements = new List<(int Start, int Length, string Value)>();
+        foreach (var edit in edits)
+        {
+            string search = edit.Search.ReplaceLineEndings(newline);
+            int pos = original.IndexOf(search, StringComparison.Ordinal);
+            if (string.IsNullOrWhiteSpace(search) || pos < 0 || original.LastIndexOf(search, StringComparison.Ordinal) != pos)
+                throw new ArgumentException("Each search must match exactly once. Copy a unique block from the source.");
+            replacements.Add((pos, search.Length, edit.Replace.ReplaceLineEndings(newline)));
+        }
+        var result = original;
+        int boundary = original.Length;
+        foreach (var (pos, length, value) in replacements.OrderByDescending(e => e.Start))
+        {
+            if (pos + length > boundary) throw new ArgumentException("Search blocks overlap.");
+            result = result.Remove(pos, length).Insert(pos, value);
+            boundary = pos;
+        }
+        if (original == result || string.IsNullOrWhiteSpace(result)) throw new ArgumentException("The patch is empty.");
+        return result;
+    }
+
+    public static string Check(string path, string text)
+    {
+        if (Encoding.UTF8.GetByteCount(text) > SourceFiles.MaxBytes) throw new ArgumentException("Source too large.");
+        var clean = text.TrimStart('\uFEFF');
+        switch (Path.GetExtension(path).ToLowerInvariant())
+        {
+            case ".cs":
+                var error = CSharpSyntaxTree.ParseText(clean, new CSharpParseOptions(LanguageVersion.Preview))
+                    .GetDiagnostics().FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+                if (error != null) throw new ArgumentException(error.ToString());
+                return "C# syntax";
+            case ".json":
+                using (JsonDocument.Parse(clean, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip })) { }
+                return "JSON syntax";
+            case ".csproj": case ".xml": case ".slnx":
+                System.Xml.Linq.XDocument.Parse(clean);
+                return "XML syntax";
+            default: return "Text and patch checks only";
+        }
+    }
+
+    // Validate the whole batch before writing. Rename sibling temp files and compensate on an I/O failure.
+    public static void Apply(string root, CodingState state)
+    {
+        var batch = state.Changes.Select(change =>
+        {
+            var before = Original(root, change.Path);
+            if ((before == null ? null : SourceFiles.Hash(before)) != change.Hash)
+                throw new IOException($"{change.Path} changed since review. Start a fresh run.");
+            return (change.Path, Before: before, After: Render(before, change.Edits));
+        }).ToArray();
+        if (state.Input.Create && Directory.Exists(root)) throw new IOException("Project already exists.");
+        if (!state.Input.Create && !Directory.Exists(root)) throw new IOException("Project was removed.");
+        var written = new Stack<(string Path, string? Before, string After)>();
+        try
+        {
+            foreach (var item in batch)
+            {
+                Write(item.Path, item.Before, item.After);
+                written.Push(item);
+            }
+        }
+        catch
+        {
+            while (written.TryPop(out var item))
+                Write(item.Path, item.After, item.Before);
+            throw;
+        }
+
+        void Write(string relative, string? expected, string? value)
+        {
+            var path = SourceFiles.Resolve(root, relative);
+            if (Original(root, relative) != expected) throw new IOException($"Concurrent change to {relative}.");
+            if (value == null) { File.Delete(path); return; }
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, value);
+                if (expected != null && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
+                File.Move(temp, path, expected != null);
+            }
+            finally { File.Delete(temp); }
+        }
+    }
+}

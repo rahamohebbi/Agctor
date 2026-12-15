@@ -32,6 +32,10 @@ public static class HostWebServiceExtensions
         services.AddSingleton<IPlaygroundChatSettingsService, PlaygroundChatSettingsService>();
         services.AddSingleton<ILlmUserSettingsService, LlmUserSettingsService>();
         services.AddSingleton<IOllamaModelCatalog, OllamaModelCatalog>();
+        services.AddSingleton<Services.Models.OllamaServers>();
+        services.AddMemoryCache();
+        services.AddHttpClient("OllamaDiscovery", http => http.Timeout = TimeSpan.FromSeconds(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<AgctorSDK.Host.Services.Models.ModelSelectionService>();
         services.AddSingleton<AgctorSDK.Host.Services.Models.ModelCapabilitiesService>();
         services.AddHttpClient(OllamaDecisionClient.HttpClientName, client => client.Timeout = TimeSpan.FromMinutes(2));
@@ -80,6 +84,14 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.VideoWorkflow.ISceneAudioEngineer, Services.VideoWorkflow.OllamaSceneAudioEngineer>();
         services.AddSingleton<Services.VideoWorkflow.ISceneMusicComposerLlm, Services.VideoWorkflow.OllamaSceneMusicComposerLlm>();
         // Topology catalog resolves after IScenarioCatalog (registered below) so admission→audio migration can read the flow.
+        services.AddHttpClient("Coding", client => client.Timeout = TimeSpan.FromMinutes(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddSingleton<AgctorSDK.CodeGraph.Workspace.SourceIndex>();
+        services.AddSingleton<Services.Coding.CodingWorkspace>();
+        services.AddSingleton<Services.Coding.CodingRetrieval>();
+        services.AddSingleton<Services.Coding.ICodingModel, Services.Coding.CodingModel>();
+        services.AddSingleton<Services.Coding.CodingFlow>();
+        services.AddHostedService<Services.Coding.CodingWorker>();
         services.AddSingleton<Services.VideoWorkflow.SceneVideoLoop>();
         services.AddHostedService<Services.VideoWorkflow.SceneVideoWorker>();
 

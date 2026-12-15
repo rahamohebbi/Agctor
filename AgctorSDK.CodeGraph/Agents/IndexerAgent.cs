@@ -73,15 +73,8 @@ namespace AgctorSDK.CodeGraph.Agents
                     return;
                 }
 
-                // Prefer explicit class/method children if they already exist (e.g., constructed via tests).
-                if (file.Children.Count > 0)
-                {
-                    foreach (var classActor in file.Children.OfType<ClassActor>())
-                    {
-                        await IndexClassAsync(classActor);
-                    }
-                }
-                else
+                // Build missing actors first. The recursive visit below indexes each class exactly once.
+                if (file.Children.Count == 0)
                 {
                     // Fall-back to analyzer parsing when the graph was created from raw source files.
                     var parsed = await file.AnalyzeAsync(_registry, null);
@@ -100,11 +93,6 @@ namespace AgctorSDK.CodeGraph.Agents
                             file.AddClass(classActor);
                         }
 
-                        // 2. Generate embedding for class
-                        var vec = await _generator.GenerateEmbeddingAsync(cls.Name);
-                        await _storeActor.ReceiveAsync(new AgctorSDK.Core.Messages.MessageEnvelope(new UpsertEmbeddingMessage(classActor.Id, vec, cls.Name)));
-
-                        // 3. Methods
                         foreach (var m in cls.Methods)
                         {
                             var methodActor = classActor.Children.OfType<MethodActor>()
@@ -117,9 +105,6 @@ namespace AgctorSDK.CodeGraph.Agents
                                 };
                                 classActor.AddMethod(methodActor);
                             }
-
-                            var vecM = await _generator.GenerateEmbeddingAsync(m.Name);
-                            await _storeActor.ReceiveAsync(new AgctorSDK.Core.Messages.MessageEnvelope(new UpsertEmbeddingMessage(methodActor.Id, vecM, m.Name)));
                         }
                     }
                 }
@@ -202,4 +187,4 @@ namespace AgctorSDK.CodeGraph.Agents
 
         #endregion
     }
-} 
+}

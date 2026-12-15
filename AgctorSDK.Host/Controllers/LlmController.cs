@@ -1,3 +1,4 @@
+using AgctorSDK.Host.Services.Models;
 using AgctorSDK.Core.Agents;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Host.Models;
@@ -60,6 +61,19 @@ public class LlmController : ControllerBase
     public async Task<ActionResult<LlmRuntimeStatusResponse>> GetRuntime(CancellationToken cancellationToken = default)
     {
         return Ok(await BuildRuntimeStatusAsync(warning: null, cancellationToken).ConfigureAwait(false));
+    }
+
+    // An explicit dashboard host switch can replace the current Cynelo bridge.
+    [HttpPut("/api/ollama/application"), LocalDashboard]
+    public Task<ActionResult<LlmRuntimeStatusResponse>> SetApplication(
+        OllamaChoice choice, [FromServices] OllamaServers servers, CancellationToken ct)
+    {
+        OllamaServers.ValidateChoice(choice);
+        var server = servers.RememberApplicationSwitch(choice.ServerId);
+        return PutRuntime(new UpdateLlmRuntimeRequest
+        {
+            OllamaApiUrl = server.Url, DefaultModel = choice.Model, PreserveBridgeUrl = false
+        }, ct);
     }
 
     /// <summary>Hot-swaps Ollama host URL, default language model, and/or vision model in memory and persists without reboot.</summary>
@@ -136,8 +150,10 @@ public class LlmController : ControllerBase
 
         try
         {
-            var installedTask = _catalog.ListLocalModelsAsync(cancellationToken);
-            var runningTask = _catalog.ListRunningModelsAsync(cancellationToken);
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            probe.CancelAfter(TimeSpan.FromSeconds(6));
+            var installedTask = _catalog.ListLocalModelsAsync(probe.Token);
+            var runningTask = _catalog.ListRunningModelsAsync(probe.Token);
             await Task.WhenAll(installedTask, runningTask).ConfigureAwait(false);
             installed = await installedTask.ConfigureAwait(false);
             running = await runningTask.ConfigureAwait(false);

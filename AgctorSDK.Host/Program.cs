@@ -94,6 +94,25 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+// Follow effective file overrides as well as dashboard writes. An unrelated configuration
+// reload must not reset a runtime change made by the companion API.
+var llmConfig = app.Configuration.GetSection("Agctor:LLM");
+string LlmVersion() => JsonSerializer.Serialize(llmConfig.AsEnumerable().OrderBy(kv => kv.Key));
+var lastLlmVersion = LlmVersion();
+using var llmReload = Microsoft.Extensions.Primitives.ChangeToken.OnChange(app.Configuration.GetReloadToken, () =>
+{
+    var next = LlmVersion();
+    if (next == lastLlmVersion) return;
+    var url = llmConfig["OllamaApiUrl"] ?? OllamaRuntimeConfiguration.DefaultOllamaApiUrl;
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+        uri.UserInfo != "" || uri.Query != "" || uri.Fragment != "") return;
+    lastLlmVersion = next;
+    LLMAgent.ConfigureDefaults(url, llmConfig["DefaultModel"]);
+    int.TryParse(llmConfig["VisionTimeoutSeconds"], out var timeout);
+    OllamaRuntimeConfiguration.ConfigureVision(llmConfig["VisionModel"] ?? llmConfig["DefaultModel"],
+        llmConfig.GetSection("VisionFallbackModels").Get<string[]>(), timeout > 0 ? timeout : OllamaRuntimeConfiguration.DefaultVisionTimeoutSeconds);
+});
+
 ProjectMemoryServiceAccessor.Initialize(app.Services);
 
 // LLMAgent publishes via static hub (PRD-011).

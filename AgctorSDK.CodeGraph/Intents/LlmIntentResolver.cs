@@ -14,12 +14,12 @@ namespace AgctorSDK.CodeGraph.Intents
     public sealed class LlmIntentResolver : IIntentResolver
     {
         private readonly ILlmClient _client;
-        private readonly LlmOptions _options;
+        private readonly LlmOptions? _options;
 
         public LlmIntentResolver(ILlmClient client, LlmOptions? options = null)
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
-            _options = options ?? new LlmOptions();
+            _options = options;
         }
 
         public IntentResolution Resolve(string prompt)

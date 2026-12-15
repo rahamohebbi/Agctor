@@ -1,10 +1,14 @@
 @page
 @model AgctorSDK.Host.Pages.Dashboard.CodeGraphModel
 @{
-    ViewData["Title"] = "CodeGraph";
+    ViewData["Title"] = "Coding";
 }
-<div class="mb-6">
-    <h1 class="text-2xl font-bold text-gray-900 dark:text-white">CodeGraph</h1>
+<link rel="stylesheet" href="~/css/coding.css" asp-append-version="true" />
+<partial name="_Coding" />
+<details class="mt-8">
+<summary class="cursor-pointer text-sm font-medium">CodeGraph scenario diagnostics</summary>
+<div class="mb-6 mt-4">
+    <h2 class="text-xl font-bold">CodeGraph</h2>
     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Solution → Project → File → Class → Method actor hierarchy and embedding store summary (when code-graph-demo scenario is active).</p>
 </div>
 
@@ -66,6 +70,7 @@
     })
 </div>
 
+</details>
 <style>
     .codegraph-chat-markdown p {
         margin: 0;
@@ -87,6 +92,8 @@
 </style>
 
 @section Scripts {
+<script src="~/js/dashboard/ollama-picker.js" asp-append-version="true"></script>
+<script src="~/js/dashboard/coding.js" asp-append-version="true"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 @* Page orchestration lives in wwwroot/js/dashboard/codegraph-page.js (PRD-007 Phase 4). *@

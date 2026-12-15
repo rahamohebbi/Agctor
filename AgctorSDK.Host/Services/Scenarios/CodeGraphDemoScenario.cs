@@ -203,7 +203,7 @@ EndGlobal
                 {
                     try
                     {
-                        var http = new System.Net.Http.HttpClient { BaseAddress = new Uri("http://localhost:11434") };
+                        var http = new System.Net.Http.HttpClient();
                         embeddingGen = new OllamaEmbeddingGenerator(http);
                     }
                     catch (Exception)
@@ -264,7 +264,7 @@ EndGlobal
                 }
 
                 // IntentDetectionAgent (LLM-based)
-                var httpCli = new System.Net.Http.HttpClient { BaseAddress = new Uri("http://localhost:11434") };
+                var httpCli = new System.Net.Http.HttpClient();
                 ILlmClient llmClient = new OllamaLlmClient(httpCli);
                 var intentAgent = new IntentDetectionAgent(intentId, llmClient);
                 intentAgent.SetAgentFactory(agentFactory);

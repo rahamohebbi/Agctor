@@ -21,12 +21,17 @@ public sealed class ModelCapabilitiesService(IHttpClientFactory clients, IOllama
     private async Task<SelectableModel> InspectAsync(string model, CancellationToken ct)
     {
         using var http = clients.CreateClient(OllamaDecisionClient.HttpClientName);
-        using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/show", new { model }, ct);
+        return await InspectAtAsync(http, OllamaRuntimeConfiguration.GetOllamaApiUrl(), model, ct);
+    }
+
+    internal static async Task<SelectableModel> InspectAtAsync(HttpClient http, string url, string model, CancellationToken ct, bool allowUnknown = false)
+    {
+        using var response = await http.PostAsJsonAsync(url.TrimEnd('/') + "/api/show", new { model }, ct);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"Model '{model}' is unavailable in Ollama. Install it or choose another model.");
         var info = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
         var capabilities = info.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Array
             ? caps.EnumerateArray().Select(c => c.GetString()).ToArray() : [];
-        return new(model, capabilities.Contains("completion"), capabilities.Contains("decision"));
+        return new(model, capabilities.Contains("completion") || (allowUnknown && capabilities.Length == 0), capabilities.Contains("decision"));
     }
     public async Task ValidateAsync(IEnumerable<ResolvedModel> selections, CancellationToken ct)
     {

@@ -87,7 +87,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             ("$scenario", run.ScenarioId), ("$status", run.Status), ("$due", run.DueAt.ToUnixTimeMilliseconds()), ("$body", JsonSerializer.Serialize(run, Json)));
         try { cmd.ExecuteNonQuery(); }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
-        { throw new InvalidOperationException("This Scene Memory workspace already has an active run. Finish or cancel it before starting another."); }
+        { throw new InvalidOperationException(run.Workflow == "coding" ? "This project already has an active run. Resume or cancel it first." : "This Scene Memory workspace already has an active run. Finish or cancel it before starting another."); }
         Event(db, tx, run.Id, "Director", "queued", run.Summary); tx.Commit(); return Task.FromResult(run);
     }
     public Task<AgentRun?> GetAsync(string id, CancellationToken ct = default)
@@ -202,7 +202,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         if (!run.IsTerminal)
         {
             run.Status = "cancelled"; run.Question = null; run.Revision++; run.UpdatedAt = DateTimeOffset.UtcNow;
-            run.Summary = "Run cancelled. Already submitted provider jobs may still finish; no further clips will be submitted.";
+            run.Summary = run.Workflow == "coding" ? "Run cancelled. Any files already saved remain on disk." : "Run cancelled. Already submitted provider jobs may still finish; no further clips will be submitted.";
             WriteInteractive(db, tx, run); Event(db, tx, id, "Director", "cancelled", run.Summary);
         }
         tx.Commit(); return Task.FromResult(run);

@@ -55,6 +55,11 @@ public static class OllamaRuntimeConfiguration
         }
     }
 
+    public static (string Url, string Model) GetDefaults()
+    {
+        lock (Gate) return (_apiUrl, _model);
+    }
+
     public static string GetDefaultModel()
     {
         lock (Gate)

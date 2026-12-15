@@ -33,6 +33,8 @@ public class AgctorWebApplicationFactory : WebApplicationFactory<Program>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Agctor:Coding:StorePath"] = Path.Combine(_tempDir, "coding.db"),
+                ["Agctor:LLM:ServersPath"] = Path.Combine(_tempDir, "ollama-servers.json"),
                 ["Agctor:Scenarios:UserFile"] = _userCatalogPath
             });
         });
