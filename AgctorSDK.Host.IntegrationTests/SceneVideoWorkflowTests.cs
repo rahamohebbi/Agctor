@@ -170,7 +170,7 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         var directive = Assert.Single(Stage3DVideoChoreographyCompiler.BuildPlannerDirectives(state, [10])!);
         Assert.Equal(8, directive.SourceStartSec);
         Assert.Equal(20, directive.SourceEndSec);
-        Assert.Equal("10s-12s: sits", directive.SubjectBlockingDirective);
+        Assert.Equal("1.67s-3.33s: sits", directive.SubjectBlockingDirective);
         var cue = Assert.Single(Stage3DVideoChoreographyCompiler.ExtractGrounded3DFoleyCues(state, 0, 10));
         Assert.Equal("chair", cue.Description);
         Assert.Equal(2.5, cue.StartSeconds);

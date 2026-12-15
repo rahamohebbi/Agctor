@@ -1791,6 +1791,19 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         }
                     }
 
+                    var transforms = new List<SceneEntityShotTransform>();
+                    if (diagBundle.Diagnostics.ValueKind == JsonValueKind.Object &&
+                        JsonElementValues.TryArray(diagBundle.Diagnostics, "entities", out var entities))
+                    {
+                        foreach (var entity in entities.EnumerateArray())
+                        {
+                            if (entity.ValueKind != JsonValueKind.Object || SceneMotionPath.Read(entity) is not { } path) continue;
+                            var id = JsonElementValues.ReadString(entity, "entityId");
+                            if (string.IsNullOrWhiteSpace(id)) continue;
+                            transforms.Add(new(id, JsonElementValues.ReadString(entity, "name", id),
+                                path[0].Position, 0, path[^1].Position, 0, "unknown", null, null, null, null, path));
+                        }
+                    }
                     var liveStaging = new SceneShotStaging(
                         run.WorkspaceId,
                         $"stage_{stageId}",
@@ -1799,7 +1812,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                         dur,
                         1,
                         90,
-                        [],
+                        transforms,
                         cams,
                         null,
                         "Hydrated live Cynelo3D stage choreography",

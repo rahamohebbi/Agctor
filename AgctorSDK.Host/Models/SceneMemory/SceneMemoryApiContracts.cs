@@ -67,10 +67,13 @@ public sealed record SceneTimelineDelta(string EntityId, string Property, SceneF
 
 public sealed record SceneContinuityResponse(string WorkspaceId, string Revision, IReadOnlyList<SceneEntity> Entities,
     IReadOnlyList<SceneFact> CurrentFacts, string? PreviousShotId, string? PreviousShotName);
-public sealed record PrepareSceneVideoRequest([Required, StringLength(128)] string ExpectedRevision);
+public sealed record PrepareSceneVideoRequest([Required, StringLength(128)] string ExpectedRevision,
+    [MaxLength(512)] string[]? FilmPrefixShotIds = null);
 public sealed record SceneVideoPromptResponse(string WorkspaceId, string Revision, string ShotId, string ShotName,
     double? DurationSeconds, string Prompt, IReadOnlyList<SceneEntity> Entities, IReadOnlyList<SceneFact> StateBefore,
-    IReadOnlyList<SceneFact> StateAfter, IReadOnlyList<string> Notices);
+    IReadOnlyList<SceneFact> StateAfter, IReadOnlyList<string> Notices,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? FilmPrompt = null);
 
 public sealed record ChangeSceneDesignRequest([Required, StringLength(128)] string ExpectedRevision,
     [StringLength(200)] string? InstanceKey = null, SyncStudioRequest? Design = null);
