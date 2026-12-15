@@ -126,6 +126,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients, Microsof
             openingCamera = state.NextFilmAnchor.Camera,
         };
         var context = JsonSerializer.Serialize(new { task = state.Input.Prompt, clarifications = state.Clarifications,
+            lockedDialogue = SceneDialogueReview.LockedLines(state),
             clipCount = durations.Count, durations, spokenLanguage = state.ExpectedSpeechLanguage, narrationMode = state.Input.NarrationMode,
             replacingFilmSlot = state.Input.KeepLaterClips == true ? state.Input.ReplaceClipIndex : null,
             previousPrompts = priorPrompts.Length == 0 ? null : priorPrompts,
@@ -157,6 +158,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients, Microsof
             For participating entities, reuse their Scene Memory identity and applicable continuity. Changes must follow the requested story.
             A dead character or destroyed object cannot return without an explicit story transition.
             Keep each action feasible within its allotted seconds. The last clip completes the requested story.
+            When lockedDialogue is an array it supersedes speech in the task and clarifications. Use each entry exactly once in order, preserving speakers, shot timing and all visual directions. An empty array means no speech. Never speak titles or text on screen.
             For native speech, write each spoken line as <d>[English] Exact spoken words.</d>, using the actual intended language name.
             Keep the speaker identity, stable speaker ID such as (S1), and delivery outside the tags.
             Preserve supplied dialogue verbatim, once and in order across the clips; never translate, paraphrase, duplicate or omit words.
