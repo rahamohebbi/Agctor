@@ -49,3 +49,75 @@
 #cc-choices { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px }
 #cc-summary { flex:1 }
 @media(max-width:820px){ .cc-grid { grid-template-columns:minmax(0,1fr) } .cc-card { padding:15px } #cc-stages li { font-size:10px } #coding select { max-width:100% } }
+
+/* One persistent workstation across polls. Only the active specialist moves. */
+.cc-work { container-type:inline-size }
+#cc-live {
+    position:relative; isolation:isolate; overflow:hidden; border-radius:13px; margin-bottom:16px;
+    display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 42%; min-height:154px;
+    background:radial-gradient(ellipse at 76% 79%,#324a9e 0%,transparent 56%),
+        linear-gradient(115deg,#111c3b,#1c2b62); color:white;
+}
+#cc-live::before { content:""; position:absolute; inset:0; z-index:-1;
+    background:radial-gradient(#98b7ff45 1px,transparent 1px) 0 0/15px 15px;
+    mask-image:linear-gradient(90deg,transparent 15%,black) }
+.cc-studio { width:100%; max-width:300px; justify-self:center; margin-right:12px }
+.cc-caption { padding:21px 8px 21px 24px; overflow-wrap:anywhere }
+.cc-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; color:#83f6e2; font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase }
+#cc-agent::before { content:""; display:inline-block; width:7px; height:7px; margin-right:9px; border-radius:50%; background:currentColor; box-shadow:0 0 10px #66ffe2 }
+#cc-elapsed { font:12px ui-monospace,monospace; color:#bbcaef; letter-spacing:0 }
+#coding #cc-action { font-size:clamp(17px,3.5cqi,23px); letter-spacing:-.025em; line-height:1.2; margin:11px 0 7px }
+#coding #cc-detail { color:#d2dfff; font:12px/1.5 ui-monospace,monospace }
+#cc-files { display:flex; gap:4px; max-width:220px; margin-top:15px }
+#cc-files:empty { display:none }
+#cc-files i { flex:1; border-radius:3px; height:4px; background:#ffffff35 }
+#cc-files .drafted { background:#65e7d3 }
+#cc-files .drafting { background:#a7bcff }
+#coding #cc-motion { position:absolute; right:8px; top:8px; color:#e5eeff; padding:7px; background:#0c173480; border:1px solid #ffffff40; z-index:1 }
+#coding #cc-motion:hover { background:#384c8c }
+.cc-work:not(.cc-paused) #cc-motion path:last-child,.cc-paused #cc-motion path:first-child { display:none }
+#cc-live .cc-studio :is(.cc-network,.cc-list,.cc-editor) { display:none }
+#cc-live[data-phase="Index"] .cc-studio .cc-network,
+#cc-live:is([data-phase="Plan"],[data-phase="Review"],[data-phase="Verify"]) .cc-studio .cc-list,
+#cc-live:is([data-phase="Code"],[data-phase="Apply"]) .cc-studio .cc-editor { display:inline }
+#cc-stages .done::after { transition:background-color .4s }
+#cc-stages li { min-width:0 }
+#cc-status[data-status="cancelled"] { background:var(--soft); color:var(--muted) }
+@container (max-width:440px) {
+    #cc-live { grid-template-columns:1fr; padding-bottom:18px }
+    .cc-studio { width:180px; grid-row:1; margin:0 }
+    .cc-caption { padding:0 14px; text-align:center }
+    .cc-meta { justify-content:center }
+    #cc-files { margin:12px auto 0 }
+    #cc-stages li { font-size:10px }
+}
+@media (prefers-reduced-motion:no-preference) {
+    .cc-working #cc-stages .active b { animation:cc-pulse 2s ease-out infinite }
+    #cc-live { animation:cc-arrive .32s ease-out }
+    .cc-head { animation:cc-nod 4s ease-in-out infinite; transform-origin:81px 104px }
+    .cc-eyes { animation:cc-blink 5s ease-in-out infinite; transform-origin:88px 75px }
+    .cc-light,#cc-files .drafting { animation:cc-glow 1.35s ease-in-out infinite alternate }
+    .cc-hand { animation:cc-tap .65s ease-in-out infinite }
+    .cc-hand:last-child { animation-delay:-.32s }
+    .cc-type { stroke-dasharray:1; animation:cc-write 4.5s ease-in-out infinite both }
+    .cc-type + .cc-type { animation-delay:.65s }
+    .cc-type + .cc-type + .cc-type { animation-delay:1.3s }
+    .cc-caret { animation:cc-glow .6s steps(2) infinite alternate }
+    .cc-scan { animation:cc-sweep 2.4s ease-in-out infinite alternate }
+    .cc-signal { stroke-dasharray:10 42; animation:cc-route 2s linear infinite }
+    #coding .cc-paused :is(#cc-live,#cc-live *,#cc-stages b) { animation-play-state:paused }
+}
+@media (prefers-reduced-motion:reduce) {
+    #coding #cc-motion { display:none }
+    #cc-stages .done::after { transition:none }
+    .cc-scan { display:none }
+}
+@keyframes cc-arrive { from { opacity:0; transform:translateY(5px) } }
+@keyframes cc-pulse { 0% { box-shadow:0 0 0 3px #6995ff95 } 85%,100% { box-shadow:0 0 0 11px #6995ff00 } }
+@keyframes cc-nod { 0%,100% { transform:rotate(-2deg) } 48%,62% { transform:translateY(2px) rotate(5deg) } }
+@keyframes cc-blink { 0%,32%,36%,100% { transform:scaleY(1) } 34% { transform:scaleY(.1) } }
+@keyframes cc-glow { from { opacity:.32 } to { opacity:1 } }
+@keyframes cc-tap { 0%,55%,100% { transform:translateY(-1px) } 28% { transform:translateY(4px) } }
+@keyframes cc-write { 0%,100% { stroke-dashoffset:1 } 16%,68% { stroke-dashoffset:0 } }
+@keyframes cc-sweep { to { transform:translateY(43px) } }
+@keyframes cc-route { to { stroke-dashoffset:-104 } }

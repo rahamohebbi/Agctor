@@ -2,6 +2,16 @@
     'use strict';
     const el = name => document.getElementById('cc-' + name);
     const form = el('form');
+    const live = el('live'), work = live.closest('.cc-work');
+    const phases = {
+        Index: ['Indexer', 'Mapping the project'],
+        Plan: ['Planner', 'Planning the changes'],
+        Code: ['Coder', 'Drafting changes'],
+        Review: ['Reviewer', 'Processing your feedback'],
+        Apply: ['Editor', 'Saving approved changes'],
+        Verify: ['Verifier', 'Checking saved files']
+    };
+    let exchange, lastEvent, stale = false;
     let home, current = '', timer, version = 0, request, lastRevision = -1;
     const make = (tag, text, cls) => {
         const node = document.createElement(tag);
@@ -40,20 +50,61 @@
             return li;
         }));
     }
+    el('motion').onclick = () => {
+        const paused = work.classList.toggle('cc-paused');
+        const label = paused ? 'Resume animation' : 'Pause animation';
+        el('motion').title = label;
+        el('motion').setAttribute('aria-label', label);
+    };
+    function activity(run) {
+        // Claims and renewals can change independently of the saved workflow revision.
+        const call = run && ['queued', 'running'].includes(run.status) &&
+            run.activeCalls?.find(c => c.operation === run.phase);
+        live.hidden = !call;
+        work.classList.toggle('cc-working', !!call);
+        if (!call) {
+            exchange = null;
+            return;
+        }
+        const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(call.startedAt)) / 1000));
+        el('elapsed').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+        if (exchange === call.exchangeId) return;
+        exchange = call.exchangeId;
+        live.dataset.phase = run.phase;
+        const s = run.state, files = s.plan?.files || [], index = s.changes.length;
+        const [agent, action] = phases[run.phase];
+        const testing = run.phase === 'Verify' && run.reply?.choice === 'test';
+        const coding = run.phase === 'Code' && files[index];
+        el('agent').textContent = agent + (s.attempts ? ' · Retry ' + s.attempts : '');
+        el('action').textContent = coding ? 'Drafting file ' + (index + 1) + ' of ' + files.length :
+            testing ? 'Running tests' : action;
+        el('detail').textContent = coding ? coding.path : testing ? s.test :
+            run.phase === 'Plan' ? s.input.model : s.input.project;
+        el('files').replaceChildren(...(coding ? files.map((_, i) =>
+            make('i', '', i < index ? 'drafted' : i === index ? 'drafting' : '')) : []));
+    }
     function show({ run, events }) {
         const s = run.state;
+        activity(run);
+        const status = !live.hidden ? 'running' : run.status;
+        if (el('status').dataset.status !== status) {
+            el('status').dataset.status = status;
+            el('status').textContent = status === 'waiting' ? 'Needs review' : status;
+        }
+        const sequence = events.at(-1)?.sequence;
+        if (sequence !== lastEvent) {
+            lastEvent = sequence;
+            el('events').replaceChildren(...events.slice().reverse().map(e => make('li',
+                new Date(e.at).toLocaleTimeString() + ' · ' + e.agent + ' — ' + e.message)));
+        }
+        if (run.revision === lastRevision) return;
+        lastRevision = run.revision;
         el('results').hidden = false;
         el('idle').hidden = true;
         el('title').textContent = s.input.project;
-        el('status').dataset.status = run.status;
-        el('status').textContent = run.status === 'waiting' ? 'Needs review' : run.status;
         el('summary').textContent = run.summary;
         el('stop').hidden = run.isTerminal || run.phase === 'Apply';
         graph(run);
-        el('events').replaceChildren(...events.slice().reverse().map(e => make('li',
-            new Date(e.at).toLocaleTimeString() + ' · ' + e.agent + ' — ' + e.message)));
-        if (run.revision === lastRevision) return;
-        lastRevision = run.revision;
         const plan = el('plan');
         plan.replaceChildren(make('h3', s.input.goal), make('p', [s.server?.name, s.input.model, s.server?.url].filter(Boolean).join(' · ')));
         if (s.plan) {
@@ -125,6 +176,7 @@
         try {
             const result = await api('/runs/' + id);
             if (v !== version) return;
+            if (stale) { stale = false; error(''); }
             const changed = result.run.revision !== lastRevision;
             show(result);
             if (changed && (result.run.isTerminal || result.run.status === 'waiting')) {
@@ -137,7 +189,16 @@
                 }
                 if (result.run.isTerminal) return;
             }
-        } catch (e) { if (v === version) error(e.message); }
+        } catch (e) {
+            if (v !== version) return;
+            stale = true;
+            activity();
+            if (!['completed', 'cancelled', 'failed'].includes(el('status').dataset.status)) {
+                el('status').dataset.status = 'offline';
+                el('status').textContent = 'Reconnecting';
+            }
+            error(e.message);
+        }
         if (v === version) timer = setTimeout(() => refresh(v), el('review').hidden ? 1800 : 8000);
     }
     function select(id) {
@@ -145,6 +206,10 @@
         current = id;
         version++;
         error('');
+        stale = false;
+        lastEvent = null;
+        activity();
+        delete el('status').dataset.status;
         lastRevision = -1;
         el('history').value = id;
         localStorage.setItem('agctor-coding-run', id);

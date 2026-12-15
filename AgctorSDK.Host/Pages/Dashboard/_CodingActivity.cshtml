@@ -1,0 +1,92 @@
+<div id="cc-live" hidden>
+    <div class="cc-caption">
+        <div class="cc-meta"><span id="cc-agent"></span><span id="cc-elapsed"></span></div>
+        <div role="status" aria-atomic="true">
+            <h3 id="cc-action"></h3>
+            <p id="cc-detail"></p>
+        </div>
+        <div id="cc-files" aria-hidden="true"></div>
+    </div>
+    <button id="cc-motion" type="button" aria-label="Pause animation" title="Pause animation">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+            <path d="M3 2h3v12H3zm7 0h3v12h-3z"/><path d="M4 2l10 6-10 6z"/>
+        </svg>
+    </button>
+    <svg class="cc-studio" viewBox="0 0 288 166" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+            <linearGradient id="cc-shell" x2=".25" y2="1">
+                <stop stop-color="#fff"/><stop offset=".54" stop-color="#dae8ff"/><stop offset="1" stop-color="#819af6"/>
+            </linearGradient>
+            <linearGradient id="cc-glass" x2="1" y2="1">
+                <stop stop-color="#323672"/><stop offset=".65" stop-color="#0d1637"/><stop offset="1" stop-color="#162952"/>
+            </linearGradient>
+            <linearGradient id="cc-rim" x2=".9" y2="1">
+                <stop stop-color="#bdaaff"/><stop offset=".55" stop-color="#7189ff"/><stop offset="1" stop-color="#51e8ed"/>
+            </linearGradient>
+            <radialGradient id="cc-halo"><stop stop-color="#64fff2" stop-opacity=".55"/><stop offset="1" stop-color="#64fff2" stop-opacity="0"/></radialGradient>
+        </defs>
+        <ellipse cx="144" cy="146" rx="127" ry="10" fill="#080e31" opacity=".35"/>
+        <path d="M5 143h271" stroke="#748bda" stroke-opacity=".65"/>
+        <g stroke="#aeceff" stroke-linecap="round">
+            <path d="M21 58h9m-4.5-4.5v9M126 30h6m-3-3v6M258 114h6m-3-3v6"/>
+            <path d="M111 51h2M43 32h1m205 0h1M9 106h2" stroke-width="2"/>
+        </g>
+        <!-- Workstation -->
+        <path d="M190 115h19l3 23h10l4 5h-53l4-5h10z" fill="url(#cc-shell)"/>
+        <rect x="131" y="44" width="138" height="82" rx="10" fill="#354995"/>
+        <rect x="128" y="41" width="138" height="82" rx="10" fill="url(#cc-glass)" stroke="url(#cc-rim)" stroke-width="2"/>
+        <path d="M129 56h136" stroke="#46518f"/>
+        <circle cx="139" cy="49" r="2" fill="#fa92bc"/><circle cx="146" cy="49" r="2" fill="#ffd787"/><circle cx="153" cy="49" r="2" fill="#60edd6"/>
+        <g stroke-linecap="round" stroke-linejoin="round">
+            <g class="cc-editor" stroke-width="3.5">
+                <path d="M141 67h1m-1 9h1m-1 9h1m-1 9h1m-1 9h1m-1 9h1" stroke="#515e98"/>
+                <path d="M153 67h15m7 0h27M153 112h10" stroke="#c49cff"/>
+                <path d="M163 76h25m7 0h36M174 85h16" stroke="#6faeff"/>
+                <path class="cc-type" pathLength="1" d="M197 85h43" stroke="#52f1da"/>
+                <path class="cc-type" pathLength="1" d="M174 94h30m7 0h10" stroke="#ffd494"/>
+                <path class="cc-type" pathLength="1" d="M163 103h16m7 0h25" stroke="#7cc5ff"/>
+                <path class="cc-caret" d="M171 109v6" stroke="#8dfff1" stroke-width="2"/>
+            </g>
+            <g class="cc-network" stroke="#7fafff" stroke-width="1.7">
+                <path d="M151 80h15l17-12h32l22 30h-53l-18-18m17-12 18 30 14-30"/>
+                <path class="cc-signal" d="M151 80h15l17-12h32l22 30h-53l-18-18" stroke="#aafff1" stroke-width="3"/>
+                <g fill="#182453" stroke="#86efe5" stroke-width="3">
+                    <circle cx="151" cy="80" r="5"/><circle cx="183" cy="68" r="4"/><circle cx="215" cy="68" r="4"/>
+                    <circle cx="184" cy="98" r="4"/><circle cx="237" cy="98" r="5"/>
+                </g>
+            </g>
+            <g class="cc-list" stroke-width="4">
+                <path d="M166 72h66m-66 14h50m-50 14h60" stroke="#969aff"/>
+                <path d="M146 71l3 3 7-7m-10 18 3 3 7-7m-10 18 3 3 7-7" stroke="#68ffe3" stroke-width="2.5"/>
+                <path class="cc-scan" d="M140 66h112" stroke="#8efffc" stroke-width="2"/>
+            </g>
+        </g>
+        <!-- Agent and keyboard -->
+        <path d="M59 140v-25a25 25 0 0 1 25-25h4a25 25 0 0 1 25 25v25z" fill="url(#cc-shell)"/>
+        <rect x="72" y="114" width="22" height="15" rx="5" fill="#263474"/>
+        <path d="M78 122h10" stroke="#77fff6" stroke-width="3" stroke-linecap="round"/>
+        <g class="cc-head">
+            <path d="M76 53l-3-19" stroke="#adcaff" stroke-width="4"/>
+            <circle class="cc-light" cx="73" cy="32" r="21" fill="url(#cc-halo)"/>
+            <circle cx="73" cy="32" r="5" fill="#85fff6" stroke="#e0ffff" stroke-width="2"/>
+            <rect x="39" y="46" width="82" height="61" rx="25" fill="url(#cc-shell)" stroke="#e1efff" stroke-width="1.6"/>
+            <rect x="53" y="55" width="67" height="43" rx="18" fill="url(#cc-glass)" stroke="#737fca" stroke-width="2"/>
+            <rect x="33" y="66" width="13" height="23" rx="6" fill="#8da6ff" stroke="#c4ddff" stroke-width="2"/>
+            <path d="M39 73v9" stroke="#eefaff" stroke-width="3" stroke-linecap="round"/>
+            <g class="cc-eyes" fill="#76fff1">
+                <rect x="71" y="68" width="7" height="14" rx="3.5"/><rect x="99" y="68" width="7" height="14" rx="3.5"/>
+            </g>
+            <path d="M85 85q4 5 8 0" stroke="#84f8ff" stroke-width="2" stroke-linecap="round"/>
+        </g>
+        <path d="M105 137h67l6 6H98z" fill="#909bff" stroke="#d2dcff"/>
+        <path d="M111 138h54" stroke="#283774" stroke-dasharray="5 2" stroke-width="3"/>
+        <g stroke-linecap="round">
+            <path d="M60 118q-14 20 10 19l39-6m1-14 28 12" stroke="#4959b3" stroke-width="11"/>
+            <path d="M60 117q-13 18 10 17l39-5m1-14 28 12" stroke="#bfdaff" stroke-width="7"/>
+            <g fill="url(#cc-shell)" stroke="#acbcff">
+                <rect class="cc-hand" x="101" y="121" width="23" height="13" rx="6"/>
+                <rect class="cc-hand" x="131" y="121" width="23" height="13" rx="6"/>
+            </g>
+        </g>
+    </svg>
+</div>

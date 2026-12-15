@@ -31,6 +31,8 @@ public sealed class CodingHarnessTests : IDisposable
         using var client = app.CreateClient();
         var html = await client.GetStringAsync("/Dashboard/CodeGraph");
         Assert.Contains("cc-stages", html);
+        Assert.Contains("id=\"cc-live\" hidden", html);
+        Assert.Contains("Pause animation", html);
         Assert.Contains("coding.js", html);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/coding")).StatusCode);
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
@@ -42,6 +44,7 @@ public sealed class CodingHarnessTests : IDisposable
         var id = await Start(request);
         Assert.Equal(id, await Start(request));
         var review = await Wait(id, "waiting");
+        Assert.Empty(review.ActiveCalls!);
         Assert.False(File.Exists(file));
         Assert.Equal("Review", review.Phase);
         Assert.Equal(3, handler.Calls);
@@ -68,9 +71,11 @@ public sealed class CodingHarnessTests : IDisposable
 
         var third = await Start(request with { Create = false, Model = "qwen4:35b-a3b", RequestId = Guid.NewGuid().ToString() });
         await handler.ThirdPlan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var working = await Wait(third, "running");
+        Assert.Equal("Plan", Assert.Single(working.ActiveCalls!).Operation);
         var cancelUrl = "/api/coding/runs/" + third + "/cancel";
         (await client.PostAsJsonAsync(cancelUrl, new { })).EnsureSuccessStatusCode();
-        await Wait(third, "cancelled");
+        Assert.Empty((await Wait(third, "cancelled")).ActiveCalls!);
         Assert.Equal("print('user edit')", File.ReadAllText(file));
 
         async Task<string> Start(CodingRequest input)
