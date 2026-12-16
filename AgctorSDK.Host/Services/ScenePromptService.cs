@@ -16,6 +16,14 @@ public interface IScenePromptInterpreter
         IProgress<ScenePromptProgress>? progress, CancellationToken ct) => InterpretAsync(workspace, prompt, model, ct);
 }
 
+// Run-owned checkpoints survive worker restarts. Standalone previews retain their
+// existing short-lived cache, with no cross-run sharing of partial interpretations.
+internal interface ISceneShotInterpreter
+{
+    Task<ScenePromptExtraction> InterpretShotAsync(SceneWorkspace workspace, string prompt, string model,
+        IProgress<ScenePromptProgress> progress, ScenePromptCheckpoint checkpoint, bool shortenPendingPart, CancellationToken ct);
+}
+
 public sealed record ScenePromptAttempt(int Attempt, IReadOnlyList<ScenePromptIssue> Issues);
 public sealed class ScenePromptInterpretationException(string message, string model, string prompt,
     IReadOnlyList<ScenePromptAttempt> attempts) : ArgumentException(message)
@@ -27,7 +35,7 @@ public sealed class ScenePromptInterpretationException(string message, string mo
 
 /// <summary>Structured, local model interpretation. This transport cannot mutate Scene Memory.</summary>
 public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILogger<OllamaScenePromptInterpreter>? logger = null,
-    IOptions<ScenePromptRuntimeOptions>? settings = null) : IScenePromptInterpreter, IDisposable
+    IOptions<ScenePromptRuntimeOptions>? settings = null) : IScenePromptInterpreter, ISceneShotInterpreter, IDisposable
 {
     public const string ClientName = "ScenePrompt";
     // One local Scene Memory inference at a time avoids flooding a RAM-constrained model server.
@@ -62,8 +70,16 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
     public Task<ScenePromptExtraction> InterpretAsync(SceneWorkspace workspace, string prompt, string model, CancellationToken ct) =>
         InterpretAsync(workspace, prompt, model, null, ct);
 
-    public async Task<ScenePromptExtraction> InterpretAsync(SceneWorkspace workspace, string prompt, string model,
-        IProgress<ScenePromptProgress>? progress, CancellationToken ct)
+    public Task<ScenePromptExtraction> InterpretAsync(SceneWorkspace workspace, string prompt, string model,
+        IProgress<ScenePromptProgress>? progress, CancellationToken ct) =>
+        InterpretCoreAsync(workspace, prompt, model, progress, null, false, ct);
+
+    Task<ScenePromptExtraction> ISceneShotInterpreter.InterpretShotAsync(SceneWorkspace workspace, string prompt, string model,
+        IProgress<ScenePromptProgress> progress, ScenePromptCheckpoint checkpoint, bool shortenPendingPart, CancellationToken ct) =>
+        InterpretCoreAsync(workspace, prompt, model, progress, checkpoint, shortenPendingPart, ct);
+
+    private async Task<ScenePromptExtraction> InterpretCoreAsync(SceneWorkspace workspace, string prompt, string model,
+        IProgress<ScenePromptProgress>? progress, ScenePromptCheckpoint? shot, bool shortenPendingPart, CancellationToken ct)
     {
         var key = ScenePromptCheckpoint.Key(workspace, prompt, model);
         CheckpointEntry entry;
@@ -76,7 +92,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             }
             entry = found;
         }
-        progress?.Report(new("waiting", 0, 0, entry.State.NextPart, "Waiting to start or resume this preview."));
+        var checkpoint = shot ?? entry.State;
+        progress?.Report(new("waiting", 0, 0, checkpoint.NextPart, "Waiting to start or resume this preview."));
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         var totalSeconds = Math.Clamp(_options.TotalTimeoutSeconds, 1, 1800);
         if (!await entry.Gate.WaitAsync(TimeSpan.FromSeconds(totalSeconds), ct))
@@ -84,8 +101,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 new(1, [ScenePromptDiagnostics.Issue(prompt, "queue_timeout", "$",
                     "This request timed out while waiting for another preview of the same prompt. No changes were saved.",
                     suggestion: "Wait for the existing preview to finish or cancel it before retrying.")])]);
-        var resumedFromPart = entry.State.NextPart;
-        var resumedContinuity = entry.State.ContinuityChecked;
+        var resumedFromPart = checkpoint.NextPart;
+        var resumedContinuity = checkpoint.ContinuityChecked;
         static bool IsTimeoutFailure(ScenePromptInterpretationException error) =>
             error.Attempts.SelectMany(a => a.Issues).Any(i => i.Code.EndsWith("timeout", StringComparison.Ordinal));
         Task<ScenePromptExtraction> RunWithRemainingBudgetAsync()
@@ -94,8 +111,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 CallTimeoutSeconds = _options.CallTimeoutSeconds, TotalTimeoutSeconds = Math.Max(1, totalSeconds - waiting.Elapsed.TotalSeconds) };
             return ScenePromptPipeline.RunAsync(workspace, prompt, model, remaining, progress,
                 (staged, part, previous, number, total, token) =>
-                    InterpretPartAsync(staged, part.Text, model, previous, number, total, progress, token), ct, entry.State,
-                (staged, token) => InterpretPartAsync(staged, prompt, model, "", 0, 0, progress, token, continuity: true));
+                    InterpretPartAsync(staged, part.Text, model, previous, number, total, progress, token, shot: shot), ct, checkpoint,
+                (staged, token) => InterpretPartAsync(staged, prompt, model, "", 0, 0, progress, token, continuity: true), shortenPendingPart);
         }
         try
         {
@@ -104,21 +121,21 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 return await RunWithRemainingBudgetAsync();
             }
             catch (ScenePromptInterpretationException ex) when (
-                resumedFromPart > 0 &&
-                entry.State.NextPart == resumedFromPart &&
-                entry.State.ContinuityChecked == resumedContinuity &&
+                shot == null && resumedFromPart > 0 &&
+                checkpoint.NextPart == resumedFromPart &&
+                checkpoint.ContinuityChecked == resumedContinuity &&
                 !IsTimeoutFailure(ex))
             {
                 // A resumed checkpoint stalled on the exact same section with a semantic/validation error,
                 // meaning earlier checked sections likely staged conflicting state. Clear the poisoned checkpoint
                 // and retry cleanly from section 0 instead of looping forever.
                 logger?.LogWarning("Resumed scene checkpoint stalled at section {Section} with validation error; clearing checkpoint and retrying cleanly from start.", resumedFromPart + 1);
-                entry.State.Clear();
+                checkpoint.Clear();
                 progress?.Report(new("resuming", 1, 0, 0, "Earlier checked sections conflicted with this section. Restarting this shot cleanly."));
                 return await RunWithRemainingBudgetAsync();
             }
         }
-        catch (ScenePromptInterpretationException ex) when (entry.State.NextPart > 0)
+        catch (ScenePromptInterpretationException ex) when (shot == null && checkpoint.NextPart > 0)
         {
             throw new ScenePromptInterpretationException(ex.Message, model, prompt, ex.Attempts.Select(a => a with {
                 Issues = a.Issues.Select(i => i with { Suggestion = i.Suggestion +
@@ -152,7 +169,7 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
     public void Dispose() => _checkpoints.Dispose();
 
     private async Task<ScenePromptExtraction> InterpretPartAsync(SceneWorkspace workspace, string prompt, string model,
-        string previous, int number, int total, IProgress<ScenePromptProgress>? progress, CancellationToken ct, bool continuity = false)
+        string previous, int number, int total, IProgress<ScenePromptProgress>? progress, CancellationToken ct, bool continuity = false, ScenePromptCheckpoint? shot = null)
     {
         var instructions = """
             Interpret the CURRENT prompt section into compact JSON: entities, ordered changes, events, questions.
@@ -301,7 +318,35 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
         var messages = new List<object> { new { role = "system", content = instructions }, new { role = "user", content = context } };
         var validationRepairs = 0;
         var failures = new List<ScenePromptAttempt>();
+        const string coverageInstruction = """
+                        Review the entire CURRENT prompt clause by clause for missing ENTITIES and missing STATE CHANGES.
+                        Independently inventory the characters, physical objects and settings actually present in the source,
+                        then compare that inventory with known entities and this JSON. Look especially for objects that are
+                        missing entirely, not just returned entities with no changes. A prop mentioned only in an event or
+                        in a character's text-valued attribute still needs its own Object identity when present or handled.
+                        Account for unnamed/common-noun items, possession, tools, worn items, food, containers and vehicles.
+                        Resolve plural and possessive references: two characters drawing matching swords need two separate
+                        sword Objects and the appropriate held_by relationships. Reuse known IDs and Studio aliases;
+                        distinguish multiple instances from a shared design. Include the actual scene location.
+                        Do not turn negated, hypothetical or metaphorical objects or production instructions into present props.
+                        Preserve explicitly requested soundtrack as Music (other sounds as Audio), with style/playback state.
+                        Every event needs at least one declared or known participant, including music and sound events.
+                        Keep transient effects as descriptions unless they are continuing scene entities.
+                        Events do not store current state. Include every explicitly stated ability, health condition,
+                        location, possession and intermediate change, even if an event already mentions it.
+                        Preserve valid facts, events, questions and identity distinctions. Do not invent objects, appearance
+                        or consequences from unseen images. Cite evidenceSources for added facts and events.
+                        Return the complete corrected JSON; if nothing was missed, return the complete unchanged JSON.
+                        """;
         var coverageReviewed = false;
+        if (shot?.PendingCoverage is { } saved)
+        {
+            // Resume the required completeness check without repeating the valid
+            // extraction. Only typed facts are persisted, never the raw chat.
+            messages.Add(new { role = "assistant", content = JsonSerializer.Serialize(saved, Json) });
+            messages.Add(new { role = "user", content = coverageInstruction });
+            coverageReviewed = true;
+        }
         // A completeness pass may itself introduce an invalid relationship. It must not consume
         // the independent validation-repair budget. At most four model requests per interpretation.
         for (var attempt = 0; attempt < 4; attempt++)
@@ -331,7 +376,7 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                             num_ctx = 16384, num_predict = 3000 }
                     }, call.Token);
                     if (!response.IsSuccessStatusCode)
-                        throw new HttpRequestException($"Ollama could not interpret this prompt (HTTP {(int)response.StatusCode}). Choose an installed chat model that supports structured output.");
+                        throw new HttpRequestException($"Ollama could not interpret this prompt (HTTP {(int)response.StatusCode}). Choose an installed chat model that supports structured output.", null, response.StatusCode);
                     body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: call.Token);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new ScenePromptCallTimeoutException(); }
@@ -347,7 +392,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             ScenePromptExtraction? extraction = null;
             try
             {
-                extraction = DeserializeExtraction(content.GetString() ?? "");
+                var firstPass = DeserializeExtraction(content.GetString() ?? "");
+                extraction = firstPass;
                 extraction = compactContext.Resolve(extraction);
                 if (continuityReview != null) extraction = continuityReview.Attach(content.GetString() ?? "", extraction);
                 extraction = NormalizeExactReferences(compactContext.Resolve(sources.Restore(extraction)), workspace);
@@ -366,26 +412,8 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 {
                     coverageReviewed = true;
                     messages.Add(new { role = "assistant", content = content.GetString() ?? "" });
-                    messages.Add(new { role = "user", content = """
-                        Review the entire CURRENT prompt clause by clause for missing ENTITIES and missing STATE CHANGES.
-                        Independently inventory the characters, physical objects and settings actually present in the source,
-                        then compare that inventory with known entities and this JSON. Look especially for objects that are
-                        missing entirely, not just returned entities with no changes. A prop mentioned only in an event or
-                        in a character's text-valued attribute still needs its own Object identity when present or handled.
-                        Account for unnamed/common-noun items, possession, tools, worn items, food, containers and vehicles.
-                        Resolve plural and possessive references: two characters drawing matching swords need two separate
-                        sword Objects and the appropriate held_by relationships. Reuse known IDs and Studio aliases;
-                        distinguish multiple instances from a shared design. Include the actual scene location.
-                        Do not turn negated, hypothetical or metaphorical objects or production instructions into present props.
-                        Preserve explicitly requested soundtrack as Music (other sounds as Audio), with style/playback state.
-                        Every event needs at least one declared or known participant, including music and sound events.
-                        Keep transient effects as descriptions unless they are continuing scene entities.
-                        Events do not store current state. Include every explicitly stated ability, health condition,
-                        location, possession and intermediate change, even if an event already mentions it.
-                        Preserve valid facts, events, questions and identity distinctions. Do not invent objects, appearance
-                        or consequences from unseen images. Cite evidenceSources for added facts and events.
-                        Return the complete corrected JSON; if nothing was missed, return the complete unchanged JSON.
-                        """ });
+                    if (shot != null) shot.PendingCoverage = firstPass;
+                    messages.Add(new { role = "user", content = coverageInstruction });
                     continue;
                 }
                 return extraction;

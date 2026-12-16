@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Host.Services;
+using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.Extensions.Options;
 using Moq;
 
@@ -288,6 +289,76 @@ public sealed class ScenePromptPipelineTests
             ScenePromptPipeline.RunAsync(original, prompt + " Changed.", "test", new(), null, Interpret, default, checkpoint));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             ScenePromptPipeline.RunAsync(original, prompt, "another-model", new(), null, Interpret, default, checkpoint));
+    }
+
+    [Theory]
+    [InlineData(2, 0)] // First completeness pass.
+    [InlineData(4, 1)] // Second completeness pass.
+    [InlineData(5, 2)] // Final continuity check.
+    public async Task PlanRecovery_resumes_validated_work_in_a_new_interpreter(int failedCall, int checkedParts)
+    {
+        var handler = new InterruptedHandler(failedCall);
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(OllamaScenePromptInterpreter.ClientName)).Returns(() => new HttpClient(handler, false));
+        var workspace = Empty(); var prompt = new string('a', 300) + ". " + new string('b', 300) + ".";
+        var state = new SceneVideoState { Input = new("test", workspace.Id, prompt), PlanCheckpoint = new() };
+        var reporter = new ScenePromptProgressReporter(_ => {});
+        using (var first = new OllamaScenePromptInterpreter(factory.Object))
+        {
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => ((ISceneShotInterpreter)first)
+                .InterpretShotAsync(workspace, prompt, "test", reporter, state.PlanCheckpoint, false, default));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+        }
+        var serialized = JsonSerializer.Serialize(state);
+        Assert.DoesNotContain("provider-private", serialized);
+        var restored = JsonSerializer.Deserialize<SceneVideoState>(serialized)!.PlanCheckpoint!;
+        Assert.NotNull(restored);
+        Assert.Equal(checkedParts, restored.NextPart);
+        Assert.Equal(failedCall < 5, restored.PendingCoverage != null);
+        using var second = new OllamaScenePromptInterpreter(factory.Object);
+        var resumed = (ISceneShotInterpreter)second;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            resumed.InterpretShotAsync(workspace, prompt, "other", reporter, restored, false, default));
+        await resumed.InterpretShotAsync(workspace, prompt, "test", reporter, restored, true, default);
+        Assert.Equal(6, handler.Calls); // Exactly the normal five calls plus the interrupted one.
+        Assert.Equal(handler.Requests[failedCall - 1], handler.Requests[failedCall]);
+        Assert.Empty(workspace.History);
+    }
+
+    private sealed class InterruptedHandler(int failedCall) : HttpMessageHandler
+    {
+        public int Calls;
+        public List<int> Requests { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Requests.Add(json.RootElement.GetProperty("messages").GetArrayLength());
+            if (++Calls == failedCall)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("provider-private") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new {
+                content = """{"entities":[],"changes":[],"events":[],"questions":[],"factReviews":{},"ignored":"provider-private"}""" } }) };
+        }
+    }
+
+    [Fact]
+    public async Task PlanRecovery_reduces_only_the_pending_section_without_splitting_dialogue()
+    {
+        var prompt = new string('a', 340) + ". “Stay. Wait here.” " + new string('b', 150) + ". " + new string('c', 150) + ".";
+        var workspace = Empty();
+        var checkpoint = new ScenePromptCheckpoint();
+        await Assert.ThrowsAsync<TimeoutException>(() => ScenePromptPipeline.RunAsync(workspace, prompt, "test", new(),
+            null, (_, _, _, i, _, _) => i == 1 ? Task.FromResult(Nothing()) : throw new TimeoutException(), default, checkpoint));
+        var previous = checkpoint.NextPart;
+        var pending = checkpoint.Parts!.Count - previous;
+        var processed = new List<string>();
+        await ScenePromptPipeline.RunAsync(workspace, prompt, "test", new(), null, (_, part, _, _, _, _) =>
+        {
+            processed.Add(part.Text);
+            return Task.FromResult(Nothing());
+        }, default, checkpoint, shortenPendingPart: true);
+        Assert.True(processed.Count > pending);
+        Assert.DoesNotContain(processed, text => text.Contains(new string('a', 340)));
+        Assert.Contains(processed, text => text.Contains("“Stay. Wait here.”"));
     }
 
     [Fact]

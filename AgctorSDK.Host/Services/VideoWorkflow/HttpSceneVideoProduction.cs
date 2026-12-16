@@ -21,6 +21,10 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
         string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) =>
         Send<SceneVideoProject>(HttpMethod.Put, $"sequences/{Uri.EscapeDataString(runId)}/project",
             new { storyId, mode, name, projectId, replaceClipIndex, continuityMedia, keepLaterClips }, ct);
+    public Task<SceneVideoEvidence> FilmEvidenceAsync(string key, bool recheck, CancellationToken ct) =>
+        Send<SceneVideoEvidence>(HttpMethod.Get, $"jobs/{Uri.EscapeDataString(key)}/evidence?quality=true&shift={(recheck ? "true" : "false")}", null, ct);
+    public Task<bool> SelectTakeAsync(string key, string selected, CancellationToken ct) =>
+        Send<bool>(HttpMethod.Put, $"jobs/{Uri.EscapeDataString(key)}/selection", new { selected }, ct);
     public Task<SceneVideoEvidence> EvidenceAsync(string key, CancellationToken ct) =>
         Send<SceneVideoEvidence>(HttpMethod.Get, $"jobs/{Uri.EscapeDataString(key)}/evidence", null, ct);
     public Task<SceneVideoEvidence> EvidenceAsync(string key, bool recheck, CancellationToken ct) =>

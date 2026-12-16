@@ -31,7 +31,9 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     /// <summary>Optional AGCTOR scene-stage-3d run ID linked via IGraphBridge and Scene Memory.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PeerStage3DRunId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? DirectorMode = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? DirectorMode = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? FilmQuality = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? ReviewTakes = null);
 public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
@@ -66,6 +68,10 @@ public sealed class SceneVideoState
     public SceneWorkspace? ReviewWorkspace { get; set; }
     public int ReviewIndex { get; set; }
     public ScenePlanProblem? PlanProblem { get; set; }
+    public ScenePlanRecovery? PlanRecovery { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal ScenePromptCheckpoint? PlanCheckpoint { get; set; }
     public IReadOnlyList<SceneEntity> PlannedEntities { get; set; } = [];
     public bool AudioEnabled { get; set; }
     public bool SilenceAllAudio { get; set; }
@@ -147,6 +153,11 @@ public sealed class SceneVideoClip
     public SceneRenderProgress? Progress { get; set; }
     public ScenePlanDetails? PlanDetails { get; set; }
     public SceneContinuityReport? Continuity { get; set; }
+    public Dictionary<string, string> CrewBrief { get; set; } = [];
+    public List<FilmTake> Takes { get; set; } = [];
+    public int? RecommendedAttempt { get; set; }
+    public int? PendingTake { get; set; }
+    public FilmScan? Scan { get; set; }
     public SceneBoundaryObservation? Boundary { get; set; }
     public bool BoundaryBypass { get; set; }
     public string? TransitionCorrection { get; set; }
@@ -281,13 +292,15 @@ public sealed record ScenePlanDetails(IReadOnlyList<ScenePlanEntity> Participant
 public sealed record ScenePlanEntity(string Name, string Kind);
 public sealed record ScenePlanReference(string Name, string DesignId, IReadOnlyList<string> ImageIds, string? PortraitId);
 public sealed record SceneContinuityReport(string Status, string Summary, IReadOnlyList<string> Concerns,
-    SceneBoundaryState? Ending = null, string? TransitionStatus = null, string? Model = null);
+    SceneBoundaryState? Ending = null, string? TransitionStatus = null, string? Model = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, FilmFinding>? Findings = null);
 public sealed record SceneBoundaryFrames(IReadOnlyList<string> Frames, IReadOnlyList<double> Seconds)
 {
     public bool Valid() => Frames is { Count: 3 } && Seconds is { Count: 3 } &&
         Frames.All(f => !string.IsNullOrWhiteSpace(f) && f.Length <= 8_000_000) &&
         Seconds.All(t => double.IsFinite(t) && t >= 0) && Seconds[0] < Seconds[1] && Seconds[1] < Seconds[2];
 }
+public sealed record FilmDesign(string Label, string Image);
 public sealed record SceneVideoEvidence(IReadOnlyList<string> Frames, string? PreviousFrame = null, bool PreviousExpected = false,
     SceneBoundaryFrames? Opening = null, SceneBoundaryFrames? Ending = null, SceneBoundaryFrames? PreviousEnding = null, double? DurationSeconds = null,
     SceneMotionSummary? EndingMotion = null,
@@ -298,7 +311,8 @@ public sealed record SceneVideoEvidence(IReadOnlyList<string> Frames, string? Pr
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool NextExpected = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? NextOpening = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? NextOpeningCamera = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? Interior = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? Interior = null,
+    FilmScan? Scan = null, bool QualityEnabled = false, IReadOnlyList<FilmDesign>? Designs = null, int ExpectedDesigns = 0);
 public sealed record SceneAnchorEvidence(
     int Slot,
     double DurationSeconds,
@@ -326,6 +340,8 @@ public interface ISceneVideoProduction
     Task<SceneVideoProject> EnsureProjectAsync(string runId, string storyId, string mode, string name, CancellationToken ct,
         string? projectId = null, int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null);
     Task<SceneVideoEvidence> EvidenceAsync(string key, CancellationToken ct);
+    Task<SceneVideoEvidence> FilmEvidenceAsync(string key, bool recheck, CancellationToken ct) => EvidenceAsync(key, recheck, ct);
+    Task<bool> SelectTakeAsync(string key, string selected, CancellationToken ct) => Task.FromResult(false);
     /// <summary>Recheck shifts the ending samples inside the same window. The default repeats the unshifted read.</summary>
     Task<SceneVideoEvidence> EvidenceAsync(string key, bool recheck, CancellationToken ct) => EvidenceAsync(key, ct);
     Task<SceneVideoDelivery> FinishAsync(string runId, string projectId, IReadOnlyList<string> keys, CancellationToken ct,

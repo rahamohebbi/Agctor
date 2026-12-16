@@ -6,6 +6,16 @@ namespace AgctorSDK.Core.Workflows;
 /// </summary>
 public static class SceneVideoRoles
 {
+    public const string Design = "Production Designer";
+    public const string Color = "Colorist";
+    public const string Sound = "Sound Designer";
+    public const string Sync = "Dialogue Sync";
+    public const string Audience = "Audience Critic";
+    public const string Motion = "Motion Supervisor";
+    public const string Identity = "Identity Supervisor";
+    public const string Photography = "Director of Photography";
+    public const string Performance = "Performance Director";
+    public const string Selection = "Take Selector";
     public const string Director = "Director";
     public const string AudioEngineer = "Audio Engineer";
     public const string MusicComposer = "Music Composer";
@@ -21,7 +31,8 @@ public static class SceneVideoRoles
     /// <summary>Stable display/mailbox names for the fixed roster (run-scoped actors).</summary>
     public static readonly string[] Agents =
     [
-        Director, AudioEngineer, DialogueSupervisor, VoiceActor, Planner, Project, Memory, Render, VisualCritic, Editor
+        Director, AudioEngineer, DialogueSupervisor, VoiceActor, Planner, Project, Memory, Render, VisualCritic, Editor,
+        Motion, Identity, Photography, Performance, Selection, Design, Color, Sound, Sync, Audience
     ];
 
     public static readonly string[] DirectorTools = [];
@@ -94,6 +105,18 @@ public static class SceneVideoRoles
             "plan" or "plan-review" or "visual-revise" => Planner,
             "project" => Project,
             "critic" or "clip-cue-sync" => VisualCritic,
+            "design-plan" => Design,
+            "color-check" => Color,
+            "sound-design" => Sound,
+            "dialogue-sync" => Sync,
+            "audience-check" => Audience,
+            "edit-check" => Editor,
+            "motion-plan" => Motion,
+            "identity-plan" => Identity,
+            "camera-plan" => Photography,
+            "performance-plan" => Performance,
+            "take-select" => Selection,
+            "restore-take" => Project,
             "finish" => Editor,
             "prepare" or "commit" or "initialize" => Memory,
             "submit" or "poll" or "reset-render" => Render,

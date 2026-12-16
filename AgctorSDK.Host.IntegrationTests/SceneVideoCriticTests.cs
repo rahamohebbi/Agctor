@@ -7,6 +7,25 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneVideoCriticTests
 {
+    [Fact]
+    public async Task FilmQuality_validates_shared_review_and_separates_design_from_timed_frames()
+    {
+        var handler = new Handler(async request => {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = body.RootElement;
+            Assert.Equal(8, root.GetProperty("format").GetProperty("properties").GetProperty("findings").GetProperty("required").GetArrayLength());
+            var message = root.GetProperty("messages")[1];
+            Assert.Equal(new[] {"a","b","c","design"}, message.GetProperty("images").EnumerateArray().Select(x => x.GetString()));
+            Assert.Contains("outside the timeline",message.GetProperty("content").GetString());
+            return new(HttpStatusCode.OK) { Content = JsonContent(new {status="passed",summary="No breaks",concerns=Array.Empty<string>(),
+                findings = SceneFilmQuality.Axes.ToDictionary(axis => axis, axis => new { status="passed", note="Matches", at=(double?)null }) }) };
+        });
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).CheckAsync("Enter the room.",
+            new(["a","b","c"],QualityEnabled:true,Designs:[new("Lead", "design")],ExpectedDesigns:1),null,default);
+        Assert.Equal("passed",result.Status);
+        Assert.Equal("Matches",result.Findings!["identity"].Note);
+    }
+
     [Theory]
     [InlineData("passed", "[]", "uncertain")]
     [InlineData("passed", "[\"Unexpected sword\"]", "uncertain")]

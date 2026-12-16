@@ -754,6 +754,38 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Empty(renderer.Requests);
     }
 
+    [Fact]
+    public async Task FilmQuality_reopens_a_saved_take_after_restart_without_submitting_and_uses_fresh_retry_keys()
+    {
+        var run = await ProductionRun(review:false);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.Input = state.Input with { FilmQuality = true };
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "setup", "Ready");
+        async Task Review(string? choice = null)
+        {
+            if (choice != null) await runs.ReplyAsync(run.Id, run.Revision, new(run.Question!.Id, choice, null));
+            for (int i = 0; i < 30; i++) {
+                run = await ActorTick(run.Id);
+                if (run.Status == "waiting" || run.IsTerminal) break;
+            }
+            Assert.Equal("continuity",run.Question?.Kind);
+        }
+        critic.Status = "concerns";
+        await Review();
+        Assert.Equal(5, SceneVideoLoop.State(run).Clips[0].CrewBrief.Count);
+        Assert.Single(renderer.Requests);
+        await Review("regenerate");
+        Assert.Equal(2, SceneVideoLoop.State(run).Clips[0].Takes.Count);
+        await Review("use-take-1");
+        Assert.Equal(1, SceneVideoLoop.State(run).Clips[0].RenderAttempt);
+        Assert.Equal(2, renderer.Requests.Count);
+        await Review("regenerate");
+        Assert.Equal(3, SceneVideoLoop.State(run).Clips[0].RenderAttempt);
+        Assert.Equal(3, renderer.Requests.Count);
+    }
+
     private async Task<AgentRun> ProductionRun(bool review = true)
     {
         var run = await Create(review, seconds: 30);
@@ -1162,18 +1194,110 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         Assert.Empty(renderer.Requests);
     }
     [Fact]
-    public async Task Planning_deadline_saves_actionable_wait_before_actor_timeout()
+    public async Task PlanRecovery_deadline_defers_without_a_question_then_pauses_after_bounded_retries()
     {
         var run = await ProductionRun();
         for (var i = 0; i < 3; i++) run = await ActorTick(run.Id);
         options.CurrentValue.PlanCheckTimeoutSeconds = .05;
         interpreter.WaitForCancellation = true;
+        for (var retry = 1; retry <= 2; retry++)
+        {
+            run = await ActorTick(run.Id);
+            Assert.Equal("running", run.Status);
+            Assert.Null(run.Question);
+            var recovery = SceneVideoLoop.State(run).PlanRecovery!;
+            Assert.Equal(retry, recovery.Attempt);
+            Assert.Equal(2, recovery.Limit);
+            Assert.Equal(2, recovery.ClipNumber);
+            Assert.Equal("continuity", recovery.Step);
+            Assert.Equal(run.DueAt, recovery.RetryAt);
+            Assert.True(run.DueAt > DateTimeOffset.UtcNow);
+            Assert.Null(await runs.ClaimAsync(TimeSpan.FromMinutes(1), monitors: SceneVideoLoop.WaitMonitors));
+            MakeDue(run.Id);
+        }
         run = await ActorTick(run.Id);
         Assert.Equal("waiting", run.Status); Assert.Equal("plan-review", run.Phase);
         Assert.Contains("time limit", run.Question!.Prompt);
+        Assert.Contains("3 times", run.Question.Prompt);
         Assert.Equal("retry", run.Question.Choices[0].Id);
         Assert.True(run.Question.Choices[0].Recommended);
-        Assert.Equal(1, SceneVideoLoop.State(run).ReviewIndex); Assert.Empty(renderer.Requests);
+        Assert.Null(SceneVideoLoop.State(run).PlanRecovery);
+        Assert.Equal(1, SceneVideoLoop.State(run).ReviewIndex);
+        Assert.Null(await runs.ClaimAsync(TimeSpan.FromMinutes(1), monitors: SceneVideoLoop.WaitMonitors));
+        Assert.Empty(renderer.Requests);
+        interpreter.WaitForCancellation = false;
+        await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "retry", null));
+        await ActorTick(run.Id);
+        run = await ActorTick(run.Id);
+        Assert.Equal("review", run.Question!.Kind);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Theory]
+    [InlineData("section_timeout")]
+    [InlineData("continuity_timeout")]
+    [InlineData("preview_timeout")]
+    [InlineData("queue_timeout")]
+    [InlineData("transport")]
+    [InlineData("busy")]
+    public async Task PlanRecovery_resumes_only_the_failed_shot_and_keeps_review(string code)
+    {
+        var run = await ProductionRun();
+        for (var i = 0; i < 3; i++) run = await ActorTick(run.Id);
+        var first = JsonSerializer.Serialize(SceneVideoLoop.State(run).Clips[0]);
+        interpreter.NextError = code switch {
+            "busy" => new HttpRequestException("private", null, System.Net.HttpStatusCode.TooManyRequests),
+            "transport" => new HttpRequestException("private"),
+            _ => new ScenePromptInterpretationException("private", "test", "prompt",
+                [new(1, [ScenePromptDiagnostics.Issue("prompt", code, "$", "private")])])
+        };
+        run = await ActorTick(run.Id);
+        Assert.Null(run.Question);
+        Assert.NotNull(SceneVideoLoop.State(run).PlanRecovery);
+        Assert.DoesNotContain("private", run.Summary);
+        MakeDue(run.Id);
+        run = await ActorTick(run.Id); // Reopens the durable run store.
+        var saved = SceneVideoLoop.State(run);
+        Assert.Equal("review", run.Question!.Kind);
+        Assert.Equal(0, run.Failures);
+        Assert.Null(saved.PlanRecovery); Assert.Null(saved.PlanProblem);
+        Assert.Equal(first, JsonSerializer.Serialize(saved.Clips[0]));
+        Assert.Equal(2, interpreter.HistorySizes.Count);
+        Assert.Equal(0, interpreter.Resets);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task PlanRecovery_cancel_prevents_a_scheduled_retry()
+    {
+        var run = await ProductionRun();
+        for (var i = 0; i < 3; i++) run = await ActorTick(run.Id);
+        interpreter.NextError = new TimeoutException();
+        run = await ActorTick(run.Id);
+        Assert.NotNull(SceneVideoLoop.State(run).PlanRecovery);
+        await runs.CancelAsync(run.Id);
+        MakeDue(run.Id);
+        Assert.Null(await runs.ClaimAsync(TimeSpan.FromMinutes(1), monitors: SceneVideoLoop.WaitMonitors));
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PlanRecovery_never_retries_deterministic_or_mixed_failures(bool rejected)
+    {
+        var run = await ProductionRun();
+        for (var i = 0; i < 3; i++) run = await ActorTick(run.Id);
+        interpreter.NextError = rejected
+            ? new HttpRequestException("private", null, System.Net.HttpStatusCode.BadRequest)
+            : new ScenePromptInterpretationException("private", "test", "prompt",
+                [new(1, [ScenePromptDiagnostics.Issue("prompt", "section_timeout", "$", "private"),
+                    ScenePromptDiagnostics.Issue("prompt", "invalid_relationship", "$", "private")])]);
+        run = await ActorTick(run.Id);
+        Assert.Equal("planning-retry", run.Question!.Kind);
+        Assert.Null(SceneVideoLoop.State(run).PlanRecovery);
+        Assert.DoesNotContain("private", run.Question.Prompt);
+        Assert.Empty(renderer.Requests);
     }
     [Fact]
     public async Task Exhausted_semantic_repairs_pause_once_and_allow_revising_only_failed_shot()
@@ -3293,6 +3417,7 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             RequestedAnchorSlots.Add(filmSlot);
             return Task.FromResult(Anchors.TryGetValue(filmSlot, out var ev) ? ev : null);
         }
+        public Task<bool> SelectTakeAsync(string key, string selected, CancellationToken ct) => Task.FromResult(true);
         public Task<SceneVideoEvidence> EvidenceAsync(string key, CancellationToken ct) => Task.FromResult(new SceneVideoEvidence(["start", "middle", "end"], Opening: new(["o1", "o2", "o3"], [0, .5, 1]), Ending: new(["e1", "e2", "e3"], [13.5, 14.25, 14.95]), EndingMotion: EndingMotion));
         public Task<SceneVideoDelivery> FinishAsync(string run, string project, IReadOnlyList<string> keys, CancellationToken ct,
             int? replaceClipIndex = null, string? continuityMedia = null, bool? keepLaterClips = null) {

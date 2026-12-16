@@ -117,6 +117,7 @@ public sealed class SceneVideoTraceHandler(string category) : DelegatingHandler
                 _ when path.EndsWith("/matching-music-available") => ("Audio production", "Check matching music availability"),
                 _ when path.EndsWith("/narration-models") => ("Voice synthesis", "Check available narration voices"),
                 _ when path.EndsWith("/finish") => ("Film assembly", "Assemble approved film"),
+                _ when path.EndsWith("/selection") => ("Project storage", "Restore selected take"),
                 _ when path.EndsWith("/project") => ("Project storage", "Prepare story project"),
                 _ when path.Contains("/stories") => ("Story storage", request.Method == HttpMethod.Get ? "List stories" : "Prepare story memory"),
                 _ => ("Video rendering", request.Method == HttpMethod.Get ? "Check existing render" : "Submit approved clip")

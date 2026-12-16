@@ -23,17 +23,21 @@ internal sealed class ScenePromptCallTimeoutException : TimeoutException;
 
 internal sealed class ScenePromptCheckpoint
 {
-    internal string? Identity;
-    internal List<ScenePromptPart>? Parts;
-    internal SceneWorkspace? Staged;
-    internal readonly List<ScenePromptChange> Changes = [];
-    internal readonly List<ScenePromptEvent> Events = [];
-    internal readonly List<string> Questions = [];
-    internal string PreviousText = "";
-    internal int NextPart;
-    internal bool ContinuityChecked;
+    // A workflow can serialize this scratch state on a failed tick. It never writes
+    // into Scene Memory and is only reused with the same revision, text and model.
+    public string? Identity { get; set; }
+    public List<ScenePromptPart>? Parts { get; set; }
+    public SceneWorkspace? Staged { get; set; }
+    public List<ScenePromptChange> Changes { get; set; } = [];
+    public List<ScenePromptEvent> Events { get; set; } = [];
+    public List<string> Questions { get; set; } = [];
+    public string PreviousText { get; set; } = "";
+    public int NextPart { get; set; }
+    public bool ContinuityChecked { get; set; }
+    public ScenePromptExtraction? PendingCoverage { get; set; }
     internal void Clear()
     {
+        PendingCoverage = null;
         Identity = null;
         Parts = null;
         Staged = null;
@@ -87,7 +91,8 @@ internal static class ScenePromptPipeline
         ScenePromptRuntimeOptions options, IProgress<ScenePromptProgress>? progress,
         Func<SceneWorkspace, ScenePromptPart, string, int, int, CancellationToken, Task<ScenePromptExtraction>> interpret,
         CancellationToken ct, ScenePromptCheckpoint? checkpoint = null,
-        Func<SceneWorkspace, CancellationToken, Task<ScenePromptExtraction>>? checkContinuity = null)
+        Func<SceneWorkspace, CancellationToken, Task<ScenePromptExtraction>>? checkContinuity = null,
+        bool shortenPendingPart = false)
     {
         if (string.IsNullOrWhiteSpace(prompt)) throw new ArgumentException("Enter a scene prompt.");
         checkpoint ??= new();
@@ -108,6 +113,7 @@ internal static class ScenePromptPipeline
         {
             var smaller = Split(part.Text, Math.Max(160, part.Text.Length / 2), part.Start, part.Depth + 1);
             if (part.Depth >= 2 || smaller.Count <= 1 || parts.Count + smaller.Count - 1 > 40) return false;
+            checkpoint.PendingCoverage = null;
             parts.RemoveAt(index); parts.InsertRange(index, smaller);
             progress?.Report(new("splitting", index + 1, parts.Count, index,
                 reason + " Trying smaller sections; completed sections are kept."));
@@ -115,6 +121,10 @@ internal static class ScenePromptPipeline
         }
         try
         {
+            // A whole-shot timeout can interrupt a section before the per-call splitter runs.
+            // Never split a section that already has a validated first pass.
+            if (shortenPendingPart && index < parts.Count && checkpoint.PendingCoverage == null)
+                TrySplit(parts[index], "Resuming the interrupted section.");
             for (; index < parts.Count; index++)
             {
                 budget.Token.ThrowIfCancellationRequested();
@@ -124,7 +134,7 @@ internal static class ScenePromptPipeline
                 try { extraction = await interpret(staged, part, previousText, index + 1, parts.Count, budget.Token); }
                 catch (ScenePromptCallTimeoutException)
                 {
-                    if (TrySplit(part, "This section is taking too long.")) { index--; continue; }
+                    if (checkpoint.PendingCoverage == null && TrySplit(part, "This section is taking too long.")) { index--; continue; }
                     throw Failure(prompt, model, part, index, "section_timeout",
                         $"The selected model exceeded {Math.Clamp(options.CallTimeoutSeconds, 0.05, 600):0.##} seconds for this section, even at the available sentence boundaries. {index} sections completed; none were saved.");
                 }
@@ -142,6 +152,7 @@ internal static class ScenePromptPipeline
                         }).ToArray() }).ToArray());
                 }
                 budget.Token.ThrowIfCancellationRequested();
+                checkpoint.PendingCoverage = null;
                 if (parts.Count == 1) return extraction;
                 var next = ScenePromptReducer.Apply(staged, new(Guid.NewGuid().ToString("N"), ScenePromptReducer.Revision(staged),
                     part.Text, "", model, extraction), allowQuestions: true);

@@ -9,6 +9,9 @@ public static class SceneBoundaryGuidance
     public static string? Instruction(SceneVideoState state, SceneVideoClip clip)
     {
         var prompt = "";
+        if (state.Input?.FilmQuality == true && clip.CrewBrief.Count > 0)
+            prompt = "\nShot direction (defer to approved script, references and 3D choreography): " +
+                string.Join(" ", clip.CrewBrief.Values.Where(v => !string.IsNullOrWhiteSpace(v)));
         if (clip.Performance?.Emotion is { } mood)
         {
             var prior = state.Current > 0 ? state.Clips[state.Current - 1].Performance?.Emotion : null;

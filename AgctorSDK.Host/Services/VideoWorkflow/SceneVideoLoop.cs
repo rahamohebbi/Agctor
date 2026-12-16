@@ -22,6 +22,18 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         "visual-revise" => "Rewrite this clip’s visuals using the review feedback.",
         "reset-render" => "Retire the interrupted attempt while preserving saved clips.",
         "submit" => "Start the approved clip render.", "poll" => "Check the existing render’s progress.",
+        "design-plan" => "Arrange the approved set.",
+        "color-check" => "Check exposure and color changes.",
+        "sound-design" => "Match action and sound cues.",
+        "dialogue-sync" => "Check speech against visible mouth movement.",
+        "audience-check" => "Check clarity across the sequence.",
+        "edit-check" => "Check pacing and cuts.",
+        "motion-plan" => "Check paths and contacts.",
+        "identity-plan" => "Lock cast and set details.",
+        "camera-plan" => "Plan framing and light.",
+        "performance-plan" => "Coordinate reactions.",
+        "take-select" => "Compare saved takes.",
+        "restore-take" => "Restore the chosen take without rendering.",
         "critic" => "Review visual continuity.", "speech-intent" => "Identify the requested spoken language.",
         "clip-cue-sync" => "Locate visual lip-sync and sound cue timestamps.",
         "speech-check" => "Inspect the speech and language.", "narration-plan" => "Prepare narration for approval.",
@@ -161,14 +173,36 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
         catch (ScenePromptInterpretationException ex) when (run.Phase == "plan-review")
         {
-            log.LogWarning(ex, "Shot plan validation failed for {RunId}, clip {ClipNumber}", run.Id, state.ReviewIndex + 1);
+            ct.ThrowIfCancellationRequested();
             run.Failures++;
-            state.PlanProblem = ScenePlanProblem.From(state.ReviewIndex, ex);
-            summary = $"Clip {ClipFilmSlot(state, state.ReviewIndex) ?? state.ReviewIndex + 1}: {FailureReason(ex)}. {state.PlanProblem.Stage}. " +
-                string.Join(" ", state.PlanProblem.Issues) + " Checked shots and narration are preserved. Resume the failed check, start this shot’s planning over, or revise its instructions.";
-            // The interpreter already exhausted its bounded repairs/splitting. Repeating that
-            // entire cycle automatically with the same checkpoint is not recovery.
-            Ask(run, "planning-retry", summary, PlanningChoicesFor(run, state.PlanProblem));
+            var problem = state.PlanProblem = ScenePlanProblem.From(state.ReviewIndex, ex);
+            var slot = ClipFilmSlot(state, state.ReviewIndex) ?? state.ReviewIndex + 1;
+            var transient = problem.Code is "section_timeout" or "continuity_timeout" or "preview_timeout" or "queue_timeout" or "model_unavailable";
+            var limit = Math.Clamp(state.MaxAttempts, 1, 3) - 1;
+            log.LogWarning("Shot check interrupted for {RunId}, clip {Slot}, issue {Issue}, failure {Attempt}",
+                run.Id, slot, problem.Code ?? "validation", run.Failures);
+            if (transient && run.Failures <= limit && run.Reply == null)
+            {
+                var checkpoint = state.PlanCheckpoint;
+                var delay = run.Failures == 1 ? 5 : 20;
+                run.DueAt = DateTimeOffset.UtcNow.AddSeconds(delay);
+                var step = problem.Code == "continuity_timeout" || checkpoint?.Parts is { Count: > 0 } parts && checkpoint.NextPart == parts.Count
+                    ? "continuity" : checkpoint?.PendingCoverage != null ? "coverage"
+                    : problem.Code == "queue_timeout" ? "queue" : "section";
+                state.PlanRecovery = new(slot, run.Failures, limit, step, checkpoint?.NextPart ?? 0,
+                    checkpoint?.Parts?.Count ?? 0, run.DueAt);
+                summary = $"Clip {slot} · {problem.Issues[0]} Automatic retry {run.Failures} of {limit} in {delay}s. Checked work is saved.";
+            }
+            else
+            {
+                state.PlanRecovery = null;
+                var reason = problem.Code is "model_unavailable" or "model_rejected" ? problem.Issues[0] :
+                    transient ? "The scene check took too long and reached its time limit." :
+                    $"{FailureReason(ex)}. {string.Join(" ", problem.Issues)}";
+                var attempts = transient && limit > 0 ? $" Tried {run.Failures} times." : "";
+                summary = $"Clip {slot} · {reason}{attempts} Earlier shots and narration are saved.";
+                Ask(run, "planning-retry", summary, PlanningChoicesFor(run, problem), problem.Code);
+            }
         }
         catch (Exception ex)
         {
@@ -222,6 +256,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
 
     private static string ResolveSavedRetake(AgentRun run, SceneVideoState state)
     {
+        ClearPlanRecovery(state);
         state.ResolvingSavedRetake = true;
         run.Phase = "project";
         return $"Verifying the saved take for clip {state.Input.ReplaceClipIndex} without replanning the film.";
@@ -754,18 +789,25 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
         if (run.Phase == "plan-review")
         {
-            if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed.";
+            if (await UnchangedAsync(run, state, ct) == null)
+            {
+                ClearPlanRecovery(state);
+                return "Scene Memory changed.";
+            }
             var previewClip = state.Clips[state.ReviewIndex];
             var virtualWorkspace = state.ReviewWorkspace!;
             var scoped = SceneVideoMemoryScope.Select(virtualWorkspace, state, state.ReviewIndex);
-            var extraction = await InterpretPlanAsync(scoped, previewClip.Prompt, state.Model, ct);
+            var recovered = state.PlanRecovery;
+            var extraction = await InterpretPlanAsync(scoped, previewClip.Prompt, state, ct);
             if (extraction.Questions.Count > 0)
             {
+                ClearPlanRecovery(state);
                 Ask(run, "planning", string.Join("\n", extraction.Questions).Truncate(4000), [new("explain", "Clarify the plan")]);
                 run.Phase = "plan"; return "The plan needs clarification before rendering.";
             }
             CommitReviewedClip(run, state, virtualWorkspace, scoped, previewClip, extraction);
-            return "Preparing your plan for review. No video has been submitted.";
+            return recovered != null ? $"Clip {recovered.ClipNumber} recovered. Scene check complete." :
+                "Preparing your plan for review. No video has been submitted.";
         }
         if (run.Phase == "plan")
         {
@@ -821,6 +863,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             state.DialogueRepairAttempted = false;
             state.Clips = prompts.Select((p, i) => new SceneVideoClip { ShotId = $"{run.Id}-{i + 1}", Prompt = p,
                 DurationSeconds = durations[i], NativeSpeechVersion = 1 }).ToList();
+            ClearPlanRecovery(state);
             state.ReviewIndex = 0; state.ReviewWorkspace = state.ProductionEnabled ? workspace : null;
             state.PlannedEntities = [];
             run.Phase = state.ProductionEnabled ? (Dedicated(state) ? "narration-plan" : "plan-review") : "prepare";
@@ -832,13 +875,99 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         var label = $"Clip {state.Current + 1}/{state.Clips.Count}";
         switch (run.Phase)
         {
+            case "design-plan":
+            case "motion-plan":
+            case "identity-plan":
+            case "camera-plan":
+            case "performance-plan":
+            {
+                var phase = run.Phase;
+                var brief = SceneFilmQuality.Brief(phase, state, clip);
+                clip.CrewBrief[phase] = brief;
+                run.Phase = phase switch { "design-plan" => "motion-plan", "motion-plan" => "identity-plan", "identity-plan" => "camera-plan",
+                    "camera-plan" => "performance-plan", _ => "submit" };
+                return $"{label} · {DescribeStep(phase)}";
+            }
+            case "restore-take":
+            {
+                var selected = clip.Takes.Single(t => t.Attempt == clip.PendingTake);
+                var key = $"{run.Id}-{state.Current + 1}-{selected.Attempt}";
+                if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before selection.";
+                if (!await production!.SelectTakeAsync(RenderKey(run, state), key, ct))
+                    throw new InvalidOperationException("Could not restore the selected take.");
+                clip.PendingTake = null;
+                clip.RenderAttempt = selected.Attempt;
+                clip.ProviderJobId = selected.JobId;
+                clip.VideoUrl = selected.VideoUrl;
+                clip.LastFrameUrl = selected.LastFrameUrl;
+                clip.VideoPrompt = selected.VideoPrompt;
+                clip.ReplacesJobKey = selected.ReplacesJobKey;
+                clip.SpeechInstruction = selected.SpeechInstruction;
+                clip.Boundary = null; clip.Continuity = null; clip.VisualAccepted = false;
+                clip.SpeechDiagnosis = null; clip.AudioPreview = null; clip.AudioPreviewReview = null;
+                clip.ApprovedAudioVersion = null; clip.AudioDecision = null; clip.KeepOriginalAudio = false;
+                clip.Speech = null; clip.SpeechAccepted = false; clip.SpeechVerified = null;
+                clip.VisualCues = null; clip.TimelineCues = null; clip.TimelinePrepared = false;
+                clip.SpeechRechecks = clip.VisualRechecks = 0;
+                clip.TransitionCorrection = null;
+                run.Phase = "critic";
+                return $"{label} · Restored take {selected.Attempt}. Rechecking its picture and sound.";
+            }
+            case "color-check":
+                SceneFilmQuality.InspectCut(clip, "color");
+                run.Phase = "edit-check";
+                return $"{label} · Checked lighting and exposure changes.";
+            case "edit-check":
+                SceneFilmQuality.InspectCut(clip, "editing");
+                run.Phase = "audience-check";
+                return $"{label} · Checked holds and sudden changes against the edit.";
+            case "audience-check":
+                SceneFilmQuality.InspectStory(state, clip);
+                run.Phase = "take-select";
+                return $"{label} · Checked story progression against the preceding shot.";
+            case "sound-design":
+            case "dialogue-sync":
+            {
+                int i = clip.Takes.FindIndex(t => t.Attempt == clip.RenderAttempt);
+                if (i < 0) return ReviewChecks(run, state, label);
+                if (run.Phase == "sound-design") {
+                    var note = SceneFilmQuality.SoundDirection(clip);
+                    clip.Takes[i] = clip.Takes[i] with { SoundNote = note };
+                    if (!Dedicated(state) && state.SpeechReviewEnabled) {
+                        run.Phase = "dialogue-sync";
+                        return note ?? "No isolated action sound was identified.";
+                    }
+                } else {
+                    var note = SceneFilmQuality.SyncConcern(clip);
+                    clip.Takes[i] = clip.Takes[i] with { SyncNote = note };
+                    if (note != null) {
+                        clip.VisualAccepted = false;
+                        clip.RecommendedAttempt = SceneFilmQuality.Recommend(clip.Takes);
+                    }
+                }
+                return ReviewChecks(run, state, label);
+            }
+            case "take-select":
+            {
+                SceneFilmQuality.Assess(clip, clip.Scan);
+                clip.Scan = null;
+                if (clip.Takes.Count > 1 || state.Input.ReviewTakes == true) clip.VisualAccepted = false;
+                if (state.SpeechReviewEnabled) {
+                    run.Phase = "speech-check";
+                    return $"{label} · Compared {clip.Takes.Count} take(s). Checking dialogue.";
+                }
+                if (state.AudioEnabled) { run.Phase = "sound-design"; return "Checking action sounds."; }
+                return ReviewChecks(run, state, label);
+            }
             case "critic":
             {
                 clip.ChecksVersion = 1;
                 await SyncAndHydrateStage3DTruthAsync(run, state, ct);
                 SceneVideoEvidence? evidence = null;
                 try {
-                    evidence = clip.VisualRechecks > 0
+                    evidence = state.Input.FilmQuality == true
+                        ? (await production!.FilmEvidenceAsync(RenderKey(run, state), clip.VisualRechecks > 0, ct)) with { QualityEnabled = true }
+                        : clip.VisualRechecks > 0
                         ? await production!.EvidenceAsync(RenderKey(run, state), true, ct)
                         : await production!.EvidenceAsync(RenderKey(run, state), ct);
                     var previous = state.Current == 0 ? null : await production.EvidenceAsync(
@@ -881,6 +1010,14 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 clip.VisualAccepted = clip.Continuity.Status == "passed" && clip.Continuity.Concerns is { Count: 0 };
                 if (state.AudioEnabled)
                     await InspectVisualCuesAsync(run, state, clip, ct);
+                if (state.Input.FilmQuality == true) {
+                    if (evidence is { ExpectedDesigns: > 0 } && (evidence.Designs?.Count ?? 0) != evidence.ExpectedDesigns &&
+                        clip.Continuity.Findings is { } findings && findings.GetValueOrDefault("identity")?.Status != "concerns")
+                        findings["identity"] = new("uncertain", "A saved design reference could not be verified. Compare the subject manually.");
+                    clip.Scan = evidence?.Scan;
+                    run.Phase = "color-check";
+                    return $"{label} · Visual evidence saved for take selection.";
+                }
                 if (state.SpeechReviewEnabled) {
                     run.Phase = "speech-check";
                     return "Visual inspection is saved. Checking speech independently before asking for review.";
@@ -896,6 +1033,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                     clip.Speech = null;
                     run.DueAt = DateTimeOffset.UtcNow.AddSeconds(3);
                     return "Retrying speech inspection on the same take.";
+                }
+                if (state.Input.FilmQuality == true && state.AudioEnabled && clip.Takes.Count > 0) {
+                    run.Phase = "sound-design"; return "Checking action sounds and speech timing.";
                 }
                 return ReviewChecks(run, state, label);
             }
@@ -1029,6 +1169,10 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 if (renderWorkspace.Prompts?.FirstOrDefault(p => p.Id == clip.ShotId) is { } renderShot)
                     clip.Performance = ScenePerformance.At(renderWorkspace, renderShot);
                 await SyncAndHydrateStage3DTruthAsync(run, state, ct);
+                if (state.Input.FilmQuality == true && state.ProductionEnabled && !clip.CrewBrief.ContainsKey("performance-plan")) {
+                    run.Phase = "design-plan";
+                    return $"{label} · Checking stage, cast, camera and performance before rendering.";
+                }
                 var job = await renderer.EnsureAsync(RenderKey(run, state), new(run.Id, run.WorkspaceId, clip.ShotId,
                     state.Current + 1, state.Clips.Count, clip.DurationSeconds, SceneNativeSpeech.RenderPrompt(state, clip),
                     state.Current > 0 ? state.Clips[state.Current - 1].LastFrameUrl : null,
@@ -1396,6 +1540,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             new("accept", state.SpeechReviewEnabled ? "Keep visuals · review audio next" : "Keep these visuals") };
         if (state.SpeechReviewEnabled || state.AudioEnabled)
             choices.Add(new("accept-skip-audio", "Keep visuals · skip audio"));
+        if (state.Input.FilmQuality == true && state.ProjectId != null)
+            foreach (var take in clip.Takes.Where(t => t.Attempt != clip.RenderAttempt && !string.IsNullOrWhiteSpace(t.JobId)))
+                choices.Add(new($"use-take-{take.Attempt}", $"Restore take {take.Attempt} · no new render"));
         if (clip.VisualRetries < 2 && state.Retake == null)
             choices.Add(new("improve-visuals", "Improve visuals using this review · regenerate clip"));
         choices.Add(new("recheck", "Check the transition again · no new render"));
@@ -1962,7 +2109,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             if (reply.Choice == "continue-plan") {
                 var virtualWorkspace = state.ReviewWorkspace!;
                 var scoped = SceneVideoMemoryScope.Select(virtualWorkspace, state, state.ReviewIndex);
-                await interpreter.ResetAsync(scoped, failed.Prompt, state.Model, ct);
+                if (state.PlanCheckpoint == null) await interpreter.ResetAsync(scoped, failed.Prompt, state.Model, ct);
                 var namedParticipants = scoped.Entities
                     .Where(e => SceneVideoPromptBuilder.NamesEntity(failed.Prompt, e))
                     .Take(20)
@@ -1981,10 +2128,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 var scoped = SceneVideoMemoryScope.Select(state.ReviewWorkspace!, state, state.ReviewIndex);
                 var stalledSemanticRetry = reply.Choice == "retry"
                     && run.Failures >= 2
-                    && state.PlanProblem != null
+                    && state.PlanProblem is { Code: null }
                     && !state.PlanProblem.Issues.Any(i => i.Contains("time limit", StringComparison.OrdinalIgnoreCase));
                 if (reply.Choice != "retry" || stalledSemanticRetry)
-                    await interpreter.ResetAsync(scoped, failed.Prompt, state.Model, ct);
+                {
+                    if (state.PlanCheckpoint == null) await interpreter.ResetAsync(scoped, failed.Prompt, state.Model, ct);
+                    ClearPlanRecovery(state);
+                }
                 if (reply.Choice == "revise-shot") {
                     failed.Prompt = reply.Text!.Trim(); failed.Preview = null; failed.PlanDetails = null;
                     state.PlanReviewed = false;
@@ -2247,7 +2397,16 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
                 } else throw new InvalidOperationException("Choose how to continue from the saved ending.");
                 run.Phase = "prepare"; break;
             case "continuity":
-                if (reply.Choice == "recheck") { run.Phase = "critic"; break; }
+                if (state.Input.FilmQuality == true && reply.Choice?.StartsWith("use-take-", StringComparison.Ordinal) == true) {
+                    var target = state.Clips[state.Current];
+                    var saved = target.Takes.Single(t => t.Attempt != target.RenderAttempt && reply.Choice == $"use-take-{t.Attempt}");
+                    target.PendingTake = saved.Attempt;
+                    run.Phase = "restore-take"; break;
+                }
+                if (reply.Choice == "recheck") {
+                    if (state.Input.FilmQuality == true) state.Clips[state.Current].VisualRechecks++;
+                    run.Phase = "critic"; break;
+                }
                 if (reply.Choice == "improve-visuals" && state.Retake == null) {
                     var target = state.Clips[state.Current];
                     if (target.VisualRetries >= 2) throw new InvalidOperationException("Visual correction limit reached.");
@@ -2449,8 +2608,18 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             Events = extraction.Events?.Select(e => e with { Participants = e.Participants.Select(Id).ToArray() }).ToArray()
         };
     }
-    private async Task<ScenePromptExtraction> InterpretPlanAsync(SceneWorkspace workspace, string prompt, string model, CancellationToken ct)
+    private static void ClearPlanRecovery(SceneVideoState state)
     {
+        state.PlanRecovery = null;
+        state.PlanProblem = null;
+        state.PlanCheckpoint = null;
+    }
+
+    private async Task<ScenePromptExtraction> InterpretPlanAsync(SceneWorkspace workspace, string prompt, SceneVideoState state, CancellationToken ct)
+    {
+        var model = state.Model;
+        if (state.PlanCheckpoint?.Identity is { } id && id != ScenePromptCheckpoint.Key(workspace, prompt, model))
+            state.PlanCheckpoint = null; // New runtime model or scope. Never mix partial results.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var seconds = options.CurrentValue.PlanCheckTimeoutSeconds;
         deadline.CancelAfter(TimeSpan.FromSeconds(double.IsFinite(seconds) ? Math.Clamp(seconds, .05, 540) : 420));
@@ -2461,10 +2630,24 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             lastStage = p.Stage; updates.Writer.TryWrite(p);
         });
         var recording = RecordProgressAsync();
-        try { return await interpreter.InterpretAsync(workspace, prompt, model, reporter, deadline.Token); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
-            throw new ScenePromptInterpretationException("The shot check reached its workflow deadline.", model, prompt,
-                [new(1, [ScenePromptDiagnostics.Issue(prompt, "preview_timeout", "$", "The shot check took too long. No shot was committed.")])]);
+        try
+        {
+            if (interpreter is ISceneShotInterpreter resumable)
+                return await resumable.InterpretShotAsync(workspace, prompt, model, reporter, state.PlanCheckpoint ??= new(),
+                    state.PlanRecovery != null && state.PlanProblem?.Code == "preview_timeout", deadline.Token);
+            return await interpreter.InterpretAsync(workspace, prompt, model, reporter, deadline.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or TimeoutException or HttpRequestException)
+        {
+            var code = ex switch {
+                HttpRequestException http when http.StatusCode == null || (int)http.StatusCode is 408 or 429 or 500 or 502 or 503 or 504 => "model_unavailable",
+                HttpRequestException => "model_rejected",
+                _ when lastStage == "continuity" => "continuity_timeout",
+                _ when lastStage == "waiting" => "queue_timeout",
+                _ => "preview_timeout"
+            };
+            throw new ScenePromptInterpretationException("Shot check interrupted.", model, prompt,
+                [new(1, [ScenePromptDiagnostics.Issue(prompt, code, code == "continuity_timeout" ? "continuity" : "$", "No shot was committed.")])]);
         }
         finally { updates.Writer.TryComplete(); await recording; }
         async Task RecordProgressAsync() {
@@ -2484,7 +2667,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             $"Clip {storyClipNumber}", state.Model, extraction, "Video sequence", previewClip.DurationSeconds);
         SceneVideoMemoryScope.Validate(virtualWorkspace, scoped, preview);
         virtualWorkspace = ScenePromptReducer.Apply(virtualWorkspace, preview);
-        previewClip.Preview = preview; state.PlanProblem = null;
+        previewClip.Preview = preview; ClearPlanRecovery(state);
         var participants = SceneVideoPromptBuilder.Participants(virtualWorkspace, previewClip.ShotId);
         previewClip.PlanDetails = new(participants.Select(e => new ScenePlanEntity(e.Name, e.Kind)).ToArray(),
             participants.Where(e => e.Studio != null).Select(e => new ScenePlanReference(e.Studio!.DisplayName, e.Studio.AssetId,
@@ -2502,22 +2685,20 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     private static IReadOnlyList<AgentChoice> PlanningChoicesFor(AgentRun run, ScenePlanProblem? problem)
     {
         var isTimeout = problem?.Issues.Any(i => i.Contains("time limit", StringComparison.OrdinalIgnoreCase)) == true;
-        var recommendContinue = !isTimeout || run.Failures >= 2;
+        var recommendContinue = !isTimeout && problem?.Code == null;
         var continueChoice = new AgentChoice(
             "continue-plan",
             "Continue to video review · keep basic cast links",
             Recommended: recommendContinue ? true : null,
             RecommendationReason: recommendContinue
-                ? (isTimeout
-                    ? "Recommended after repeated timeouts so you can advance with your cast and reference images linked."
-                    : "Recommended because the local model exhausted repairs on this shot; keeps all named cast and reference images linked.")
+                ? "The model exhausted its repairs. This keeps named cast links and skips the full scene check."
                 : null);
         var retryChoice = new AgentChoice(
             "retry",
             RetryCheckLabel,
             Recommended: !recommendContinue ? true : null,
             RecommendationReason: !recommendContinue
-                ? "Recommended first — checked sections are saved so resuming avoids redoing completed work."
+                ? "Resume the full scene check without discarding checked work."
                 : null);
         var rest = new AgentChoice[]
         {
@@ -2580,6 +2761,11 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
 
     private static void ResetRender(SceneVideoClip clip)
     {
+        // Selecting an earlier attempt must never recycle another render's idempotency key.
+        if (clip.Takes.Count > 0)
+            clip.RenderAttempt = Math.Max(clip.RenderAttempt, clip.Takes.Max(t => t.Attempt) + 1);
+        clip.CrewBrief.Clear(); clip.Scan = null; clip.RecommendedAttempt = null;
+        clip.VisualCues = null; clip.TimelineCues = null;
         clip.VisualRechecks = clip.SpeechRechecks = 0;
         clip.TimelinePrepared = false;
         clip.Boundary = null;
