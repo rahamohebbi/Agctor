@@ -19,13 +19,31 @@ Use **Ask only** for a read-only conversation, or choose **Edit** or a test suit
 
 **Recent chats** groups the latest 100 runs into threads. Opening a thread restores its project list and up to 30 turns. AGCTOR considers the last six turns when assembling model context, skipping turns that used any project no longer attached. This context can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
 
+## Edit or retry a message
+
+Use the pencil beside your message to edit it in place. Press Enter or **Save & retry** to replace its reply. Shift + Enter adds a line and Escape cancels the edit. Use the circular arrow to retry without editing. Hover over older messages to reveal the controls.
+
+A retry uses the original projects, model, mode and photos, and reads the current project files. It refreshes that turn’s activity and keeps later replies unchanged. Retry a later reply separately if you want it to use the updated context. Unmerged proposals ask for confirmation before replacement. For merged changes, use **Revert** first or send a follow-up.
+
+## Check context usage
+
+Click the ring beside **Send** to see the last model request in this chat. The bar splits the configured context window into input, generated output and free space. Each agent gets a separate window. The meter uses Ollama’s reported token counts when available. An ≈ marks an estimate. If no counts are available for a chat, the ring shows the retained chat text and draft instead.
+
+**Next message** estimates the text of your draft and the eligible history from the last six turns. It excludes source excerpts, instructions and images. Text estimates use roughly four UTF-8 bytes per token and can vary by model and language. Changing projects updates this estimate without sending anything to Ollama.
+
 ## Share screenshots and photos
 
 Use **Add photo**, drop files onto the conversation, or paste an image with Ctrl+V or ⌘V. Click a thumbnail to enlarge it or use × to remove it. Attach up to four JPG, PNG or WebP images per message, up to 20 MB each. The browser prepares each image locally, limiting it to 1920 pixels on its longest side and 2 MB. Sending a photo without text asks for a description.
 
 Choose a model marked **Vision** on the selected Ollama server. AGCTOR checks the model's advertised capabilities when you attach a photo or switch models, and again before starting work. If it cannot confirm vision support, change models or remove the photos to send. Use **Auto**, **Ask only** or **Edit**. Test-only commands do not take images.
 
-The selected Ollama server receives the prepared images during that turn. AGCTOR stores them in the local coding database without encryption. Expand the photo count on the message to see them again. Later messages can include previous answers in their context. Reattach an image if you want the model to inspect it again.
+The **Tech Lead** coordinates the coding agents. When you attach images, **Vision** inspects them together on the selected Ollama server before code search. It receives your goal and the images. It sends its observations and search terms back to the Tech Lead. The other agents use that report for this turn without resending the images. Open **Vision report to Tech Lead** in the reply to check what Vision saw. Text-only messages skip Vision.
+
+AGCTOR stores the images and report with the message in the local coding database without encryption. Expand the photo count on the message to see the images again. Later messages can include previous answers in their context. Reattach an image if you want Vision to inspect it again.
+
+## Follow a turn
+
+The activity button beside **Graph** shows the current agent, task and elapsed time. Select it to see live progress and the steps already completed. When the turn finishes, the button collapses to **Activity**. Reopen it for a timeline of Tech Lead handoffs, model calls, results, the Vision report and source excerpts when available. Active time adds up completed agent work and excludes time waiting for your approval. The summary uses recorded events and makes no additional model calls.
 
 ## Arrange the agent graph
 
@@ -35,11 +53,15 @@ Drag an agent card to move it, or focus it with Tab and use the arrow keys. Hold
 
 ## Review edits and run checks
 
-A proposed change stays in the workspace database while you ask follow-up questions. Expand its diff before deciding what to do.
+In **Auto**, reply “Go ahead and make those changes” to turn a discussion into a concrete proposal. **Edit** goes directly to planning. **Ask only** stays read-only.
 
-- **Merge into project** writes the proposed edits to the working files after checking their original hashes. It does not create a Git commit or merge branches.
+The **File Editor** reads each target from the project and prepares one file at a time. While Ollama is streaming, the compact preview shows the latest lines being matched or written. Expand a finished file to inspect its diff, or collapse the preview to keep reading the chat. Servers that return a single response show the completed diff. Reloading the page reconnects to the active draft.
+
+Only validated changes enter the proposal. The live preview stays in memory and the working files stay untouched until approval. A proposed change stays in the workspace database while you ask follow-up questions.
+
+- **Merge into project** creates, edits and deletes files after checking the whole batch against the original content. The dashboard lists deletions for confirmation. Merge does not create a Git commit or merge branches.
 - **Ignore** closes a proposal without applying it.
-- **Revert** restores the previous text and removes files created by that change. It checks all affected files first and refuses if they have changed since the merge. Empty directories can remain.
+- **Revert** restores edited and deleted files and removes files created by that change. It checks all affected paths first and refuses if any changed or a deleted file was recreated. Empty directories can remain.
 
 Tests run in one project at a time. In a multi-project chat, click a project name to move the **Tests** label to that project. A **New** project stays first until you merge its creation or detach it. Tests run against the files currently on disk, so merge a draft first to test it. Review the proposed command and approve it only for a trusted project. If AGCTOR cannot identify a matching suite, it reports that in chat. **All tests** uses the project's detected default command. Separate suite detection uses these conventions.
 
@@ -79,6 +101,6 @@ The coding API accepts same-origin local requests with the X-Agctor-Coding heade
 - The worker uses AGCTOR in-memory mailboxes. SQLite checkpoints each turn. A browser refresh does not cancel work. Concurrent runs with the same primary project are rejected.
 - A scan reads supported UTF-8 text files up to 256 KiB each, with a limit of 8,000 files or 24 million characters. The UI marks a partial index. The last workspace's content hashes and sparse vectors stay in memory. Refreshes reread content to detect edits and reuse unchanged vectors.
 - Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. With embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
-- Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Large edits may need a smaller task. Existing files use unique literal replacements. File deletion and renaming are unsupported.
+- Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Plans can touch up to 12 supported source files. Existing files use unique literal replacements. Large edits may need a smaller task. Directory deletion and native renames are unsupported.
 - Validation checks patch consistency and parses C#, JSON and selected XML files. Other formats receive text checks only. Successful syntax checks do not establish that a project builds.
 - The runner detects a root-level .NET, npm (Unix), Go, Rust or Python project, then offers a fixed test command with a three-minute deadline. The command executes on the host with the user's permissions, without a sandbox. A successful process exit does not guarantee that the runner discovered tests. Files are replaced individually. Keep version control or a backup for recovery from interrupted writes.

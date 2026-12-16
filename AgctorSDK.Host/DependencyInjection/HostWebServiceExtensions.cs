@@ -90,6 +90,7 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.Coding.CodingWorkspace>();
         services.AddSingleton<Services.Coding.CodingRetrieval>();
         services.AddSingleton<Services.Coding.ICodingModel, Services.Coding.CodingModel>();
+        services.AddSingleton<Services.Coding.CodingFileAgent>();
         services.AddSingleton<Services.Coding.CodingFlow>();
         services.AddHostedService<Services.Coding.CodingWorker>();
         services.AddSingleton<Services.VideoWorkflow.SceneVideoLoop>();

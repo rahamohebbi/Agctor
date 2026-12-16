@@ -14,7 +14,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
     {
         public override async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
         {
-            if (envelope.Payload is not Turn turn || turn.Lease.Run.Phase != ActorType)
+            if (envelope.Payload is not Turn turn || CodingFileAgent.Mailbox(turn.Lease.Run.Phase) != ActorType)
                 throw new ArgumentException("Incorrect coding mailbox.");
             using var work = CancellationTokenSource.CreateLinkedTokenSource(turn.Cancellation, cancellationToken);
             await flow.StepAsync(turn.Lease, work.Token);
@@ -27,7 +27,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
         if (!workspace.HasDatabase) await workspace.Signal.WaitAsync(stoppingToken);
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>(), stoppingToken);
-        foreach (var role in CodingFlow.Stages)
+        foreach (var role in CodingFlow.Stages.Select(CodingFileAgent.Mailbox).Distinct())
             await runtime.RegisterActorAsync(new Specialist(role, flow), stoppingToken);
 
         // Serialize model calls to bound GPU memory even when multiple projects are queued.
@@ -42,8 +42,14 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
                     await workspace.Signal.WaitAsync(TimeSpan.FromSeconds(20), stoppingToken);
                     continue;
                 }
+                // A photo turn queued by an earlier host has no Vision checkpoint yet.
+                var run = lease.Run;
+                if (run.Phase is "Index" or "Discuss" or "Plan" or "Code" &&
+                    run.State.TryGetProperty("photoCount", out var count) && count.GetInt32() > 0 &&
+                    !run.State.TryGetProperty("vision", out _))
+                    run.Phase = "Vision";
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                var task = runtime.SendMessageAsync<string>("coding-" + lease.Run.Phase, new Turn(lease, step.Token),
+                var task = runtime.SendMessageAsync<string>("coding-" + CodingFileAgent.Mailbox(lease.Run.Phase), new Turn(lease, step.Token),
                     TimeSpan.FromMinutes(6), cancellationToken: step.Token);
                 try
                 {

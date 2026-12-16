@@ -38,6 +38,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
               seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL,
               agent TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS agent_run_event_lookup ON agent_run_events(run_id,seq);
+            CREATE INDEX IF NOT EXISTS agent_run_restart ON agent_run_events(run_id,seq) WHERE kind='restarted';
             CREATE TABLE IF NOT EXISTS agent_run_active_calls (
               run_id TEXT NOT NULL, exchange_id TEXT NOT NULL, lease TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL,
               PRIMARY KEY(run_id,exchange_id));
@@ -87,6 +88,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             if (existing.RequestHash != run.RequestHash) throw new InvalidOperationException("This request ID was already used for different inputs.");
             return Task.FromResult(existing);
         }
+        EnsureCodingThreadIdle(db, tx, run);
         using var cmd = Command(db, tx, """
             INSERT INTO agent_runs(id,request_id,request_hash,workspace,scenario,status,revision,due,body)
             VALUES($id,$request,$hash,$workspace,$scenario,$status,0,$due,$body)
@@ -102,8 +104,8 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
                 ("$run", run.Id), ("$i", i), ("$data", attachments[i]));
             insert.ExecuteNonQuery();
         }
-        Event(db, tx, run.Id, "Director", "queued", run.Summary,
-            run.Workflow == "coding" ? new("Human", "Director", run.Phase, run.Id, "human", Operation: "Message") : null);
+        Event(db, tx, run.Id, run.Coordinator, "queued", run.Summary,
+            run.Workflow == "coding" ? new("Human", run.Coordinator, run.Phase, run.Id, "human", Operation: "Message") : null);
         tx.Commit();
         return Task.FromResult(run);
     }
@@ -192,7 +194,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         using (var clear = Command(db, tx, "DELETE FROM agent_run_active_calls WHERE run_id=$id", ("$id", run.Id))) clear.ExecuteNonQuery();
         if (kind != "observation" || changed || route != null) Event(db, tx, run.Id, agent, kind, message, route);
         if (kind != "observation" && run.Question != null && run.Status == "waiting")
-            Event(db, tx, run.Id, "Director", "question", run.Question.Prompt, new("Director", "Human", run.Phase, route?.ExchangeId ?? Guid.NewGuid().ToString("N")));
+            Event(db, tx, run.Id, run.Coordinator, "question", run.Question.Prompt, new(run.Coordinator, "Human", run.Phase, route?.ExchangeId ?? Guid.NewGuid().ToString("N")));
         tx.Commit(); return Task.CompletedTask;
     }
     public Task ActivityAsync(AgentRunLease lease, string agent, string message, CancellationToken ct = default, AgentMessageRoute? route = null)
@@ -224,9 +226,53 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             (!run.Question.AllowFreeText && !string.IsNullOrWhiteSpace(reply.Text)))
             throw new ArgumentException("Choose an offered answer or enter up to 4,000 characters.");
         run.Reply = reply; run.Status = "queued"; run.Revision++; run.DueAt = DateTimeOffset.UtcNow;
-        run.UpdatedAt = DateTimeOffset.UtcNow; run.Summary = "Answer received. The director will resume the task.";
-        WriteInteractive(db, tx, run); Event(db, tx, id, "Human", "answered", run.Summary, new("Human", "Director", run.Phase, reply.QuestionId)); tx.Commit(); return Task.FromResult(run);
+        run.UpdatedAt = DateTimeOffset.UtcNow; run.Summary = run.Workflow == "coding"
+            ? $"Answer received. {run.Coordinator} will resume the task."
+            : "Answer received. The director will resume the task.";
+        WriteInteractive(db, tx, run); Event(db, tx, id, "Human", "answered", run.Summary, new("Human", run.Coordinator, run.Phase, reply.QuestionId)); tx.Commit(); return Task.FromResult(run);
     }
+    // Two turns can have different primary projects. The workspace index alone cannot
+    // prevent a retry in another tab from overlapping a follow-up in the same chat.
+    private static void EnsureCodingThreadIdle(SqliteConnection db, SqliteTransaction tx, AgentRun run)
+    {
+        if (run.Workflow != "coding") return;
+        var thread = run.State.ValueKind == JsonValueKind.Object && run.State.TryGetProperty("threadId", out var value)
+            ? value.GetString() : null;
+        using var cmd = Command(db, tx, """
+            SELECT 1 FROM agent_runs WHERE scenario='coding' AND status IN ('queued','running','waiting')
+            AND coalesce(json_extract(body,'$.state.threadId'),id)=$thread LIMIT 1
+            """, ("$thread", thread ?? run.Id));
+        if (cmd.ExecuteScalar() != null)
+            throw new InvalidOperationException("Finish or stop the active message in this chat first.");
+    }
+
+    // A retry keeps the original creation key, attachments and parent links. Advance the
+    // revision even for the queued snapshot so stale replies and old leases cannot win.
+    public AgentRun Restart(string id, long revision, string phase, JsonElement state, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var previous = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
+        if (previous.Workflow != "coding" || !previous.IsTerminal || previous.Revision != revision)
+            throw new InvalidOperationException("This message has changed. Reopen the chat before retrying.");
+        EnsureCodingThreadIdle(db, tx, previous);
+        var run = new AgentRun
+        {
+            Id = previous.Id, CreatedAt = previous.CreatedAt, RequestId = previous.RequestId,
+            RequestHash = previous.RequestHash, WorkspaceId = previous.WorkspaceId,
+            Workflow = previous.Workflow, ScenarioId = previous.ScenarioId,
+            Phase = phase, State = state, Revision = revision + 1, Summary = "Queued for the coding agent."
+        };
+        try { WriteInteractive(db, tx, run); }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        { throw new InvalidOperationException("Another task is still active in this project."); }
+        Event(db, tx, id, run.Coordinator, "restarted", run.Summary,
+            new("Human", run.Coordinator, phase, Guid.NewGuid().ToString("N"), "human", Operation: "Message"));
+        tx.Commit();
+        return run;
+    }
+
     // Resume an already completed proposal only after an explicit, revision-checked decision.
     public AgentRun ResumeCompleted(string id, long revision, string phase, string summary)
     {
@@ -235,6 +281,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         var run = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
         if (run.Status != "completed" || run.Revision != revision)
             throw new InvalidOperationException("This proposal has changed. Refresh the conversation.");
+        EnsureCodingThreadIdle(db, tx, run);
         run.Phase = phase;
         run.Status = "queued";
         run.Revision++;
@@ -243,7 +290,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         try { WriteInteractive(db, tx, run); }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
         { throw new InvalidOperationException("Another task is still active in this project."); }
-        Event(db, tx, id, "Human", "decision", summary, new("Human", "Director", phase, Guid.NewGuid().ToString("N"), "human", Operation: phase));
+        Event(db, tx, id, "Human", "decision", summary, new("Human", run.Coordinator, phase, Guid.NewGuid().ToString("N"), "human", Operation: phase));
         tx.Commit();
         return run;
     }
@@ -256,7 +303,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         {
             run.Status = "cancelled"; run.Question = null; run.Revision++; run.UpdatedAt = DateTimeOffset.UtcNow;
             run.Summary = run.Workflow == "coding" ? "Run cancelled. Any files already saved remain on disk." : "Run cancelled. Already submitted provider jobs may still finish; no further clips will be submitted.";
-            WriteInteractive(db, tx, run); Event(db, tx, id, "Director", "cancelled", run.Summary);
+            WriteInteractive(db, tx, run); Event(db, tx, id, run.Coordinator, "cancelled", run.Summary);
         }
         tx.Commit(); return Task.FromResult(run);
     }
@@ -275,7 +322,8 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             WITH connections AS (
               SELECT MAX(r.event_seq) AS seq, COUNT(*) AS total
               FROM agent_run_event_routes r JOIN agent_run_events e ON e.seq=r.event_seq
-              WHERE e.run_id=$id
+              WHERE e.run_id=$id AND e.seq >= coalesce(
+                (SELECT max(seq) FROM agent_run_events WHERE run_id=$id AND kind='restarted'),0)
               GROUP BY json_extract(r.body,'$.from'),json_extract(r.body,'$.to'),json_extract(r.body,'$.operation'))
             SELECT r.body,e.at,c.total FROM connections c
               JOIN agent_run_event_routes r ON r.event_seq=c.seq JOIN agent_run_events e ON e.seq=c.seq
@@ -311,7 +359,13 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
     public Task<IReadOnlyList<AgentRunEvent>> EventsAsync(string id, long after = 0, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open();
-        using var cmd = Command(db, null, "SELECT e.seq,e.at,e.agent,e.kind,e.message,r.body FROM agent_run_events e LEFT JOIN agent_run_event_routes r ON r.event_seq=e.seq WHERE e.run_id=$id AND e.seq>$after ORDER BY e.seq LIMIT 200", ("$id", id), ("$after", after));
+        using var cmd = Command(db, null, """
+            SELECT e.seq,e.at,e.agent,e.kind,e.message,r.body FROM agent_run_events e
+            LEFT JOIN agent_run_event_routes r ON r.event_seq=e.seq
+            WHERE e.run_id=$id AND e.seq>$after AND e.seq >= coalesce(
+              (SELECT max(seq) FROM agent_run_events WHERE run_id=$id AND kind='restarted'),0)
+            ORDER BY e.seq LIMIT 200
+            """, ("$id", id), ("$after", after));
         using var reader = cmd.ExecuteReader(); var events = new List<AgentRunEvent>();
         while (reader.Read()) events.Add(new(reader.GetInt64(0), id, DateTimeOffset.Parse(reader.GetString(1)), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<AgentMessageRoute>(reader.GetString(5), Json)));
         return Task.FromResult<IReadOnlyList<AgentRunEvent>>(events);
@@ -345,7 +399,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             ("$now", now.ToUnixTimeMilliseconds()), ("$id", id));
         wake.ExecuteNonQuery();
 
-        var directorLabel = run.Workflow == "scene-stage-3d" ? "3D Director" : "Director";
+        var directorLabel = run.Workflow == "scene-stage-3d" ? "3D Director" : run.Coordinator;
         Event(db, tx, id, "Human", "intervene",
             string.IsNullOrWhiteSpace(note) ? "Creator requested to intervene after the current step." : $"Creator requested intervention: {note.Trim()}",
             new("Human", directorLabel, run.Phase, Guid.NewGuid().ToString("N"), "human", "agent", Operation: "Intervene"));

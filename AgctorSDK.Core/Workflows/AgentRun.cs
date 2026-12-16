@@ -14,6 +14,8 @@ public sealed class AgentRun
     public string RequestHash { get; set; } = "";
     public string ScenarioId { get; set; } = "";
     public string Workflow { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Coordinator => Workflow == "coding" ? "Tech Lead" : "Director";
     public string WorkspaceId { get; set; } = "";
     public string Status { get; set; } = "queued";
     public string Phase { get; set; } = "plan";

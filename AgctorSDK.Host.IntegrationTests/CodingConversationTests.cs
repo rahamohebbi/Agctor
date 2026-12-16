@@ -35,12 +35,19 @@ public sealed class CodingConversationTests : IDisposable
         });
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
+        Assert.Equal(CodingModel.ContextWindow, home.GetProperty("contextWindow").GetInt32());
+        Assert.Equal(6, home.GetProperty("historyLimit").GetInt32());
         var intro = await Send("What is this project about?");
+        Assert.Equal(new ContextUsage("Discussion", CodingModel.ContextWindow, 3920, 176, false), CodingState.Read(intro).Usage);
         Assert.Equal("It greets Ada.", CodingState.Read(intro).Answer);
         Assert.Contains("Demo greeting application", stub.Messages.Single());
         var compact = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}?compact=true");
         Assert.Equal("It greets Ada.", compact.GetProperty("run").GetProperty("state").GetProperty("answer").GetString());
         Assert.False(compact.GetProperty("run").GetProperty("state").TryGetProperty("history", out _));
+        var snapshot = compact.GetProperty("run").GetProperty("state");
+        Assert.Equal(3920, snapshot.GetProperty("usage").GetProperty("promptTokens").GetInt32());
+        Assert.True(snapshot.GetProperty("historyTokens").GetProperty("latest").GetInt32() > 0);
         Assert.Empty(CodingState.Read(intro).Changes);
         var diagram = await Send("Draw a Mermaid diagram", intro.Id, "ask");
         Assert.Contains("It greets Ada.", stub.Messages.Last());
@@ -54,15 +61,30 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discuss");
         var draft = await Send("Change greeting", diagram.Id);
         Assert.Equal("proposed", CodingState.Read(draft).Disposition);
+        // The last agent has its own window, independent of discussion and planning.
+        Assert.Equal(new ContextUsage("Coder", CodingModel.ContextWindow, 3920, 176, false), CodingState.Read(draft).Usage);
+        var restored = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{draft.Id}/conversation?project=demo");
+        var saved = restored!.Last().GetProperty("state");
+        Assert.Equal("Coder", saved.GetProperty("usage").GetProperty("agent").GetString());
+        Assert.True(saved.GetProperty("historyTokens").GetProperty("latest").GetInt32() >
+            saved.GetProperty("historyTokens").GetProperty("older").GetInt32());
         Assert.Equal(original, File.ReadAllText(file));
         var question = await Send("Explain this proposal", draft.Id);
         Assert.Contains("Draft only", stub.Messages.Last());
         var merged = await Decide(draft, "merge");
         Assert.Equal("merged", CodingState.Read(merged).Disposition);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"/api/coding/runs/{merged.Id}/retry",
+            new { merged.Revision })).StatusCode);
         Assert.Equal("name = 'Charles'\r\nprint(name.upper())\r\n", File.ReadAllText(file));
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"/api/coding/runs/{draft.Id}/changes",
             new { draft.Revision, choice = "merge" })).StatusCode);
+        var mergeGraph = await client.GetStringAsync($"/api/coding/runs/{draft.Id}/graph");
+        Assert.Contains("Tech Lead", mergeGraph);
+        Assert.DoesNotContain("Director", mergeGraph);
         var unit = await Send("Please run the unit tests for me", question.Id, expected: "waiting");
+        var testGraph = await client.GetStringAsync($"/api/coding/runs/{unit.Id}/graph");
+        Assert.Contains("Tech Lead", testGraph);
+        Assert.DoesNotContain("Director", testGraph);
         Assert.Equal("unit", CodingState.Read(unit).Suite);
         Assert.Equal("python3 -m unittest discover", CodingState.Read(unit).Test);
         Assert.Null(CodingState.Read(unit).Output);
@@ -74,6 +96,7 @@ public sealed class CodingConversationTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "test_greeting.py"), "import unittest\nclass Greeting(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)");
         var integration = await Send("Integration tests", executed.Id, "integration", "waiting");
         Assert.EndsWith("-s tests/integration", CodingState.Read(integration).Test);
+        Assert.Null(CodingState.Read(integration).Usage);
         (await client.PostAsJsonAsync($"/api/coding/runs/{integration.Id}/reply",
             new { integration.Revision, questionId = integration.Question!.Id, choice = "test" })).EnsureSuccessStatusCode();
         Assert.Contains("Ran 1 test", CodingState.Read(await Wait(integration.Id, "completed")).Output);
@@ -116,6 +139,77 @@ public sealed class CodingConversationTests : IDisposable
     }
 
     [Fact]
+    public async Task Retry_replaces_a_turn_preserves_followups_and_refreshes_history_and_activity()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;
+        File.WriteAllText(Path.Combine(project, "README.md"), "Demo greeting application");
+        var stub = new Ollama();
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Coding:Root"] = _root, ["Agctor:Coding:EmbeddingModel"] = ""
+            }));
+            builder.ConfigureServices(s => s.AddHttpClient("Coding").ConfigurePrimaryHttpMessageHandler(() => stub));
+        });
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        async Task<AgentRun> Wait(string id)
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                var payload = await client.GetFromJsonAsync<JsonElement>("/api/coding/runs/" + id);
+                var run = payload.GetProperty("run").Deserialize<AgentRun>(JsonSerializerOptions.Web)!;
+                if (run.IsTerminal)
+                {
+                    Assert.True(run.Status == "completed", run.Summary);
+                    return run;
+                }
+                await Task.Delay(40);
+            }
+            throw new TimeoutException();
+        }
+        async Task<AgentRun> Send(string goal, string? parent = null)
+        {
+            var response = await client.PostAsJsonAsync("/api/coding/runs",
+                new CodingRequest("demo", false, goal, "gemma4", Guid.NewGuid().ToString(), Mode: "ask", ParentId: parent));
+            response.EnsureSuccessStatusCode();
+            return await Wait((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!);
+        }
+        var first = await Send("Original question");
+        var later = await Send("Follow-up", first.Id);
+        var url = $"/api/coding/runs/{first.Id}/retry";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(url, new { first.Revision, goal = " " })).StatusCode);
+        var edit = await client.PostAsJsonAsync(url, new { first.Revision, goal = "Draw a Mermaid diagram" });
+        edit.EnsureSuccessStatusCode();
+        var queued = (await edit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("run");
+        Assert.Equal(first.Id, queued.GetProperty("id").GetString());
+        Assert.Equal(first.Revision + 1, queued.GetProperty("revision").GetInt64());
+        Assert.Equal("queued", queued.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(url, new { first.Revision })).StatusCode);
+        var edited = await Wait(first.Id);
+        Assert.Empty(CodingState.Read(edited).History);
+        Assert.Contains("mermaid", CodingState.Read(edited).Answer);
+        Assert.Equal(first.CreatedAt, edited.CreatedAt);
+        var graph = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{first.Id}/graph");
+        Assert.Equal("restarted", graph.GetProperty("events")[0].GetProperty("kind").GetString());
+        Assert.All(graph.GetProperty("graph").GetProperty("edges").EnumerateArray(), e => Assert.Equal(1, e.GetProperty("count").GetInt32()));
+        var restored = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{later.Id}/conversation?project=demo");
+        Assert.Equal(new[] { first.Id, later.Id }, restored!.Select(r => r.GetProperty("id").GetString()));
+        Assert.Equal("Draw a Mermaid diagram", restored![0].GetProperty("state").GetProperty("input").GetProperty("goal").GetString());
+        Assert.Equal(later.Revision, restored[1].GetProperty("revision").GetInt64());
+        (await client.PostAsJsonAsync($"/api/coding/runs/{later.Id}/retry", new { later.Revision })).EnsureSuccessStatusCode();
+        var refreshed = CodingState.Read(await Wait(later.Id));
+        Assert.Equal("Follow-up", refreshed.Input.Goal);
+        Assert.Equal(first.Id, refreshed.ThreadId);
+        Assert.Contains("mermaid", Assert.Single(refreshed.History).Assistant);
+        var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
+        Assert.Equal(new[] { later.Id, first.Id }, home.GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("id").GetString()));
+        Assert.Equal(4, stub.Messages.Count);
+    }
+
+    [Fact]
     public void Revert_checks_every_file_before_removing_created_files()
     {
         var input = new CodingRequest("demo", false, "Add files", "test", Guid.NewGuid().ToString());
@@ -140,6 +234,7 @@ public sealed class CodingConversationTests : IDisposable
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal(CodingModel.ContextWindow, body.GetProperty("options").GetProperty("num_ctx").GetInt32());
             var input = body.GetProperty("messages")[1].GetProperty("content").GetString()!;
             Messages.Add(input);
             var goal = JsonDocument.Parse(input).RootElement.GetProperty("goal").GetString();
@@ -155,7 +250,7 @@ public sealed class CodingConversationTests : IDisposable
                     "Please run the unit tests for me" => new ChatDecision("unit", ""),
                     _ => new ChatDecision("answer", "It greets Ada.")
                 };
-            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new { content = JsonSerializer.Serialize(result) } }) };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { prompt_eval_count = 3920, eval_count = 176, message = new { content = JsonSerializer.Serialize(result) } }) };
         }
     }
 }

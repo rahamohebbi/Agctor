@@ -125,7 +125,7 @@
     }
 
     function columnIndex(id, kind) {
-        if (id === 'Director' || kind === 'human') return 0;
+        if (id === 'Director' || id === 'Tech Lead' || kind === 'human') return 0;
         if (kind === 'agent') return 1;
         if (kind === 'model') return 3;
         return 2;
@@ -154,7 +154,7 @@
 
     /** LTR columns: Human/Director | agents | tools/LLM/memory | output. */
     function flowLayoutColumn(id, kind) {
-        if (kind === 'human' || id === 'Human' || id === 'Director') return 0;
+        if (kind === 'human' || id === 'Human' || id === 'Director' || id === 'Tech Lead') return 0;
         if (kind === 'output' || id === 'Output') return 3;
         if (kind === 'agent') return 1;
         return 2;
@@ -311,7 +311,8 @@
                 var stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
                 if (Array.isArray(stored)) stored.forEach(function (point) {
                     if (point && typeof point.id === 'string' && Number.isFinite(point.x) && Number.isFinite(point.y))
-                        positions.set(point.id, { x: point.x, y: point.y });
+                        positions.set(scope.startsWith('coding/') && point.id === 'Director' ? 'Tech Lead' : point.id,
+                            { x: point.x, y: point.y });
                 });
             } catch (_) { status.textContent = 'Saved layout unavailable'; }
         }

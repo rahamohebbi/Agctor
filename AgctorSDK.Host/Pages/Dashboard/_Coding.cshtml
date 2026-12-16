@@ -56,6 +56,27 @@
                         <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option>
                     </select>
                     <button id="cc-model" type="button" aria-haspopup="dialog">Select model</button>
+                    <button id="cc-context" type="button" aria-label="Context window" aria-expanded="false" aria-controls="cc-context-panel" hidden>
+                        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke-width="3">
+                            <circle cx="12" cy="12" r="9" stroke="var(--border)" />
+                            <circle id="cc-context-arc" cx="12" cy="12" r="9" stroke="currentColor" pathLength="100"
+                                    stroke-dasharray="100" stroke-dashoffset="100" stroke-linecap="round" transform="rotate(-90 12 12)" />
+                        </svg>
+                        <span id="cc-context-percent"></span>
+                    </button>
+                    <section id="cc-context-panel" aria-label="Context window" hidden>
+                        <div class="cc-context-row"><strong>Context window</strong><b id="cc-context-share"></b></div>
+                        <p id="cc-context-caption"></p>
+                        <div class="cc-context-track" aria-hidden="true"><i></i><i></i></div>
+                        <div class="cc-context-row"><span id="cc-context-count"></span><span id="cc-context-left"></span></div>
+                        <div id="cc-context-breakdown">
+                            <div class="cc-context-row"><span>Input</span><b id="cc-context-in"></b></div>
+                            <div class="cc-context-row"><span>Generated</span><b id="cc-context-out"></b></div>
+                        </div>
+                        <div class="cc-context-row cc-context-next"><strong>Next message</strong><b id="cc-context-estimate"></b></div>
+                        <p id="cc-context-history"></p>
+                        <p id="cc-context-note"></p>
+                    </section>
                     <button id="cc-stop" class="cc-btn" type="button" hidden>Stop</button>
                     <button id="cc-send" class="cc-btn cc-primary" type="submit" aria-label="Send message" title="Send message (Enter)" disabled>
                         <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="M10 17V3M4 9l6-6 6 6"/></svg>

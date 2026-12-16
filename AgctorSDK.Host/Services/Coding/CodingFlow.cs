@@ -1,23 +1,25 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.Coding;
 
 /// <summary>Checkpoint after every specialist turn, including each individual file and repair.</summary>
-public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index, ICodingModel model)
+public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index, ICodingModel model, CodingFileAgent editor)
 {
-    public static readonly string[] Stages = ["Index", "Plan", "Code", "Review", "Apply", "Verify", "Discuss", "Revert", "Ignore"];
+    public static readonly string[] Stages = ["Vision", "Index", "Plan", "Code", "Review", "Apply", "Verify", "Discuss", "Revert", "Ignore"];
 
     public async Task StepAsync(AgentRunLease lease, CancellationToken ct)
     {
         var run = lease.Run;
         var role = run.Phase;
+        var mailbox = CodingFileAgent.Mailbox(role);
         var state = CodingState.Read(run);
         var exchange = Guid.NewGuid().ToString("N");
         run.Status = "running";
-        await workspace.Store.ActivityAsync(lease, "Director", $"Starting {role}", ct,
-            new("Director", role, role, exchange, Operation: role, Outcome: "started"));
+        await workspace.Store.ActivityAsync(lease, run.Coordinator, $"Starting {role}", ct,
+            new(run.Coordinator, mailbox, role, exchange, Operation: role, Outcome: "started"));
         string summary;
         try
         {
@@ -25,7 +27,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
             var root = workspace.Project(state.Input.Project);
             if (run.WorkspaceId != Key(root)) throw new InvalidOperationException("Coding root changed. Start a fresh run.");
             // A different tab may have detached a project between a request and its dispatch.
-            if (role is "Index" or "Apply" or "Revert" or "Verify")
+            if (role is "Vision" or "Index" or "Code" or "Apply" or "Revert" or "Verify")
             {
                 var thread = state.ThreadId ?? run.Id;
                 var selection = workspace.Selections.Read([thread]).GetValueOrDefault(thread);
@@ -39,7 +41,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
             state.Error = null;
             state.Attempts = 0;
         }
-        catch (Exception ex) when ((role is "Code" or "Plan" or "Discuss") &&
+        catch (Exception ex) when ((role is "Vision" or "Code" or "Plan" or "Discuss") &&
             ex is ArgumentException or JsonException or System.Xml.XmlException && state.Attempts < 2)
         {
             state.Attempts++;
@@ -59,26 +61,31 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
         }
         run.DueAt = DateTimeOffset.UtcNow;
         run.State = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
-        await workspace.Store.SaveAsync(lease, role, run.Status, summary, ct,
-            new(role, "Director", role, exchange, Operation: role, Outcome: run.Status == "failed" ? "failed" : "completed"));
+        await workspace.Store.SaveAsync(lease, mailbox, run.Status, summary, ct,
+            new(mailbox, run.Coordinator, role, exchange, Operation: role, Outcome: run.Status == "failed" ? "failed" : "completed"));
     }
 
     public static string Key(string path) => SourceFiles.Hash(path.Normalize().ToUpperInvariant());
+
+    // Auto must not turn an explicit implementation request into another explanatory answer.
+    private static bool RequestsFiles(CodingState state)
+    {
+        var goal = state.Input.Goal.Trim();
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        return state.Input.Mode == "auto" && (
+            state.History.Length > 0 && Regex.IsMatch(goal,
+                @"^(?:yes[,.! ]+)?(?:please )?(?:go a *head (?:and )?)?(?:make|apply|implement|do) (?:the |those |these |your |all )*(?:changes|edits|fixes|updates|modifications)[.! ]*$", options) ||
+            Regex.IsMatch(goal, @"^(?:please )?(?:add|create|edit|update|delete|remove) (?:a |the |new )*files?\b(?!.*\?)", options));
+    }
 
     private async Task<string> AdvanceAsync(string root, AgentRunLease lease, CodingState state, CancellationToken ct)
     {
         var run = lease.Run;
         async Task<T> AskModel<T>(Func<Task<T>> request)
         {
-            if (state.PhotoCount > 0)
-            {
-                state.Photos = workspace.Store.ReadAttachments(run.Id, ct);
-                if (state.Photos.Length != state.PhotoCount)
-                    throw new InvalidOperationException("An attached photo is missing. Attach the photos again in a new message.");
-            }
             if (state.Input.Mode == null) return await request();
             var exchange = Guid.NewGuid().ToString("N");
-            var role = run.Phase;
+            var role = CodingFileAgent.Mailbox(run.Phase);
             var name = state.Input.Model;
             await workspace.Store.ActivityAsync(lease, role, $"Requesting {name}", ct,
                 new(role, "Ollama", role, exchange, ToKind: "llm", ToDetail: name, Operation: "Generate", Outcome: "started"));
@@ -101,15 +108,29 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
         var sourceRoot = state.Input.Multi ? workspace.Root : root;
         switch (run.Phase)
         {
+            case "Vision":
+                workspace.ValidateProjects(ChatProjects.From(state.Input));
+                var photos = workspace.Store.ReadAttachments(run.Id, ct);
+                if (photos.Length == 0 || photos.Length != state.PhotoCount)
+                    throw new InvalidOperationException("An attached photo is missing. Attach the photos again in a new message.");
+                var report = await AskModel(() => model.InspectAsync(state, photos, ct));
+                if (string.IsNullOrWhiteSpace(report.Observations))
+                    throw new JsonException("Vision returned no observations. Describe what is visible in the images.");
+                state.Vision = new(report.Observations.Trim().TakeText(4000), (report.SearchTerms ?? "").Trim().TakeText(320));
+                run.Phase = state.Plan == null ? "Index" : "Code";
+                return photos.Length == 1 ? "Reported findings from one image." : $"Reported findings from {photos.Length} images.";
             case "Index":
                 workspace.ValidateProjects(ChatProjects.From(state.Input));
                 var query = state.Input.Goal + " " + state.Feedback + " " + state.History.LastOrDefault()?.User;
+                var filesRequested = RequestsFiles(state);
+                if (filesRequested && state.History.Length > 0) query += " " + state.History[^1].Assistant.TakeText(1200);
+                if (state.Vision != null) query += " " + state.Vision.SearchTerms;
                 if (state.Input.Mode is "auto" or "ask" &&
                     System.Text.RegularExpressions.Regex.IsMatch(state.Input.Goal, @"\b(project|architecture|overview|mermaid|codebase|repository)\b",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                     query += " README.md Program.cs package.json main.py";
                 state.Context = await index.SearchProjectsAsync(workspace, state.Input, query, ct, state.Server?.Url);
-                run.Phase = state.Input.Mode is "auto" or "ask" ? "Discuss" : "Plan";
+                run.Phase = !filesRequested && state.Input.Mode is ("auto" or "ask") ? "Discuss" : "Plan";
                 return $"Mapped {state.Context.Files} files and {state.Context.Links} links.";
             case "Discuss":
                 var decision = await AskModel(() => model.DiscussAsync(state, ct));
@@ -136,14 +157,10 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                 run.Phase = "Code";
                 return plan.Summary;
             case "Code":
-                var task = state.Plan!.Files[state.Changes.Count];
-                state.Input.Target(task.Path);
-                var source = CodingWorkspace.Original(sourceRoot, task.Path);
-                var patch = await AskModel(() => model.DraftAsync(state, task, source, ct));
-                var text = CodingWorkspace.Render(source, patch.Edits, out var undo);
-                var check = CodingWorkspace.Check(task.Path, text);
-                state.Changes.Add(new(task.Path, source == null ? null : SourceFiles.Hash(source), patch.Edits, check, SourceFiles.Hash(text), undo));
-                if (state.Changes.Count == state.Plan.Files.Length)
+                var proposal = await editor.DraftAsync(run, sourceRoot, state, (file, source, preview) =>
+                    AskModel(() => model.DraftAsync(state, file, source, preview, ct)));
+                state.Changes.Add(proposal);
+                if (state.Changes.Count == state.Plan!.Files.Length)
                 {
                     if (state.Input.Mode != null)
                     {
@@ -156,7 +173,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                     run.Question = new(Guid.NewGuid().ToString("N"), "patch", "Review the proposed edits before writing to disk.",
                         [new("apply", "Apply changes"), new("revise", "Revise")]);
                 }
-                return $"Prepared {task.Path} ({state.Changes.Count}/{state.Plan.Files.Length}).";
+                return $"Prepared {proposal.Path} ({state.Changes.Count}/{state.Plan.Files.Length}).";
             case "Review":
                 var reply = run.Reply ?? throw new InvalidOperationException("Missing review decision.");
                 run.Reply = null;
@@ -181,7 +198,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                 if (!await workspace.Store.RenewAsync(lease, TimeSpan.FromMinutes(1), ct))
                     throw new OperationCanceledException();
                 var revert = run.Phase == "Revert";
-                CodingWorkspace.Apply(root, state, revert);
+                editor.Write(run, root, state, revert);
                 state.Applied = !revert;
                 if (state.Input.Mode != null)
                 {
@@ -241,7 +258,9 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                 }
                 foreach (var change in state.Changes)
                 {
-                    var written = CodingWorkspace.Original(root, change.Path) ?? throw new IOException($"Missing {change.Path}.");
+                    var written = CodingWorkspace.Original(root, change.Path);
+                    if (change.Delete && written == null) continue;
+                    if (written == null) throw new IOException($"Missing {change.Path}.");
                     if (SourceFiles.Hash(written) != change.ResultHash)
                         throw new IOException($"{change.Path} changed after it was saved. Review before testing.");
                     CodingWorkspace.Check(change.Path, written);

@@ -28,17 +28,22 @@ public sealed record CodingRequest(string Project, bool Create, string Goal, str
 }
 public sealed record CodingTurn(string User, string Assistant);
 public sealed record UndoRange(int Offset, int Length, string Original);
+public sealed record ContextUsage(string Agent, int Window, int PromptTokens, int OutputTokens, bool Estimated);
+public sealed record VisionReport(string Observations, string SearchTerms);
 public sealed record ChatDecision(string Intent, string Answer);
-public sealed record FileTask(string Path, string Instruction);
+public sealed record FileTask(string Path, string Instruction, string? Operation = null);
 public sealed record CodingPlan(string Summary, FileTask[] Files);
 public sealed record Edit(string Search, string Replace);
 public sealed record Patch(Edit[] Edits);
-public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string ResultHash, UndoRange[]? Undo = null);
+public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string? ResultHash,
+    UndoRange[]? Undo = null, bool Delete = false, UnixFileMode? Mode = null);
 public sealed class CodingState(CodingRequest input)
 {
     public CodingRequest Input { get; set; } = input;
     public int PhotoCount { get; init; }
-    [JsonIgnore] public byte[][] Photos { get; set; } = [];
+    // The window belongs to one model call. Never sum windows across specialists or turns.
+    public ContextUsage? Usage { get; set; }
+    public VisionReport? Vision { get; set; }
     public OllamaServer? Server { get; set; }
     public SourceContext? Context { get; set; }
     public string? ThreadId { get; set; }
@@ -112,7 +117,14 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                 || file.Instruction.Length > 800 || !seen.Add(file.Path.Normalize()))
                 throw new ArgumentException("Specify each source file once, with a short instruction.");
             input?.Target(file.Path);
-            SourceFiles.Resolve(root, file.Path);
+            var path = SourceFiles.Resolve(root, file.Path);
+            // Older checkpoints have no operation. Only an explicit delete can remove a file.
+            if (file.Operation is not (null or "create" or "edit" or "delete"))
+                throw new ArgumentException("Choose create, edit or delete for " + file.Path);
+            if (file.Operation == "create" && File.Exists(path))
+                throw new ArgumentException(file.Path + " exists. Use edit to modify it.");
+            if (file.Operation is "edit" or "delete" && !File.Exists(path))
+                throw new ArgumentException(file.Path + " does not exist. Check the path or use create for a new file.");
         }
         if (input is { Multi: true, Create: true } && !plan.Files.Any(f => input.Target(f.Path) == input.Project))
             throw new ArgumentException("Include files for the new project.");
@@ -189,7 +201,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     }
 
     // Validate the whole batch before writing. Rename sibling temp files and compensate on an I/O failure.
-    public static void Apply(string root, CodingState state, bool revert = false)
+    public static void Apply(string root, CodingState state, bool revert = false, Action<string>? writtenFile = null)
     {
         var primary = root;
         if (state.Input.Multi) root = Path.GetDirectoryName(root)!;
@@ -199,6 +211,17 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             if (state.Input.Multi && target != state.Input.Project && !Directory.Exists(Path.Combine(root, target)))
                 throw new IOException($"Project '{target}' was removed.");
             var before = Original(root, change.Path);
+            if (change.Delete)
+            {
+                if (change.Hash == null || change.ResultHash != null || change.Edits.Length != 1 ||
+                    SourceFiles.Hash(change.Edits[0].Search) != change.Hash)
+                    throw new IOException("Invalid deletion snapshot.");
+                if (revert && before != null)
+                    throw new IOException($"{change.Path} was recreated since merge. No files reverted.");
+                if (!revert && (before == null || SourceFiles.Hash(before) != change.Hash))
+                    throw new IOException($"{change.Path} changed since review. Start a fresh run.");
+                return (change.Path, Before: before, After: revert ? change.Edits[0].Search : null, change.Mode);
+            }
             if (revert)
             {
                 if (before == null || SourceFiles.Hash(before) != change.ResultHash || change.Undo == null)
@@ -211,31 +234,32 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                         restored = restored.Remove(range.Offset, range.Length).Insert(range.Offset, range.Original);
                     if (SourceFiles.Hash(restored) != change.Hash) throw new IOException("Could not restore original content.");
                 }
-                return (change.Path, Before: (string?)before, After: restored);
+                return (change.Path, Before: (string?)before, After: restored, change.Mode);
             }
             if ((before == null ? null : SourceFiles.Hash(before)) != change.Hash)
                 throw new IOException($"{change.Path} changed since review. Start a fresh run.");
-            return (change.Path, Before: before, After: (string?)Render(before, change.Edits));
+            return (change.Path, Before: before, After: (string?)Render(before, change.Edits), change.Mode);
         }).ToArray();
         if (!revert && state.Input.Create && Directory.Exists(primary)) throw new IOException("Project already exists.");
         if (!state.Input.Create && !Directory.Exists(primary)) throw new IOException("Project was removed.");
-        var written = new Stack<(string Path, string? Before, string? After)>();
+        var written = new Stack<(string Path, string? Before, string? After, UnixFileMode? Mode)>();
         try
         {
             foreach (var item in batch)
             {
-                Write(item.Path, item.Before, item.After);
+                Write(item.Path, item.Before, item.After, item.Mode);
                 written.Push(item);
+                writtenFile?.Invoke(item.Path);
             }
         }
         catch
         {
             while (written.TryPop(out var item))
-                Write(item.Path, item.After, item.Before);
+                Write(item.Path, item.After, item.Before, item.Mode);
             throw;
         }
 
-        void Write(string relative, string? expected, string? value)
+        void Write(string relative, string? expected, string? value, UnixFileMode? mode)
         {
             var path = SourceFiles.Resolve(root, relative);
             if (Original(root, relative) != expected) throw new IOException($"Concurrent change to {relative}.");
@@ -246,6 +270,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             {
                 File.WriteAllText(temp, value);
                 if (expected != null && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
+                if (mode != null && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, mode.Value);
                 File.Move(temp, path, expected != null);
             }
             finally { File.Delete(temp); }

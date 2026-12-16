@@ -70,6 +70,8 @@ public sealed class CodingProjectTests : IDisposable
         Assert.Equal(2, CodingState.Read(draft).Changes.Count);
         await Select(draft, ["api"]);
         Assert.Equal(HttpStatusCode.Conflict, (await Change(draft, "merge")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"/api/coding/runs/{draft.Id}/retry",
+            new { draft.Revision })).StatusCode);
         Assert.Equal("app-marker", File.ReadAllText(Path.Combine(_root, "app", "README.md")));
         Assert.Equal(HttpStatusCode.Conflict, (await Post(both, draft.Id)).StatusCode);
         var next = await Start(["api"], draft.Id);

@@ -11,9 +11,11 @@ namespace AgctorSDK.Host.Controllers;
 [ApiController, LocalDashboard, Route("api/coding"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients) : ControllerBase
 {
+    private const int HistoryLimit = 6;
     public sealed record Decision(long Revision, string QuestionId, string Choice, string? Text);
 
     public sealed record ProposalDecision(long Revision, string Choice);
+    public sealed record RetryRequest(long Revision, string? Goal = null);
 
     [HttpGet]
     public async Task<IActionResult> Home(CancellationToken ct)
@@ -26,7 +28,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         return Ok(new
         {
             workspace.Root, projects, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
-            stages = CodingFlow.Stages,
+            stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = HistoryLimit,
             runs = visible.Select(x =>
             {
                 var threadId = x.State.ThreadId ?? x.Run.Id;
@@ -69,7 +71,35 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     };
 
     [HttpPost("runs"), RequestSizeLimit(12 * 1024 * 1024)]
-    public async Task<IActionResult> Start(CodingRequest input, CancellationToken ct)
+    public Task<IActionResult> Start(CodingRequest input, CancellationToken ct) => Queue(input, ct);
+
+    [HttpPost("runs/{id}/retry")]
+    public async Task<IActionResult> Retry(string id, RetryRequest request, CancellationToken ct)
+    {
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || run.Workflow != "coding") return NotFound();
+        if (!run.IsTerminal || run.Revision != request.Revision)
+            return Conflict(new { error = "This message has changed. Reopen the chat before retrying." });
+        var old = CodingState.Read(run);
+        if (old.Applied || old.Disposition == "merged")
+            return Conflict(new { error = "Revert the merged changes first, or send a follow-up." });
+        var input = old.Input;
+        var path = workspace.Project(input.Project);
+        if (run.WorkspaceId != CodingFlow.Key(path))
+            return Conflict(new { error = "Project root changed. Refresh the conversation." });
+        var thread = old.ThreadId ?? id;
+        var selection = workspace.Selections.Read([thread]).GetValueOrDefault(thread);
+        if (selection != null && !selection.Includes(input.ProjectNames))
+            return Conflict(new { error = "Reattach the original projects before retrying this message." });
+        // Only the text is editable. Never silently send existing images to a different server.
+        return await Queue(input with
+        {
+            Goal = request.Goal?.Trim() ?? input.Goal, Create = input.Create && !Directory.Exists(path),
+            ServerId = input.ServerId ?? old.Server?.Id
+        }, ct, run, old.PhotoCount);
+    }
+
+    private async Task<IActionResult> Queue(CodingRequest input, CancellationToken ct, AgentRun? retry = null, int photoCount = 0)
     {
         var path = workspace.Project(input.Project);
         var settings = servers.Read();
@@ -87,21 +117,22 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             return BadRequest(new { error = "Unknown coding mode." });
         var photos = input.Images ?? [];
         input = input with { Images = null };
-        if (photos.Length > 0)
+        if (retry == null) photoCount = photos.Length;
+        if (photoCount > 0)
         {
             if (input.Mode is not ("auto" or "ask" or "edit"))
                 return BadRequest(new { error = "Use Auto, Ask only or Edit for a photo message." });
-            CodingPhotos.Validate(photos);
+            if (retry == null) CodingPhotos.Validate(photos);
             var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server, input.Model, ct);
             if (PhotoWarning(supported, input.Model) is { } warning)
                 return BadRequest(new { error = warning });
         }
-        var id = Guid.NewGuid().ToString("N");
-        var state = new CodingState(input) { Server = server, ThreadId = id, PhotoCount = photos.Length };
+        var id = retry?.Id ?? Guid.NewGuid().ToString("N");
+        var state = new CodingState(input) { Server = server, ThreadId = id, PhotoCount = photoCount };
         if (input.ParentId != null)
         {
             var history = new List<CodingTurn>();
-            await foreach (var previous in Walk(input.ParentId, null, 6, ct))
+            await foreach (var previous in Walk(input.ParentId, null, HistoryLimit, ct))
             {
                 var last = CodingState.Read(previous);
                 if (!previous.IsTerminal) return Conflict(new { error = "Finish or stop the current message first." });
@@ -109,20 +140,12 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
                 {
                     state.ThreadId = last.ThreadId ?? previous.Id;
                     var current = workspace.Selections.Read([state.ThreadId]).GetValueOrDefault(state.ThreadId) ?? ChatProjects.From(last.Input);
-                    if (!current.Projects.SequenceEqual(input.ProjectNames))
+                    if (retry == null && !current.Projects.SequenceEqual(input.ProjectNames))
                         return Conflict(new { error = "This chat's projects have changed. Reopen it before sending." });
                 }
                 // Keep old turns visible, but do not feed removed projects' snippets or test logs to the model.
                 if (!ChatProjects.From(input).Includes(last.Input.ProjectNames)) continue;
-                var answer = last.Answer ?? previous.Summary;
-                if (last.Changes.Count > 0)
-                {
-                    answer += " " + (last.Disposition ?? previous.Status) + ": " + string.Join(", ", last.Changes.Select(c => c.Path));
-                    if (history.Count == 0 && last.Disposition == "proposed")
-                        answer += " Draft only: " + JsonSerializer.Serialize(last.Changes.Select(c => c.Edits)).TakeText(2400);
-                }
-                if (last.Output != null) answer += " " + last.Output.TakeText(1600);
-                history.Add(new(last.Input.Goal.TakeText(600), answer.TakeText(history.Count == 0 ? 3200 : 900)));
+                history.Add(HistoryTurn(previous, last, history.Count == 0));
             }
             history.Reverse();
             state.History = history.ToArray();
@@ -130,7 +153,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         state.Suite = input.Mode switch
         {
             "test" or "unit" or "integration" => input.Mode,
-            "auto" when photos.Length == 0 => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
+            "auto" when photoCount == 0 => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
             {
                 "run unit tests" or "run the unit tests" => "unit",
                 "run integration tests" or "run the integration tests" => "integration",
@@ -139,14 +162,22 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             },
             _ => null
         };
+        var phase = photoCount > 0 ? "Vision" : state.Suite == null ? "Index" : "Verify";
+        var snapshot = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
+        if (retry != null)
+        {
+            var restarted = workspace.Store.Restart(id, retry.Revision, phase, snapshot, ct);
+            workspace.Wake();
+            return Ok(new { id, run = Message(restarted) });
+        }
         var requestHash = SourceFiles.Hash(JsonSerializer.Serialize(input) +
             string.Concat(photos.Select(photo => Convert.ToHexString(SHA256.HashData(photo)))));
         var run = await workspace.Store.CreateWithAttachmentsAsync(new AgentRun
         {
             Id = id,
             RequestId = input.RequestId, RequestHash = requestHash,
-            WorkspaceId = CodingFlow.Key(path), Workflow = "coding", ScenarioId = "coding", Phase = state.Suite == null ? "Index" : "Verify",
-            Summary = "Queued for the coding agent.", State = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web)
+            WorkspaceId = CodingFlow.Key(path), Workflow = "coding", ScenarioId = "coding", Phase = phase,
+            Summary = "Queued for the coding agent.", State = snapshot
         }, photos, ct);
         workspace.Wake();
         return Ok(new { run.Id });
@@ -173,6 +204,25 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         }
     }
 
+    private static CodingTurn HistoryTurn(AgentRun previous, CodingState last, bool latest)
+    {
+        var answer = last.Answer ?? previous.Summary;
+        if (last.Changes.Count > 0)
+        {
+            answer += " " + (last.Disposition ?? previous.Status) + ": " + string.Join(", ",
+                last.Changes.Select(c => (c.Delete ? "delete " : c.Hash == null ? "create " : "edit ") + c.Path));
+            if (latest && last.Disposition == "proposed")
+                answer += " Draft only: " + JsonSerializer.Serialize(last.Changes.Where(c => !c.Delete).Select(c => c.Edits)).TakeText(2400);
+        }
+        if (last.Output != null) answer += " " + last.Output.TakeText(1600);
+        return new(last.Input.Goal.TakeText(600), answer.TakeText(latest ? 3200 : 900));
+    }
+
+    // The most recent eligible turn has a larger allowance. Expose lengths only so the
+    // browser can update the estimate when a user attaches or removes a project.
+    private static int TurnTokens(AgentRun run, CodingState state, bool latest) =>
+        CodingText.EstimateTokens(JsonSerializer.Serialize(HistoryTurn(run, state, latest), JsonSerializerOptions.Web));
+
     // Keep the source excerpts, undo data and historical model context out of routine chat polling.
     private static object Message(AgentRun run)
     {
@@ -182,8 +232,10 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             run.Id, run.Status, run.Summary, run.Revision, run.Phase, run.IsTerminal, run.Question, run.ActiveCalls, run.Reply,
             state = new
             {
-                s.Input, s.PhotoCount, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
-                changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits }),
+                s.Usage,
+                historyTokens = run.IsTerminal ? new { latest = TurnTokens(run, s, true), older = TurnTokens(run, s, false) } : null,
+                s.Input, s.PhotoCount, s.Vision, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
+                changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits, c.Delete }),
                 sources = s.Context?.Hits.Select(h => new { h.Path, h.Line }),
                 limited = s.Context?.Limited
             }
@@ -210,12 +262,57 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         return Ok(workspace.Store.ReadAttachments(id, ct));
     }
 
+    [HttpGet("runs/{id}/files")]
+    public async Task<IActionResult> FileProgress(string id, [FromQuery] long revision,
+        [FromServices] CodingFileAgent editor, CancellationToken ct)
+    {
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || run.Workflow != "coding" ||
+            run.WorkspaceId != CodingFlow.Key(workspace.Project(CodingState.Read(run).Input.Project)))
+            return NotFound();
+        if (run.Revision != revision || run.IsTerminal || editor.Preview(id, revision) is not { } preview)
+            return NoContent();
+
+        Response.ContentType = "application/x-ndjson";
+        Response.Headers["X-Accel-Buffering"] = "no";
+        var seen = -1;
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(125));
+        do
+        {
+            if (preview.Snapshot(ref seen) is { } frame)
+            {
+                await Response.WriteAsync(JsonSerializer.Serialize(frame) + "\n", ct);
+                await Response.Body.FlushAsync(ct);
+            }
+            if (editor.Preview(id, revision) != preview) break;
+        } while (await timer.WaitForNextTickAsync(ct));
+        return new EmptyResult();
+    }
+
     [HttpGet("runs/{id}/graph")]
     public async Task<IActionResult> Graph(string id, long after = 0, CancellationToken ct = default)
     {
         var run = await workspace.Store.GetAsync(id, ct);
         if (run == null) return NotFound();
-        return Ok(new { terminal = run.IsTerminal, graph = await workspace.Store.GraphAsync(id, ct), events = await workspace.Store.EventsAsync(id, after, ct) });
+        var graph = await workspace.Store.GraphAsync(id, ct);
+        var events = await workspace.Store.EventsAsync(id, after, ct);
+        // Old conversations keep their original audit records and appear under the current coding role.
+        if (graph.Nodes.Any(n => n.Id == "Director"))
+        {
+            string Name(string id) => id == "Director" ? run.Coordinator : id;
+            graph = graph with
+            {
+                Nodes = graph.Nodes.Select(n => n with { Id = Name(n.Id) }).DistinctBy(n => n.Id).ToArray(),
+                Edges = graph.Edges.Select(e => e with { From = Name(e.From), To = Name(e.To) }).ToArray(),
+                ActiveCalls = graph.ActiveCalls?.Select(c => c with { From = Name(c.From), To = Name(c.To) }).ToArray()
+            };
+            events = events.Select(e => e with
+            {
+                Agent = Name(e.Agent),
+                Route = e.Route is { } route ? route with { From = Name(route.From), To = Name(route.To) } : null
+            }).ToArray();
+        }
+        return Ok(new { terminal = run.IsTerminal, graph, events });
     }
 
     [HttpPost("runs/{id}/changes")]
