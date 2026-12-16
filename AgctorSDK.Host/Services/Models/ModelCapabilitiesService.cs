@@ -4,7 +4,7 @@ using AgctorSDK.Core.Ollama;
 
 namespace AgctorSDK.Host.Services.Models;
 
-public sealed record SelectableModel(string Name, bool Completion, bool Decision);
+public sealed record SelectableModel(string Name, bool Completion, bool Decision, bool? Vision = null);
 
 public sealed class ModelCapabilitiesService(IHttpClientFactory clients, IOllamaModelCatalog catalog)
 {
@@ -31,7 +31,22 @@ public sealed class ModelCapabilitiesService(IHttpClientFactory clients, IOllama
         var info = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
         var capabilities = info.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Array
             ? caps.EnumerateArray().Select(c => c.GetString()).ToArray() : [];
-        return new(model, capabilities.Contains("completion") || (allowUnknown && capabilities.Length == 0), capabilities.Contains("decision"));
+        return new(model, capabilities.Contains("completion") || (allowUnknown && capabilities.Length == 0), capabilities.Contains("decision"),
+            capabilities.Length == 0 ? null : capabilities.Contains("vision", StringComparer.OrdinalIgnoreCase));
+    }
+
+    internal static async Task<bool?> CheckVisionAsync(IHttpClientFactory clients, OllamaServer server, string model, CancellationToken ct)
+    {
+        try
+        {
+            using var http = clients.CreateClient("OllamaDiscovery");
+            return (await InspectAtAsync(http, server.Url, model, ct)).Vision;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is
+            HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
+        {
+            return null;
+        }
     }
     public async Task ValidateAsync(IEnumerable<ResolvedModel> selections, CancellationToken ct)
     {

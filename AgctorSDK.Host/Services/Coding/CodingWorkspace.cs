@@ -1,6 +1,7 @@
 using AgctorSDK.Host.Services.Models;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Workflows;
 using Microsoft.CodeAnalysis;
@@ -9,7 +10,8 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace AgctorSDK.Host.Services.Coding;
 
 public sealed record CodingRequest(string Project, bool Create, string Goal, string? Model, string RequestId, string? ServerId = null,
-    string? Mode = null, string? ParentId = null);
+    string? Mode = null, string? ParentId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[][]? Images = null);
 public sealed record CodingTurn(string User, string Assistant);
 public sealed record UndoRange(int Offset, int Length, string Original);
 public sealed record ChatDecision(string Intent, string Answer);
@@ -21,6 +23,8 @@ public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Ch
 public sealed class CodingState(CodingRequest input)
 {
     public CodingRequest Input { get; set; } = input;
+    public int PhotoCount { get; init; }
+    [JsonIgnore] public byte[][] Photos { get; set; } = [];
     public OllamaServer? Server { get; set; }
     public SourceContext? Context { get; set; }
     public string? ThreadId { get; set; }

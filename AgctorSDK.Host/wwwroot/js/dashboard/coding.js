@@ -70,6 +70,12 @@
             make('i', '', i < index ? 'drafted' : i === index ? 'drafting' : '')) : []));
     }
     const feed = el('feed'), goal = el('goal'), project = el('project'), mode = el('mode');
+    // A running host can serve updated static scripts before it reloads the compiled Razor page.
+    const photos = window.createCodingPhotos?.({ el, api, button, make, error, controls });
+    if (!photos) {
+        form.querySelector('#cc-add-photo')?.setAttribute('disabled', '');
+        form.after(make('p', 'Restart AGCTOR and refresh this page to enable photo attachments.', 'cc-hint'));
+    }
     const chosen = () => project.value === ':new' ? el('name').value.trim() : project.value;
     function button(label, click, primary = false) {
         const b = make('button', label, primary ? 'cc-btn cc-primary' : 'cc-btn');
@@ -78,7 +84,7 @@
         return b;
     }
     function controls() {
-        el('send').disabled = busy || !!watching || !home;
+        el('send').disabled = busy || !!watching || !home || photos?.ready() === false;
         el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
         el('stop').disabled = busy;
         el('graph').disabled = !head;
@@ -98,9 +104,11 @@
         const server = document.getElementById('op-server').selectedOptions[0]?.textContent || '';
         el('model').textContent = choice ? choice.model + ' · ' + server + ' ▾' : 'Choose model ▾';
         el('model').title = el('model').textContent;
+        if (photos?.count) photos.refresh();
     }
     new MutationObserver(labelModel).observe(document.getElementById('ollama-picker'), { childList: true, subtree: true });
     const picker = el('model-dialog');
+    picker.addEventListener('change', labelModel);
     picker.onclose = labelModel;
     el('model').onclick = () => picker.showModal();
     el('done').onclick = () => picker.close();
@@ -174,7 +182,9 @@
         const header = make('div', '', 'cc-byline');
         header.append(make('strong', 'AGCTOR'), make('span', [s.input.model, s.server?.name].filter(Boolean).join(' · ')),
             button('Graph', () => openGraph(run.id)));
-        item.append(make('div', s.input.goal, 'cc-user'), header);
+        const user = make('div', s.input.goal, 'cc-user');
+        if (s.photoCount && photos) user.append(photos.history(run.id, s.photoCount));
+        item.append(user, header);
         if (s.answer) item.append(markdown(s.answer));
         else {
             if (s.plan?.summary && s.changes.length) item.append(make('p', s.plan.summary));
@@ -228,6 +238,7 @@
             const b = button(label, () => {
                 if (data.choice === 'revert' && !confirm('Restore the original files and remove files created by this change?')) return;
                 if (data.choice === 'revise') {
+                    if (photos?.count) return error('Send photos in a new message after closing this review.');
                     data.text = goal.value.trim();
                     if (!data.text) return error('Type your revision in the message box first.');
                 }
@@ -303,6 +314,7 @@
             mode.value = 'auto';
             goal.value = '';
             goal.style.height = '';
+            photos?.remove();
         }
         pinned = true;
         el('messages').replaceChildren();
@@ -389,6 +401,7 @@
     }
     function prompt(text, type = 'auto') {
         mode.value = type;
+        photos?.refresh();
         goal.value = text;
         goal.focus();
     }
@@ -415,21 +428,25 @@
     };
     form.onsubmit = async e => {
         e.preventDefault();
-        if (busy || watching || !goal.value.trim()) return;
+        if (busy || watching || (!goal.value.trim() && !photos?.count)) return;
+        if (photos && !photos.ready()) { photos.refresh(); return; }
         const selection = window.ollamaPicker.selection();
         if (!selection) { picker.showModal(); return; }
         const name = chosen();
         if (!name) { (project.value === ':new' ? el('name') : project).focus(); return error('Choose a project or enter a new folder name.'); }
         const draft = goal.value;
-        const input = { project: name, create: project.value === ':new', mode: mode.value,
-            goal: draft.trim(), parentId: head || null, ...selection };
-        const key = JSON.stringify(input);
+        const attached = photos?.snapshot() || [];
+        const input = { project: name, create: project.value === ':new', mode: draft.trim() ? mode.value : 'ask',
+            goal: draft.trim() || 'Explain what you see in the attached photos in the context of this project.',
+            parentId: head || null, ...selection };
+        const key = JSON.stringify([input, attached.map(p => p.id)]);
         if (request?.key !== key) request = { key, id: crypto.randomUUID() };
         busy = true;
         error('');
         controls();
         try {
-            const result = await api('/runs', { ...input, requestId: request.id });
+            const images = attached.length ? attached.map(p => p.url.split(',')[1]) : undefined;
+            const result = await api('/runs', { ...input, images, requestId: request.id });
             request = null;
             const threadId = home.runs.find(r => r.id === head)?.threadId || result.id;
             head = result.id;
@@ -440,6 +457,7 @@
                 goal.style.height = '';
                 mode.value = 'auto';
             }
+            photos?.remove(attached);
             pinned = true;
             el('idle').hidden = true;
             history();

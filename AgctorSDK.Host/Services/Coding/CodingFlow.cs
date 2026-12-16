@@ -59,6 +59,12 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
         var run = lease.Run;
         async Task<T> AskModel<T>(Func<Task<T>> request)
         {
+            if (state.PhotoCount > 0)
+            {
+                state.Photos = workspace.Store.ReadAttachments(run.Id, ct);
+                if (state.Photos.Length != state.PhotoCount)
+                    throw new InvalidOperationException("An attached photo is missing. Attach the photos again in a new message.");
+            }
             if (state.Input.Mode == null) return await request();
             var exchange = Guid.NewGuid().ToString("N");
             var role = run.Phase;

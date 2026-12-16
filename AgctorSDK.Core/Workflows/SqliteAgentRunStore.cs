@@ -31,6 +31,9 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             CREATE UNIQUE INDEX IF NOT EXISTS agent_run_workspace_scenario ON agent_runs(workspace, scenario)
               WHERE status IN ('queued','running','waiting');
             CREATE INDEX IF NOT EXISTS agent_run_due ON agent_runs(status,due);
+            CREATE TABLE IF NOT EXISTS agent_run_attachments (
+              run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+              ordinal INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(run_id,ordinal));
             CREATE TABLE IF NOT EXISTS agent_run_events (
               seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL,
               agent TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL);
@@ -71,7 +74,11 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             routing.ExecuteNonQuery();
         }
     }
-    public Task<AgentRun> CreateAsync(AgentRun run, CancellationToken ct = default)
+    public Task<AgentRun> CreateAsync(AgentRun run, CancellationToken ct = default) =>
+        CreateWithAttachmentsAsync(run, Array.Empty<byte[]>(), ct);
+
+    // Keep binary data out of the frequently rewritten, listed and polled JSON snapshots.
+    public Task<AgentRun> CreateWithAttachmentsAsync(AgentRun run, IReadOnlyList<byte[]> attachments, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open(); using var tx = db.BeginTransaction();
         var existing = Read(db, tx, run.RequestId, request: true);
@@ -88,11 +95,33 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         try { cmd.ExecuteNonQuery(); }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
         { throw new InvalidOperationException(run.Workflow == "coding" ? "This project already has an active run. Resume or cancel it first." : "This Scene Memory workspace already has an active run. Finish or cancel it before starting another."); }
+        for (int i = 0; i < attachments.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var insert = Command(db, tx, "INSERT INTO agent_run_attachments(run_id,ordinal,data) VALUES($run,$i,$data)",
+                ("$run", run.Id), ("$i", i), ("$data", attachments[i]));
+            insert.ExecuteNonQuery();
+        }
         Event(db, tx, run.Id, "Director", "queued", run.Summary,
             run.Workflow == "coding" ? new("Human", "Director", run.Phase, run.Id, "human", Operation: "Message") : null);
         tx.Commit();
         return Task.FromResult(run);
     }
+    public byte[][] ReadAttachments(string id, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var cmd = Command(db, null, "SELECT data FROM agent_run_attachments WHERE run_id=$run ORDER BY ordinal", ("$run", id));
+        using var reader = cmd.ExecuteReader();
+        var files = new List<byte[]>();
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            files.Add((byte[])reader[0]);
+        }
+        return files.ToArray();
+    }
+
     public Task<AgentRun?> GetAsync(string id, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open();

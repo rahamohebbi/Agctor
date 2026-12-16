@@ -53,8 +53,8 @@
         custom.hidden = model.value !== manual;
         custom.required = !custom.hidden;
     }
-    function options(names, tag, pending) {
-        const items = names.map(name => new Option(name, name));
+    function options(names, tag, pending, vision = []) {
+        const items = names.map(name => new Option(name + (vision.includes(name) ? ' · Vision' : ''), name));
         if (tag && !names.includes(tag)) items.unshift(new Option(tag + (pending ? '' : ' (not listed)'), tag));
         model.replaceChildren(new Option('Choose a model', ''), ...items, new Option('Enter model tag…', manual));
         model.value = tag || '';
@@ -120,11 +120,12 @@
             return;
         }
         status.textContent = 'Checking installed models…';
-        let names = [];
+        let names = [], vision = [];
         try {
             const result = await api('/servers/' + id + '/models', 'GET', null, request.signal);
             if (request !== discovery) return;
             names = result.models;
+            vision = result.visionModels || [];
             status.textContent = names.length ? names.length + ' available on ' + info.name : 'No chat models found. Enter a tag or refresh.';
         } catch (e) {
             if (request !== discovery) return;
@@ -133,7 +134,7 @@
         }
         // A response arriving while someone is typing must not discard the manual tag.
         const previous = model.value;
-        options(names, previous === manual ? '' : previous, false);
+        options(names, previous === manual ? '' : previous, false, vision);
         if (previous === manual) { model.value = manual; toggleCustom(); }
     }
     function suggestion(id) {

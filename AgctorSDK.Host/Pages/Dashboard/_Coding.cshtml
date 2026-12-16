@@ -41,8 +41,16 @@
         <div class="cc-dock">
             <p role="alert" id="cc-error" hidden></p>
             <form id="cc-form">
+                <input id="cc-photo-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden />
+                <div id="cc-photos" class="cc-photos" aria-label="Attached photos" hidden></div>
+                <div id="cc-photo-status" role="status" aria-live="polite" hidden></div>
                 <textarea id="cc-goal" rows="2" aria-label="Message AGCTOR" required maxlength="4000" placeholder="Ask about your project, request changes, or run tests…"></textarea>
                 <div class="cc-bar">
+                    <button type="button" id="cc-add-photo" class="cc-btn" aria-label="Add photo" title="Add photos, drop them here or paste with Ctrl+V or ⌘V">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8M3 18l5-5 3 3 4-5 5 6M19 2v7m-3.5-3.5h7"/><circle cx="8" cy="9" r="1.5"/>
+                        </svg><span>Add photo</span>
+                    </button>
                     <select id="cc-mode" aria-label="Request type">
                         <option value="auto">Auto</option><option value="ask">Ask only</option><option value="edit">Edit</option>
                         <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option>
@@ -60,6 +68,10 @@
     <dialog id="cc-model-dialog" aria-label="Ollama server and model">
         <partial name="_OllamaPicker" model="true" />
         <button class="cc-btn cc-primary" type="button" id="cc-done">Done</button>
+    </dialog>
+    <dialog id="cc-photo-dialog" aria-label="Photo preview">
+        <button type="button" class="cc-btn" id="cc-photo-close" aria-label="Close photo preview">×</button>
+        <img id="cc-photo-large" alt="Attached photo" />
     </dialog>
 </section>
 <dialog id="cc-graph-dialog" aria-label="Agent graph">

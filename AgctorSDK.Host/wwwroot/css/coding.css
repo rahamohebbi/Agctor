@@ -73,6 +73,30 @@
 .cc-dock { width:min(calc(100% - 36px),800px); padding:12px 0 15px }
 #cc-form { border-radius:18px; padding:14px; border:1px solid var(--border); box-shadow:0 3px 18px #152c5a0c }
 #cc-form:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--tint) }
+#cc-form .cc-bar { gap:7px }
+#cc-add-photo { color:var(--accent); padding:6px 9px; font-size:12px; gap:6px; flex-shrink:0 }
+.cc-photos { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:6px 4px 10px }
+.cc-photo { position:relative }
+.cc-preview { display:block; background:var(--soft); border:1px solid var(--border); border-radius:10px; overflow:hidden }
+#coding .cc-preview { cursor:zoom-in }
+.cc-preview img { display:block; width:68px; height:56px; object-fit:cover }
+.cc-remove-photo { position:absolute; top:-6px; right:-7px; color:white; background:#26364a; border:2px solid var(--paper); width:23px; height:23px; border-radius:50%; font:16px/18px system-ui }
+#cc-photo-status { font-size:12px; color:var(--muted); padding:0 4px 8px }
+#cc-photo-status.cc-danger { color:var(--red) }
+#cc-photo-status button { margin-left:5px; text-decoration:underline }
+#cc-photo-dialog { margin:auto; padding:0; background:var(--paper); border-radius:12px; max-width:94vw; max-height:92dvh }
+#cc-photo-dialog::backdrop { background:#0a1428bb }
+#cc-photo-large { display:block; max-height:90dvh; max-width:92vw; object-fit:contain }
+#cc-photo-close { position:absolute; top:10px; right:10px; height:34px; width:34px; color:var(--ink); font-size:21px }
+.cc-work.cc-drop::after { content:"Drop photos here"; position:absolute; inset:10px; display:grid; place-items:center; pointer-events:none; z-index:4; border:2px dashed var(--accent); border-radius:14px; background:color-mix(in srgb,var(--tint) 94%,transparent); color:var(--accent); font-weight:650; font-size:18px }
+.cc-work { position:relative }
+.cc-user details { margin-top:6px; font-size:12px }
+#cc-form #cc-mode { flex-shrink:0 }
+@container (max-width:600px) {
+    #cc-add-photo span { display:none }
+    #cc-form #cc-mode { max-width:30% }
+    #cc-form .cc-bar { gap:4px }
+}
 #coding #cc-goal { color:inherit; display:block; padding:2px 4px; background:transparent; border:0; resize:none; outline:none; width:100%; min-height:56px; font:15px/1.55 system-ui,sans-serif }
 #coding #cc-mode,#coding #cc-model { padding:6px 8px; background:var(--soft); border:0; font-size:12px }
 #coding #cc-model { max-width:62%; text-align:left; color:var(--muted) }

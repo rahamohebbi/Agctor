@@ -4,11 +4,12 @@ using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Coding;
 using Microsoft.AspNetCore.Mvc;
 using AgctorSDK.Host.Services.Models;
+using System.Security.Cryptography;
 
 namespace AgctorSDK.Host.Controllers;
 
 [ApiController, LocalDashboard, Route("api/coding"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers) : ControllerBase
+public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients) : ControllerBase
 {
     public sealed record Decision(long Revision, string QuestionId, string Choice, string? Text);
 
@@ -28,7 +29,23 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         });
     }
 
-    [HttpPost("runs")]
+    [HttpPost("vision")]
+    public async Task<IActionResult> Vision(OllamaChoice choice, CancellationToken ct)
+    {
+        OllamaServers.ValidateChoice(choice);
+        var server = servers.Read().Find(choice.ServerId);
+        var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server, choice.Model, ct);
+        return Ok(new { supported, warning = PhotoWarning(supported, choice.Model) });
+    }
+
+    private static string? PhotoWarning(bool? supported, string model) => supported switch
+    {
+        true => null,
+        false => $"{model} cannot read photos. Choose a vision model or remove the photos.",
+        null => $"Could not verify photo support for {model}. Check the server, choose a vision model or remove the photos."
+    };
+
+    [HttpPost("runs"), RequestSizeLimit(12 * 1024 * 1024)]
     public async Task<IActionResult> Start(CodingRequest input, CancellationToken ct)
     {
         var path = workspace.Project(input.Project);
@@ -44,8 +61,19 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             return Conflict(new { error = input.Create ? "Folder already exists. Open it as an existing project." : "Project not found." });
         if (input.Mode is not (null or "auto" or "ask" or "edit" or "test" or "unit" or "integration"))
             return BadRequest(new { error = "Unknown coding mode." });
+        var photos = input.Images ?? [];
+        input = input with { Images = null };
+        if (photos.Length > 0)
+        {
+            if (input.Mode is not ("auto" or "ask" or "edit"))
+                return BadRequest(new { error = "Use Auto, Ask only or Edit for a photo message." });
+            CodingPhotos.Validate(photos);
+            var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server, input.Model, ct);
+            if (PhotoWarning(supported, input.Model) is { } warning)
+                return BadRequest(new { error = warning });
+        }
         var id = Guid.NewGuid().ToString("N");
-        var state = new CodingState(input) { Server = server, ThreadId = id };
+        var state = new CodingState(input) { Server = server, ThreadId = id, PhotoCount = photos.Length };
         if (input.ParentId != null)
         {
             var history = new List<CodingTurn>();
@@ -70,7 +98,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         state.Suite = input.Mode switch
         {
             "test" or "unit" or "integration" => input.Mode,
-            "auto" => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
+            "auto" when photos.Length == 0 => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
             {
                 "run unit tests" or "run the unit tests" => "unit",
                 "run integration tests" or "run the integration tests" => "integration",
@@ -79,13 +107,15 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             },
             _ => null
         };
-        var run = await workspace.Store.CreateAsync(new AgentRun
+        var requestHash = SourceFiles.Hash(JsonSerializer.Serialize(input) +
+            string.Concat(photos.Select(photo => Convert.ToHexString(SHA256.HashData(photo)))));
+        var run = await workspace.Store.CreateWithAttachmentsAsync(new AgentRun
         {
             Id = id,
-            RequestId = input.RequestId, RequestHash = SourceFiles.Hash(JsonSerializer.Serialize(input)),
+            RequestId = input.RequestId, RequestHash = requestHash,
             WorkspaceId = CodingFlow.Key(path), Workflow = "coding", ScenarioId = "coding", Phase = state.Suite == null ? "Index" : "Verify",
             Summary = "Queued for the coding agent.", State = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web)
-        }, ct);
+        }, photos, ct);
         workspace.Wake();
         return Ok(new { run.Id });
     }
@@ -114,7 +144,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             run.Id, run.Status, run.Summary, run.Revision, run.Phase, run.IsTerminal, run.Question, run.ActiveCalls, run.Reply,
             state = new
             {
-                s.Input, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
+                s.Input, s.PhotoCount, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
                 changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits }),
                 sources = s.Context?.Hits.Select(h => new { h.Path, h.Line }),
                 limited = s.Context?.Limited
@@ -130,6 +160,16 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             messages.Add(Message(run));
         messages.Reverse();
         return Ok(messages);
+    }
+
+    [HttpGet("runs/{id}/photos")]
+    public async Task<IActionResult> Photos(string id, CancellationToken ct)
+    {
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || run.Workflow != "coding" ||
+            run.WorkspaceId != CodingFlow.Key(workspace.Project(CodingState.Read(run).Input.Project)))
+            return NotFound();
+        return Ok(workspace.Store.ReadAttachments(id, ct));
     }
 
     [HttpGet("runs/{id}/graph")]

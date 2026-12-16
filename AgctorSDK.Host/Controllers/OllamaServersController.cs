@@ -50,19 +50,18 @@ public sealed class OllamaServersController(OllamaServers servers, IHttpClientFa
         try
         {
             var installed = await OllamaModelCatalog.ReadTagsAsync(http, server.Url, deadline.Token);
-            var excluded = new ConcurrentDictionary<string, bool>();
+            var capabilities = new ConcurrentDictionary<string, SelectableModel>();
             await Parallel.ForEachAsync(installed, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
                 async (item, token) =>
                 {
                     if (deadline.IsCancellationRequested) return;
-                    var key = ("ollama-chat", id, item.Name, item.Digest);
-                    if (!cache.TryGetValue(key, out bool completion))
+                    var key = ("ollama-capabilities", id, item.Name, item.Digest);
+                    if (!cache.TryGetValue(key, out SelectableModel? info) || info == null)
                     {
                         try
                         {
-                            var info = await ModelCapabilitiesService.InspectAtAsync(http, server.Url, item.Name, deadline.Token, allowUnknown: true);
-                            completion = info.Completion;
-                            if (item.Digest != null) cache.Set(key, completion, TimeSpan.FromMinutes(5));
+                            info = await ModelCapabilitiesService.InspectAtAsync(http, server.Url, item.Name, deadline.Token, allowUnknown: true);
+                            if (item.Digest != null) cache.Set(key, info, TimeSpan.FromMinutes(5));
                         }
                         catch (Exception ex) when (!token.IsCancellationRequested && ex is
                             HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
@@ -71,9 +70,13 @@ public sealed class OllamaServersController(OllamaServers servers, IHttpClientFa
                             return;
                         }
                     }
-                    if (!completion) excluded[item.Name] = true;
+                    capabilities[item.Name] = info;
                 });
-            return Ok(new { models = installed.Where(m => !excluded.ContainsKey(m.Name)).Select(m => m.Name).Distinct() });
+            return Ok(new
+            {
+                models = installed.Where(m => !capabilities.TryGetValue(m.Name, out var info) || info.Completion).Select(m => m.Name).Distinct(),
+                visionModels = capabilities.Values.Where(m => m.Completion && m.Vision == true).Select(m => m.Name)
+            });
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or JsonException)
         {

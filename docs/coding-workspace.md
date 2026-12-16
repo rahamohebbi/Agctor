@@ -17,6 +17,14 @@ Use **Ask only** for a read-only conversation, or choose **Edit** or a test suit
 
 **New chat** starts a separate thread. **Recent chats** groups the latest 100 runs into threads. Opening a thread restores up to 30 turns. AGCTOR sends bounded context from up to six previous turns in the same project, which can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
 
+## Share screenshots and photos
+
+Use **Add photo**, drop files onto the conversation, or paste an image with Ctrl+V or ⌘V. Click a thumbnail to enlarge it or use × to remove it. Attach up to four JPG, PNG or WebP images per message, up to 20 MB each. The browser prepares each image locally, limiting it to 1920 pixels on its longest side and 2 MB. Sending a photo without text asks for a description.
+
+Choose a model marked **Vision** on the selected Ollama server. AGCTOR checks the model's advertised capabilities when you attach a photo or switch models, and again before starting work. If it cannot confirm vision support, change models or remove the photos to send. Use **Auto**, **Ask only** or **Edit**. Test-only commands do not take images.
+
+The selected Ollama server receives the prepared images during that turn. AGCTOR stores them in the local coding database without encryption. Expand the photo count on the message to see them again. Later messages can include previous answers in their context. Reattach an image if you want the model to inspect it again.
+
 ## Arrange the agent graph
 
 Select **Agent graph** for the latest turn or **Graph** on an earlier reply. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
