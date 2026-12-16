@@ -516,6 +516,44 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Contains(videoGraph.Nodes, n => n.Id == "3D Stage Graph" && n.Kind == "peer-graph");
     }
 
+    [Theory]
+    [InlineData("not-json")]
+    [InlineData("{}")]
+    [InlineData("{\"entities\":[{}]}")]
+    public async Task EmptyArchitectResponseDoesNotCompileAStockSceneOrReuseADraft(string content)
+    {
+        var ws = await _memory.CreateAsync("Night");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("robot", "A robot watches the city light up street by street.", WorkspaceId: ws.Id),
+            Model = "test", StoryName = "Night"
+        };
+        var response = JsonSerializer.Serialize(new { message = new { content } });
+        var architect = new OllamaStage3DSetArchitect(new QueuedOllamaHttpClientFactory(new Queue<string>([response, response])));
+        await Assert.ThrowsAsync<JsonException>(() => architect.DesignSetAndAssetsAsync(ws, [], [], state, default));
+        state.DraftDocument = JsonSerializer.SerializeToElement(new { entities = new[] { new { id = "old", shape = "Mannequin" } } });
+        await Assert.ThrowsAsync<JsonException>(() => architect.DesignSetAndAssetsAsync(ws, [], [], state, default));
+    }
+
+    [Fact]
+    public async Task StreetDoesNotCreateATreeAndMissingScriptActionsDoNotStartAWalk()
+    {
+        var ws = await _memory.CreateAsync("Night");
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("robot", "Shot 1 (0-10s) A robot stands motionless. Lights appear street by street.", WorkspaceId: ws.Id),
+            Model = "test", StoryName = "Night"
+        };
+        var design = JsonSerializer.Serialize(new { entities = new[] { new { id = "bot", name = "Robot", kind = "Character", shape = "Box" } } });
+        var factory = new QueuedOllamaHttpClientFactory(new Queue<string>([
+            JsonSerializer.Serialize(new { message = new { content = design } }),
+            JsonSerializer.Serialize(new { message = new { content = "{}" } })
+        ]));
+        state.DraftDocument = await new OllamaStage3DSetArchitect(factory).DesignSetAndAssetsAsync(ws, [], [], state, default);
+        Assert.DoesNotContain(state.DraftDocument.Value.GetProperty("entities").EnumerateArray(), e => e.GetProperty("shape").GetString() == "Tree");
+        await Assert.ThrowsAsync<JsonException>(() => new OllamaStage3DSpatialBlocker(factory).PlanBlockingAndActionsAsync(ws, [], state, default));
+    }
+
     [Fact]
     public async Task LocalLlmSpecialists_StripQwenThinkBlocks_RecoverAliases_AndFillIncompletePromptCameraAndTransition()
     {

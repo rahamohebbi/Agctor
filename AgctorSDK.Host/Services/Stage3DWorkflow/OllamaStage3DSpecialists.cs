@@ -331,36 +331,31 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             referenceImageRoles = state.Input.ReferenceImages?.Select((r, i) => new { index = i + 1, r.Name, r.Role })
         }, Stage3DOllamaHelper.WebJson);
 
-        try
-        {
-            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
-            if (reply != null)
-            {
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "creativeBrief", "brief") is JsonObject briefObj)
-                    state.CreativeBrief = Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state, briefObj);
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "title") is { } titleNode)
-                    draft["title"] = titleNode.DeepClone();
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "durationSec", "duration") is JsonValue durNode &&
-                    (durNode.TryGetValue<double>(out _) || durNode.TryGetValue<int>(out _) || durNode.TryGetValue<long>(out _)))
-                    draft["durationSec"] = durNode.DeepClone();
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "set", "room", "environment") is JsonObject setObj)
-                    draft["set"] = setObj.DeepClone();
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "objects", "assets", "actors") is JsonArray entArr && entArr.Count > 0)
-                    draft["entities"] = MergeEntitiesPreservingSpatial(draft["entities"] as JsonArray, entArr);
+        // An empty model response is not a design. Let the Director retry the
+        // failed step instead of compiling a generic set or reusing an old draft.
+        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct)
+            ?? throw new JsonException("The 3D architect returned invalid JSON. Check the selected Ollama model.");
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "objects", "assets", "actors") is not JsonArray entArr ||
+            !entArr.OfType<JsonObject>().Any(e => Stage3DOllamaHelper.GetNodeCI(e, "name", "id") is JsonValue v &&
+                v.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name)))
+            throw new JsonException("The 3D architect returned no usable objects. Check the selected Ollama model.");
 
-                EnsureRichSetAndEntitiesForIncompletePrompt(draft, workspace, existingBlueprints, state);
-                return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch
-        {
-            // Fall through to deterministic architect synthesis below when Ollama is unreachable
-        }
-
-        EnsureRichSetAndEntitiesForIncompletePrompt(draft, workspace, existingBlueprints, state);
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "creativeBrief", "brief") is JsonObject briefObj)
+            state.CreativeBrief = Stage3DOllamaHelper.BuildOrUpdateCreativeBrief(state, briefObj);
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "title") is { } titleNode)
+            draft["title"] = titleNode.DeepClone();
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "durationSec", "duration") is JsonValue durNode &&
+            (durNode.TryGetValue<double>(out _) || durNode.TryGetValue<int>(out _) || durNode.TryGetValue<long>(out _)))
+            draft["durationSec"] = durNode.DeepClone();
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "set", "room", "environment") is JsonObject setObj)
+            draft["set"] = setObj.DeepClone();
+        draft["entities"] = MergeEntitiesPreservingSpatial(draft["entities"] as JsonArray, entArr);
+        EnsureRichSetAndEntitiesForIncompletePrompt(draft, existingBlueprints, state);
         return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
     }
+
+    private static bool MentionsTree(string text) =>
+        Regex.IsMatch(text, @"\btrees?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static JsonArray MergeEntitiesPreservingSpatial(JsonArray? existing, JsonArray incoming)
     {
@@ -409,7 +404,6 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
 
     private static void EnsureRichSetAndEntitiesForIncompletePrompt(
         JsonObject draft,
-        SceneWorkspace workspace,
         IReadOnlyList<SceneSetBlueprint> blueprints,
         SceneStage3DState state)
     {
@@ -482,31 +476,6 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
         }
 
         var entities = draft["entities"] as JsonArray ?? new JsonArray();
-        if (entities.Count == 0)
-        {
-            foreach (var we in workspace.Entities.Where(e => e.Kind is "Character" or "Object"))
-            {
-                if (!lower.Contains(we.Name.ToLowerInvariant()) && workspace.Entities.Count > 3) continue;
-                entities.Add(new JsonObject
-                {
-                    ["id"] = we.Id,
-                    ["name"] = we.Name,
-                    ["kind"] = we.Kind == "Character" ? "Character" : "Prop",
-                    ["shape"] = we.Kind == "Character" ? "Mannequin" : NormalizeShape(null, we.Name, "Prop")
-                });
-            }
-            if (!entities.OfType<JsonObject>().Any(e => e["kind"]?.GetValue<string>() == "Character"))
-            {
-                entities.Add(new JsonObject
-                {
-                    ["id"] = "actor_1",
-                    ["name"] = lower.Contains("maya") ? "Maya" : lower.Contains("detective") ? "Detective" : lower.Contains("knight") ? "Knight" : "Protagonist",
-                    ["kind"] = "Character",
-                    ["shape"] = "Mannequin"
-                });
-            }
-        }
-
         // Gap-fill supporting 3D furniture & props if the scene only has a bare character
         bool hasSetPieces = entities.OfType<JsonObject>().Any(e =>
             e["kind"]?.GetValue<string>() is "Furniture" or "Landmark" or "Prop" or "Vehicle");
@@ -563,7 +532,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             }
             else
             {
-                bool natural = lower.Contains("forest") || lower.Contains("park") || lower.Contains("tree");
+                bool natural = Regex.IsMatch(lower, @"\b(forest|park)\b") || MentionsTree(lower);
                 entities.Add(new JsonObject
                 {
                     ["id"] = "landmark_1",
@@ -591,7 +560,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
         var nl = name.ToLowerInvariant();
         if (nl.Contains("table") || nl.Contains("desk") || nl.Contains("chair") || nl.Contains("sofa") || nl.Contains("couch") || nl.Contains("bed") || nl.Contains("counter") || nl.Contains("shelf"))
             return "Furniture";
-        if (nl.Contains("tree") || nl.Contains("pillar") || nl.Contains("door"))
+        if (MentionsTree(nl) || nl.Contains("pillar") || nl.Contains("door"))
             return "Landmark";
         return "Prop";
     }
@@ -632,7 +601,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
         if (l.Contains("shelf") || l.Contains("bookcase")) return "Bookshelf";
         if (l.Contains("table")) return "Table";
         if (l.Contains("car") || l.Contains("vehicle")) return "Car";
-        if (l.Contains("tree")) return "Tree";
+        if (MentionsTree(l)) return "Tree";
         if (l.Contains("pillar") || l.Contains("column")) return "Pillar";
         if (l.Contains("door")) return "Doorway";
         if (l.Contains("window")) return "Window";
@@ -685,29 +654,16 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             priorShotEndingTransforms = priorEnd?.EntityTransforms
         }, Stage3DOllamaHelper.WebJson);
 
-        try
-        {
-            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
-            if (reply != null)
-            {
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "placements", "objects") is JsonArray incomingPlacements &&
-                    draft["entities"] is JsonArray existingEntities)
-                {
-                    ApplyPlacementUpdates(existingEntities, incomingPlacements);
-                }
-                if (Stage3DOllamaHelper.GetNodeCI(reply, "actionClips", "actions", "animations", "choreography") is JsonArray clips && clips.Count > 0)
-                {
-                    draft["actionClips"] = clips.DeepClone();
-                }
-                EnsureRelationalDefaults(draft, state.Input.Prompt);
-                return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch
-        {
-            // Fall through to deterministic relational blocking below
-        }
+        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct)
+            ?? throw new JsonException("The 3D blocking agent returned invalid JSON.");
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "placements", "objects") is JsonArray incomingPlacements &&
+            draft["entities"] is JsonArray existingEntities)
+            ApplyPlacementUpdates(existingEntities, incomingPlacements);
+        if (Stage3DOllamaHelper.GetNodeCI(reply, "actionClips", "actions", "animations", "choreography") is JsonArray clips && clips.Count > 0)
+            draft["actionClips"] = clips.DeepClone();
+        else if (Regex.IsMatch(state.Input.Prompt ?? "", @"(?im)^\s*(?:shot|clip)\s+\d+\b") &&
+                 draft["entities"] is JsonArray actors && actors.OfType<JsonObject>().Any(e => e["kind"]?.GetValue<string>() is "Character" or "Animal"))
+            throw new JsonException("The blocking agent omitted the scripted actions. Retry the shot plan.");
 
         EnsureRelationalDefaults(draft, state.Input.Prompt);
         return JsonSerializer.Deserialize<JsonElement>(draft.ToJsonString(), Stage3DOllamaHelper.WebJson);
@@ -848,7 +804,15 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
                     .FirstOrDefault(e => e["shape"]?.GetValue<string>() is "Mug" or "Bottle" or "Bowl")?["id"]?.GetValue<string>();
                 var targetId = primaryTableId ?? focalFurnitureId;
 
-                if (targetId != null)
+                if (Regex.IsMatch(lower, @"\b(motionless|stationary|stands? still|feet (?:firmly )?planted)\b"))
+                {
+                    fallbackClips.Add(new JsonObject
+                    {
+                        ["entityId"] = actorId, ["startSec"] = 0, ["endSec"] = dur,
+                        ["promptSpan"] = "remains stationary", ["action"] = "Idle"
+                    });
+                }
+                else if (targetId != null)
                 {
                     double walkEnd = Math.Round(dur * 0.52, 1);
                     fallbackClips.Add(new JsonObject
