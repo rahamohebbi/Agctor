@@ -16,14 +16,35 @@
   color: var(--arg-text);
   overflow: hidden;
 }
+.arg-expanded {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.arg-expanded > .arg-root, .arg-root:fullscreen {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.arg-expanded .arg-viewport, .arg-root:fullscreen .arg-viewport { min-height: 0; }
 .arg-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 10px 14px 6px;
 }
-.arg-focus-wrap { flex: 1; min-width: 0; }
+.arg-focus-wrap { flex: 1 1 190px; min-width: 0; }
 .arg-focus {
   width: 100%;
   border: 1px solid #3a4452;
@@ -35,6 +56,8 @@
 }
 .arg-zoom-controls {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
@@ -51,7 +74,9 @@
   font-weight: 600;
   cursor: pointer;
 }
-.arg-zoom-controls button:hover,
+.arg-zoom-controls button:disabled { opacity: .48; cursor: default; }
+.arg-zoom-controls .arg-fullscreen { color: #80efda; border-color: #39756c; }
+.arg-zoom-controls button:hover:enabled,
 .arg-fit:hover { border-color: #64E7D2; }
 .arg-zoom-label {
   min-width: 44px;
@@ -66,6 +91,8 @@
   overflow: hidden;
   cursor: grab;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .arg-viewport:active { cursor: grabbing; }
 .arg-world {
@@ -84,6 +111,7 @@
 .arg-nodes { position: absolute; inset: 0; }
 .arg-node {
   position: absolute;
+  cursor: move;
   width: 170px;
   height: 100px;
   box-sizing: border-box;
@@ -98,6 +126,11 @@
   text-align: center;
   gap: 4px;
   box-shadow: none;
+}
+.arg-node:focus-visible, .arg-node.arg-dragging {
+  outline: 2px solid #91eedf;
+  outline-offset: 3px;
+  z-index: 1;
 }
 .arg-node[data-kind="agent"],
 .arg-node[data-kind="human"] { background: var(--arg-agent); }
@@ -138,7 +171,8 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.arg-spin {
+.arg-pending .arg-kind::before {
+  content: '';
   width: 8px;
   height: 8px;
   border: 1.3px solid currentColor;
@@ -161,12 +195,18 @@
 }
 .arg-empty[hidden] { display: none !important; }
 .arg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 18px;
   margin: 0;
   padding: 10px 14px 12px;
   text-align: center;
   font-size: 11px;
   color: var(--arg-mute);
 }
+.arg-save { color: #80efda; }
+.arg-save:empty { display: none; }
 .arg-sr {
   position: absolute;
   width: 1px;

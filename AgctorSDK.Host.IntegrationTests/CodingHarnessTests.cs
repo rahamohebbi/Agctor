@@ -30,7 +30,10 @@ public sealed class CodingHarnessTests : IDisposable
         });
         using var client = app.CreateClient();
         var html = await client.GetStringAsync("/Dashboard/CodeGraph");
-        Assert.Contains("cc-stages", html);
+        Assert.DoesNotContain("cc-stages", html);
+        Assert.Contains("cc-messages", html);
+        Assert.Contains("cc-graph-dialog", html);
+        Assert.Contains("chat-diagrams.js", html);
         Assert.Contains("id=\"cc-live\" hidden", html);
         Assert.Contains("Pause animation", html);
         Assert.Contains("coding.js", html);

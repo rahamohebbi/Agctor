@@ -23,7 +23,7 @@ object.
 - **Tools**: C# and Python code execution, filesystem, code editor
 - **Timeouts** as a supervisor actor, with progress and partial results
 - **Host**: agent dashboard, scenario workflows, REST API, Swagger, and a TCP MCP listener
-- **[Coding workspace](docs/coding-workspace.md)** — create or edit a local project with Ollama, review a patch and run project checks
+- **[Coding workspace](docs/coding-workspace.md)** — chat about a project with Ollama, draw architecture diagrams, inspect agent interactions, review edits and run tests
 - **Project memory and CodeGraph**: project knowledge, retrieval providers, and code analysis
 - **CLI** for sending a prompt to a root agent
 - **Observability**: logging, metrics, and visualization helpers

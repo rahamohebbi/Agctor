@@ -270,20 +270,23 @@
             '    </select>' +
             '  </label>' +
             '  <div class="arg-zoom-controls">' +
+            '    <button type="button" class="arg-reset" disabled>Reset layout</button>' +
             '    <button type="button" class="arg-fit" title="Fit graph">Fit graph</button>' +
             '    <button type="button" class="arg-zoom-out" aria-label="Zoom out">−</button>' +
             '    <span class="arg-zoom-label">100%</span>' +
             '    <button type="button" class="arg-zoom-in" aria-label="Zoom in">+</button>' +
+            '    <button type="button" class="arg-fullscreen" aria-pressed="false">Full screen</button>' +
             '  </div>' +
             '</div>' +
-            '<div class="arg-viewport" tabindex="0" role="img" aria-label="Agent run graph">' +
+            '<div class="arg-viewport" role="group" aria-label="Agent run graph">' +
+            '  <canvas class="arg-canvas" aria-hidden="true"></canvas>' +
             '  <div class="arg-world">' +
-            '    <canvas class="arg-canvas"></canvas>' +
             '    <div class="arg-nodes"></div>' +
             '    <p class="arg-empty">Loading agent topology…</p>' +
             '  </div>' +
             '</div>' +
-            '<p class="arg-legend">Highlighted nodes = pending work · Moving dots = messages · Drag to explore</p>';
+            '<div class="arg-legend"><span>Drag nodes to arrange · Drag background to pan · Scroll to zoom</span>' +
+            '<span class="arg-save" role="status"></span></div>';
         host.replaceChildren(root);
 
         var viewport = root.querySelector('.arg-viewport');
@@ -294,6 +297,38 @@
         var focusEl = root.querySelector('.arg-focus');
         var zoomLabel = root.querySelector('.arg-zoom-label');
         var ctx = canvas.getContext('2d');
+        var reset = root.querySelector('.arg-reset');
+        var full = root.querySelector('.arg-fullscreen');
+        var status = root.querySelector('.arg-save');
+        var scope = options.layoutKey || options.scenarioUrl || options.topologyUrl;
+        var storageKey = scope && 'agctor.graph.layout.v1:' + scope;
+        var positions = new Map();
+        var scene, drag, expanded;
+
+        // Persist only overrides. The scenario's editable flow and other runs stay untouched.
+        if (storageKey) {
+            try {
+                var stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
+                if (Array.isArray(stored)) stored.forEach(function (point) {
+                    if (point && typeof point.id === 'string' && Number.isFinite(point.x) && Number.isFinite(point.y))
+                        positions.set(point.id, { x: point.x, y: point.y });
+                });
+            } catch (_) { status.textContent = 'Saved layout unavailable'; }
+        }
+        reset.disabled = !positions.size;
+        function saveLayout() {
+            reset.disabled = !positions.size;
+            try {
+                if (!storageKey) throw new Error('No layout key');
+                if (positions.size) {
+                    var points = Array.from(positions, function (entry) {
+                        return { id: entry[0], x: entry[1].x, y: entry[1].y };
+                    });
+                    localStorage.setItem(storageKey, JSON.stringify(points));
+                } else localStorage.removeItem(storageKey);
+                status.textContent = positions.size ? 'Layout saved in this browser' : 'Layout reset';
+            } catch (_) { status.textContent = 'Layout could not be saved'; }
+        }
 
         var state = {
             snapshot: { nodes: [], edges: [], activeCalls: [] },
@@ -303,11 +338,6 @@
             scale: 1,
             panX: 0,
             panY: 0,
-            contentW: 800,
-            contentH: 480,
-            dragging: false,
-            lastX: 0,
-            lastY: 0,
             fitted: false,
             clock: 0,
             raf: 0,
@@ -335,19 +365,37 @@
         function applyTransform() {
             world.style.transform = 'translate(' + state.panX + 'px,' + state.panY + 'px) scale(' + state.scale + ')';
             zoomLabel.textContent = Math.round(state.scale * 100) + '%';
+            paint();
         }
 
         function fit() {
             var vw = viewport.clientWidth || 640;
             var vh = viewport.clientHeight || 420;
-            var pad = 24;
-            var sx = (vw - pad * 2) / Math.max(state.contentW, 1);
-            var sy = (vh - pad * 2) / Math.max(state.contentH, 1);
-            // Allow modest zoom-in when the compact graph is smaller than the pane.
-            state.scale = Math.max(0.45, Math.min(1.75, Math.min(sx, sy)));
-            state.panX = (vw - state.contentW * state.scale) / 2;
-            state.panY = (vh - state.contentH * state.scale) / 2;
-            state.fitted = true;
+            var points = Object.values(scene.positions);
+            if (!points.length) {
+                state.fitted = false;
+                state.scale = 1;
+                state.panX = state.panY = 0;
+                applyTransform();
+                return;
+            }
+            var xs = points.map(function (p) { return p.x; });
+            var ys = points.map(function (p) { return p.y; });
+            var left = Math.min(...xs), right = Math.max(...xs);
+            var top = Math.min(...ys), bottom = Math.max(...ys);
+            state.scale = Math.max(0.01, Math.min(1.75, (vw - 56) / (right - left + NODE_W),
+                (vh - 56) / (bottom - top + NODE_H)));
+            state.panX = (vw - (left + right) * state.scale) / 2;
+            state.panY = (vh - (top + bottom) * state.scale) / 2;
+            state.fitted = !!viewport.clientWidth && !!viewport.clientHeight;
+            applyTransform();
+        }
+
+        function zoom(factor, x, y) {
+            var next = Math.max(0.01, Math.min(2.2, state.scale * factor));
+            state.panX = x - (x - state.panX) * next / state.scale;
+            state.panY = y - (y - state.panY) * next / state.scale;
+            state.scale = next;
             applyTransform();
         }
 
@@ -398,13 +446,17 @@
             var savedLayouts = (state.snapshot && state.snapshot.layouts)
                 || (state.snapshot && state.snapshot.flow && state.snapshot.flow.ui && state.snapshot.flow.ui.nodeLayouts)
                 || null;
-            var laid = layout(filtered, viewport.clientWidth || 640, viewport.clientHeight || 420, savedLayouts);
-            state.contentW = laid.width;
-            state.contentH = laid.height;
-            world.style.width = laid.width + 'px';
-            world.style.height = laid.height + 'px';
-            canvas.width = laid.width;
-            canvas.height = laid.height;
+            // Use the full topology for stable coordinates across focus filters and viewport sizes.
+            var automatic = layout(topology, 0, 0, savedLayouts).positions;
+            var visible = Object.create(null);
+            Object.keys(keep).forEach(function (id) {
+                visible[id] = positions.get(id) || automatic[id];
+            });
+            var width = viewport.clientWidth || 640, height = viewport.clientHeight || 420;
+            world.style.width = width + 'px';
+            world.style.height = height + 'px';
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
 
             var flowIds = {};
             Object.keys(filtered.nodes).forEach(function (id) { flowIds[id] = true; });
@@ -412,6 +464,53 @@
                 return topology.locked ? mapOntoFlow(id, flowIds) : id;
             };
 
+            var cards = new Map();
+            scene = { positions: visible, cards: cards, filtered: filtered, remap: remap };
+            var focused = document.activeElement;
+            var focusedId = nodesEl.contains(focused) && focused.dataset.id;
+            var nodeCount = Object.keys(visible).length;
+            emptyEl.hidden = nodeCount > 0;
+            if (!nodeCount) {
+                emptyEl.textContent = 'No flow graph yet. Edit the conversation flow, then start a sequence to watch live activity.';
+            }
+            nodesEl.replaceChildren();
+            Object.keys(visible).forEach(function (id) {
+                var node = filtered.nodes[id];
+                var kind = node.kind || 'agent';
+                var el = document.createElement('div');
+                el.className = 'arg-node';
+                el.tabIndex = 0;
+                el.dataset.id = id;
+                el.title = 'Drag or use arrow keys to move. Hold Shift for larger steps.';
+                cards.set(id, el);
+                place(el, visible[id]);
+                el.style.borderColor = color(kind);
+                el.dataset.kind = kind;
+                var title = kind === 'llm' ? 'Ollama' : titleText(id, node);
+                function textNode(tag, cls, value) {
+                    var part = document.createElement(tag);
+                    part.className = cls;
+                    part.textContent = value;
+                    return part;
+                }
+                el.append(textNode('span', 'arg-kind', kindLabel(kind)),
+                    textNode('strong', 'arg-title', title),
+                    textNode('span', 'arg-detail', detailText(id, node)));
+                nodesEl.appendChild(el);
+            });
+            if (focusedId && cards.has(focusedId)) cards.get(focusedId).focus({ preventScroll: true });
+            if (!state.fitted) fit();
+            else applyTransform();
+        }
+
+        function place(card, point) {
+            card.style.left = (point.x - NODE_W / 2) + 'px';
+            card.style.top = (point.y - NODE_H / 2) + 'px';
+        }
+
+        // Only paint the visible canvas. Large or negative node positions never grow the bitmap.
+        function paint() {
+            var filtered = scene.filtered, remap = scene.remap;
             var now = Date.now();
             var pending = pendingSet(now, remap);
             var active = {};
@@ -424,43 +523,19 @@
                 if (to) active[to] = true;
             });
 
-            var nodeCount = Object.keys(laid.positions).length;
-            emptyEl.hidden = nodeCount > 0;
-            if (!nodeCount) {
-                emptyEl.textContent = 'No flow graph yet. Edit the conversation flow, then start a sequence to watch live activity.';
-            }
-            nodesEl.replaceChildren();
-            Object.keys(laid.positions).forEach(function (id) {
-                var node = filtered.nodes[id];
-                var kind = node.kind || 'agent';
-                var pos = laid.positions[id];
-                var el = document.createElement('div');
-                el.className = 'arg-node' + (pending[id] || active[id] ? ' arg-node-hot' : '');
-                el.style.left = (pos.x - NODE_W / 2) + 'px';
-                el.style.top = (pos.y - NODE_H / 2) + 'px';
-                el.style.borderColor = color(kind);
-                el.dataset.kind = kind;
-                var title = kind === 'llm' ? 'Ollama' : titleText(id, node);
-                el.innerHTML =
-                    '<span class="arg-kind">' + kindLabel(kind) + '</span>' +
-                    '<strong class="arg-title">' + title + '</strong>' +
-                    '<span class="arg-detail">' + detailText(id, node) + '</span>';
-                if (pending[id]) {
-                    var spin = document.createElement('span');
-                    spin.className = 'arg-spin';
-                    spin.setAttribute('aria-hidden', 'true');
-                    el.querySelector('.arg-kind').prepend(spin);
-                }
-                nodesEl.appendChild(el);
+            scene.cards.forEach(function (card, id) {
+                card.classList.toggle('arg-node-hot', !!active[id]);
+                card.classList.toggle('arg-pending', !!pending[id]);
             });
-
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.setTransform(state.scale, 0, 0, state.scale, state.panX, state.panY);
             ctx.lineWidth = 1.4;
             ctx.setLineDash([5, 6]);
             Object.keys(filtered.edges).forEach(function (key) {
                 var e = filtered.edges[key];
-                var a = laid.positions[e.from];
-                var b = laid.positions[e.to];
+                var a = scene.positions[e.from];
+                var b = scene.positions[e.to];
                 if (!a || !b) return;
                 var midX = (a.x + b.x) / 2;
                 var midY = (a.y + b.y) / 2 - 28;
@@ -475,8 +550,8 @@
 
             // Moving dots for recent flights (remapped onto flow nodes when locked).
             state.flights.forEach(function (f) {
-                var a = laid.positions[remap(f.from)];
-                var b = laid.positions[remap(f.to)];
+                var a = scene.positions[remap(f.from)];
+                var b = scene.positions[remap(f.to)];
                 if (!a || !b) return;
                 var t = Math.min(1, (now - f.started) / FLIGHT_MS);
                 var midX = (a.x + b.x) / 2;
@@ -489,8 +564,8 @@
                 ctx.fill();
             });
             (state.snapshot.activeCalls || []).forEach(function (c) {
-                var a = laid.positions[remap(c.from)];
-                var b = laid.positions[remap(c.to)];
+                var a = scene.positions[remap(c.from)];
+                var b = scene.positions[remap(c.to)];
                 if (!a || !b) return;
                 var until = c.confirmedUntil ? Date.parse(c.confirmedUntil) : 0;
                 if (until && until < now) return;
@@ -505,15 +580,14 @@
                 ctx.arc(x, y, 3.5, 0, Math.PI * 2);
                 ctx.fill();
             });
-
-            if (!state.fitted) fit();
-            else applyTransform();
         }
 
-        function tick() {
+        function tick(time) {
             if (state.destroyed) return;
-            state.clock += 1;
-            if (state.flights.length || (state.snapshot.activeCalls || []).length) draw();
+            if (time - state.clock >= 40 && (state.flights.length || (state.snapshot.activeCalls || []).length)) {
+                state.clock = time;
+                paint();
+            }
             state.raf = requestAnimationFrame(tick);
         }
 
@@ -548,43 +622,119 @@
             draw();
         });
         root.querySelector('.arg-fit').addEventListener('click', function () { fit(); });
-        root.querySelector('.arg-zoom-in').addEventListener('click', function () {
-            state.scale = Math.min(2.2, state.scale * 1.15);
-            applyTransform();
-        });
-        root.querySelector('.arg-zoom-out').addEventListener('click', function () {
-            state.scale = Math.max(0.3, state.scale / 1.15);
-            applyTransform();
-        });
-        viewport.addEventListener('pointerdown', function (e) {
-            if (e.target.closest('.arg-node')) return;
-            state.dragging = true;
-            state.lastX = e.clientX;
-            state.lastY = e.clientY;
-            viewport.setPointerCapture(e.pointerId);
-        });
-        viewport.addEventListener('pointermove', function (e) {
-            if (!state.dragging) return;
-            state.panX += e.clientX - state.lastX;
-            state.panY += e.clientY - state.lastY;
-            state.lastX = e.clientX;
-            state.lastY = e.clientY;
-            applyTransform();
-        });
-        viewport.addEventListener('pointerup', function () { state.dragging = false; });
-        viewport.addEventListener('pointercancel', function () { state.dragging = false; });
-        viewport.addEventListener('wheel', function (e) {
-            e.preventDefault();
-            var factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
-            state.scale = Math.max(0.3, Math.min(2.2, state.scale * factor));
-            applyTransform();
-        }, { passive: false });
-
-        window.addEventListener('resize', function onResize() {
-            if (state.destroyed) return;
+        reset.addEventListener('click', function () {
+            positions.clear();
+            saveLayout();
             state.fitted = false;
             draw();
         });
+        root.querySelector('.arg-zoom-in').addEventListener('click', function () {
+            zoom(1.15, viewport.clientWidth / 2, viewport.clientHeight / 2);
+        });
+        root.querySelector('.arg-zoom-out').addEventListener('click', function () {
+            zoom(1 / 1.15, viewport.clientWidth / 2, viewport.clientHeight / 2);
+        });
+
+        function moveNode(id, dx, dy) {
+            var p = scene.positions[id];
+            if (!p) return;
+            var point = { x: p.x + dx, y: p.y + dy };
+            positions.set(id, point);
+            scene.positions[id] = point;
+            place(scene.cards.get(id), point);
+            paint();
+        }
+        viewport.addEventListener('keydown', function (e) {
+            var card = e.target.closest('.arg-node');
+            if (!card || e.ctrlKey || e.altKey || e.metaKey) return;
+            var step = e.shiftKey ? 32 : 8;
+            var delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+            if (!delta) return;
+            e.preventDefault();
+            moveNode(card.dataset.id, delta[0], delta[1]);
+            saveLayout();
+        });
+        viewport.addEventListener('pointerdown', function (e) {
+            if (drag || e.button !== 0) return;
+            var card = e.target.closest('.arg-node');
+            drag = { pointer: e.pointerId, id: card && card.dataset.id, x: e.clientX, y: e.clientY, moved: false };
+            viewport.setPointerCapture(e.pointerId);
+            if (card) card.classList.add('arg-dragging');
+        });
+        viewport.addEventListener('pointermove', function (e) {
+            if (!drag || drag.pointer !== e.pointerId) return;
+            var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+            if (!dx && !dy) return;
+            drag.x = e.clientX;
+            drag.y = e.clientY;
+            if (drag.id) {
+                drag.moved = true;
+                moveNode(drag.id, dx / state.scale, dy / state.scale);
+            } else {
+                state.panX += dx;
+                state.panY += dy;
+                applyTransform();
+            }
+        });
+        function endDrag(e) {
+            if (!drag || (e && drag.pointer !== e.pointerId)) return;
+            var card = scene.cards.get(drag.id);
+            if (card) card.classList.remove('arg-dragging');
+            if (drag.moved) saveLayout();
+            drag = null;
+        }
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (event) {
+            viewport.addEventListener(event, endDrag);
+        });
+        viewport.addEventListener('wheel', function (e) {
+            e.preventDefault();
+            var bounds = viewport.getBoundingClientRect();
+            zoom(e.deltaY < 0 ? 1.08 : 1 / 1.08, e.clientX - bounds.left, e.clientY - bounds.top);
+        }, { passive: false });
+
+        function syncFullscreen() {
+            var active = document.fullscreenElement === root || !!expanded;
+            full.textContent = active ? 'Exit full screen' : 'Full screen';
+            full.setAttribute('aria-pressed', String(active));
+            onResize();
+        }
+        // Embedded browsers may block native fullscreen. A modal still fills the window.
+        function exitExpanded() {
+            if (!expanded) return;
+            host.appendChild(root);
+            expanded.close();
+            expanded.remove();
+            expanded = null;
+            full.focus({ preventScroll: true });
+            syncFullscreen();
+        }
+        full.addEventListener('click', async function () {
+            if (expanded) return exitExpanded();
+            if (document.fullscreenElement === root) return document.exitFullscreen();
+            if (document.fullscreenEnabled && root.requestFullscreen) {
+                try { await root.requestFullscreen(); return; } catch (_) { /* use window mode */ }
+            }
+            if (state.destroyed) return;
+            expanded = document.createElement('dialog');
+            expanded.className = 'arg-expanded';
+            expanded.setAttribute('aria-label', 'Full screen agent graph');
+            expanded.addEventListener('cancel', function (e) { e.preventDefault(); exitExpanded(); });
+            document.body.appendChild(expanded);
+            expanded.appendChild(root);
+            expanded.showModal();
+            full.focus({ preventScroll: true });
+            syncFullscreen();
+        });
+        document.addEventListener('fullscreenchange', syncFullscreen);
+
+        function onResize() {
+            if (state.destroyed) return;
+            state.fitted = false;
+            draw();
+        }
+        var observer = global.ResizeObserver && new ResizeObserver(onResize);
+        if (observer) observer.observe(viewport);
+        else window.addEventListener('resize', onResize);
 
         draw();
         state.raf = requestAnimationFrame(tick);
@@ -594,6 +744,11 @@
             fit: fit,
             destroy: function () {
                 state.destroyed = true;
+                endDrag();
+                if (observer) observer.disconnect();
+                document.removeEventListener('fullscreenchange', syncFullscreen);
+                exitExpanded();
+                window.removeEventListener('resize', onResize);
                 cancelAnimationFrame(state.raf);
                 host.replaceChildren();
             }

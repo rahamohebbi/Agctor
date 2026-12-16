@@ -2,15 +2,47 @@
 
 Start the Host with the .NET 10 SDK and open [Coding](http://localhost:5274/Dashboard/CodeGraph) on localhost. The workspace works independently of the CodeGraph demo. Expand **CodeGraph scenario diagnostics** to use the original actor tree, chat and vector debugger.
 
-1. Select **New project** and enter a folder name, or **Open existing** and choose a direct child of the configured coding root.
-2. Describe the task. For example, “Build a Python expense tracker with CSV import, monthly totals and unittest coverage.” Choose an installed Ollama chat model or enter its full tag.
-3. Select **Start coding**. A local actor indexes the source, the planner picks up to 12 files, and the coder drafts each file separately. Inspect the plan, source excerpts, linked files and agent activity.
-4. Review all edits. **Revise** accepts feedback. **Apply changes** checks the original content hashes before writing. Stopping before approval leaves the project untouched. Stopping after approval does not undo saved changes.
-5. Run the offered test command only for a trusted project. On failure, **Prepare fix** sends a bounded portion of the test output to the selected model. The next patch requires a new approval. Use **Run history** to return to an active run or inspect the latest 100 runs.
+## Work in a conversation
+
+Open the model picker below the message box and select an Ollama server and model. Choose a project at the top, or choose **＋ New project** and enter a folder name. Projects are direct children of the configured coding root, which defaults to the Projects directory in your home folder.
+
+With **Auto** selected, press Enter to send each message. Shift + Enter adds a line. Try these messages in the same chat.
+
+1. “What is this project all about? Show the main entry points.”
+2. “Draw a Mermaid diagram of the high-level architecture.” The dashboard renders diagrams locally. If rendering fails, inspect the diagram source.
+3. “Add a health check to the API and write a unit test for it.”
+4. Review and merge the draft, then ask “Run the unit tests.” Follow up with “Run the integration tests” or “Explain that failure.”
+
+Use **Ask only** for a read-only conversation, or choose **Edit** or a test suite to specify the action yourself. Use **Agent graph** to see the latest turn's agents and the messages they exchanged. Open the graph on an earlier reply to inspect that turn. This view shows workflow activity. The architecture diagram in chat is the model's interpretation of the selected source excerpts.
+
+**New chat** starts a separate thread. **Recent chats** groups the latest 100 runs into threads. Opening a thread restores up to 30 turns. AGCTOR sends bounded context from up to six previous turns in the same project, which can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
+
+## Arrange the agent graph
+
+Select **Agent graph** for the latest turn or **Graph** on an earlier reply. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
+
+Drag an agent card to move it, or focus it with Tab and use the arrow keys. Hold Shift for larger steps. The browser saves positions for that turn when you release a card or move it with the keyboard. **Reset layout** removes the saved positions and restores the default arrangement. These changes affect only the graph view in this browser. The agents and their message routes stay the same.
+
+## Review edits and run checks
+
+A proposed change stays in the workspace database while you ask follow-up questions. Expand its diff before deciding what to do.
+
+- **Merge into project** writes the proposed edits to the working files after checking their original hashes. It does not create a Git commit or merge branches.
+- **Ignore** closes a proposal without applying it.
+- **Revert** restores the previous text and removes files created by that change. It checks all affected files first and refuses if they have changed since the merge. Empty directories can remain.
+
+Tests run against the files currently on disk, so merge a draft first to test it. Review the proposed command and approve it only for a trusted project. If AGCTOR cannot identify a matching suite, it reports that in chat. **All tests** uses the project's detected default command. Separate suite detection uses these conventions.
+
+| Project | Unit tests | Integration tests |
+| --- | --- | --- |
+| .NET | Project filenames containing Test with no Integration in the path | Test project filenames with Integration in the path |
+| npm on Unix | `test:unit` script | `test:integration` script |
+| Python unittest | `tests/unit` or `unit_tests`, with discovery for unsplit Python projects | `tests/integration` or `integration_tests` |
+| Rust | `cargo test --lib` | Individual Rust test files under `tests/` |
 
 ## Use local and remote Ollama servers
 
-1. Open **Manage servers** on [Overview](http://localhost:5274/Dashboard) or [Coding](http://localhost:5274/Dashboard/CodeGraph). The initial list includes localhost and the current app endpoint.
+1. Open **Manage servers** on [Overview](http://localhost:5274/Dashboard) or in the model picker on [Coding](http://localhost:5274/Dashboard/CodeGraph). The initial list includes localhost and the current app endpoint.
 2. Add a name and the base URL reachable from the AGCTOR Host, such as `http://desktop:11434` on a private network or `https://desktop.example/ollama` through a trusted bridge. Leave off `/api/chat`. Use only trusted servers because they receive project excerpts.
 3. Select the server and a model. **Set coding default** saves the pair independently of the rest of AGCTOR. **Set app default** on Overview changes the app runtime and its existing configuration files. **Follow app default** clears the separate coding preference.
 4. Choose a model from the **Ollama model** dropdown in Coding. This browser remembers the last server and each server's last selected model across visits. Setting a new coding default takes precedence. Each run keeps its own destination for chat, revisions and optional embeddings, even if the defaults change.

@@ -88,7 +88,10 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         try { cmd.ExecuteNonQuery(); }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
         { throw new InvalidOperationException(run.Workflow == "coding" ? "This project already has an active run. Resume or cancel it first." : "This Scene Memory workspace already has an active run. Finish or cancel it before starting another."); }
-        Event(db, tx, run.Id, "Director", "queued", run.Summary); tx.Commit(); return Task.FromResult(run);
+        Event(db, tx, run.Id, "Director", "queued", run.Summary,
+            run.Workflow == "coding" ? new("Human", "Director", run.Phase, run.Id, "human", Operation: "Message") : null);
+        tx.Commit();
+        return Task.FromResult(run);
     }
     public Task<AgentRun?> GetAsync(string id, CancellationToken ct = default)
     {
@@ -195,6 +198,27 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         run.UpdatedAt = DateTimeOffset.UtcNow; run.Summary = "Answer received. The director will resume the task.";
         WriteInteractive(db, tx, run); Event(db, tx, id, "Human", "answered", run.Summary, new("Human", "Director", run.Phase, reply.QuestionId)); tx.Commit(); return Task.FromResult(run);
     }
+    // Resume an already completed proposal only after an explicit, revision-checked decision.
+    public AgentRun ResumeCompleted(string id, long revision, string phase, string summary)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var run = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
+        if (run.Status != "completed" || run.Revision != revision)
+            throw new InvalidOperationException("This proposal has changed. Refresh the conversation.");
+        run.Phase = phase;
+        run.Status = "queued";
+        run.Revision++;
+        run.UpdatedAt = run.DueAt = DateTimeOffset.UtcNow;
+        run.Summary = summary;
+        try { WriteInteractive(db, tx, run); }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        { throw new InvalidOperationException("Another task is still active in this project."); }
+        Event(db, tx, id, "Human", "decision", summary, new("Human", "Director", phase, Guid.NewGuid().ToString("N"), "human", Operation: phase));
+        tx.Commit();
+        return run;
+    }
+
     public Task<AgentRun> CancelAsync(string id, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open(); using var tx = db.BeginTransaction();

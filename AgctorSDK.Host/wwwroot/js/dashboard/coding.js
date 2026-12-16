@@ -4,6 +4,9 @@
     const form = el('form');
     const live = el('live'), work = live.closest('.cc-work');
     const phases = {
+        Discuss: ['Assistant', 'Reading project context'],
+        Ignore: ['Reviewer', 'Closing proposal'],
+        Revert: ['Editor', 'Restoring original files'],
         Index: ['Indexer', 'Mapping the project'],
         Plan: ['Planner', 'Planning the changes'],
         Code: ['Coder', 'Drafting changes'],
@@ -11,8 +14,8 @@
         Apply: ['Editor', 'Saving approved changes'],
         Verify: ['Verifier', 'Checking saved files']
     };
-    let exchange, lastEvent, stale = false;
-    let home, current = '', timer, version = 0, request, lastRevision = -1;
+    let exchange, home, timer, request, watching, viewer, graphTimer;
+    let head = '', version = 0, busy = false, pinned = true;
     const make = (tag, text, cls) => {
         const node = document.createElement(tag);
         node.textContent = text;
@@ -32,23 +35,6 @@
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || result.title || 'Request failed (' + response.status + ')');
         return result;
-    }
-    function mode() {
-        const create = form.elements.mode.value === 'new';
-        el('create').hidden = el('name').disabled = !create;
-        el('open').hidden = el('project').disabled = create;
-        el('goal').placeholder = create ? 'Build a weather dashboard with a city search, a five-day forecast and tests.' :
-            'Add a regression test for duplicate orders and fix the checkout logic.';
-    }
-    function graph(run) {
-        const phase = home.stages.indexOf(run?.phase);
-        el('stages').replaceChildren(...home.stages.map((stage, i) => {
-            const done = run?.status === 'completed' || i < phase;
-            const li = make('li', stage, done ? 'done' : i === phase ? 'active' : '');
-            li.prepend(make('b', done ? '✓' : i + 1));
-            if (!done && i === phase) li.setAttribute('aria-current', 'step');
-            return li;
-        }));
     }
     el('motion').onclick = () => {
         const paused = work.classList.toggle('cc-paused');
@@ -83,195 +69,394 @@
         el('files').replaceChildren(...(coding ? files.map((_, i) =>
             make('i', '', i < index ? 'drafted' : i === index ? 'drafting' : '')) : []));
     }
-    function show({ run, events }) {
-        const s = run.state;
-        activity(run);
-        const status = !live.hidden ? 'running' : run.status;
-        if (el('status').dataset.status !== status) {
-            el('status').dataset.status = status;
-            el('status').textContent = status === 'waiting' ? 'Needs review' : status;
-        }
-        const sequence = events.at(-1)?.sequence;
-        if (sequence !== lastEvent) {
-            lastEvent = sequence;
-            el('events').replaceChildren(...events.slice().reverse().map(e => make('li',
-                new Date(e.at).toLocaleTimeString() + ' · ' + e.agent + ' — ' + e.message)));
-        }
-        if (run.revision === lastRevision) return;
-        lastRevision = run.revision;
-        el('results').hidden = false;
-        el('idle').hidden = true;
-        el('title').textContent = s.input.project;
-        el('summary').textContent = run.summary;
-        el('stop').hidden = run.isTerminal || run.phase === 'Apply';
-        graph(run);
-        const plan = el('plan');
-        plan.replaceChildren(make('h3', s.input.goal), make('p', [s.server?.name, s.input.model, s.server?.url].filter(Boolean).join(' · ')));
-        if (s.plan) {
-            plan.append(make('p', s.plan.summary));
-            const list = make('ol', '');
-            s.plan.files.forEach((f, i) => list.append(make('li', (i < s.changes.length ? '✓ ' : (i + 1) + '. ') +
-                f.path + ' — ' + f.instruction)));
-            plan.append(list);
-        }
-        const patch = el('patch');
-        patch.replaceChildren();
-        for (const file of s.changes) {
-            const panel = make('details', '');
-            panel.open = run.status === 'waiting' && !s.applied;
-            panel.append(make('summary', (file.hash ? 'Edit ' : 'Create ') + file.path + ' · ' + file.check));
-            for (const edit of file.edits) {
-                if (edit.search) panel.append(make('pre', edit.search.split('\n').map(l => '− ' + l).join('\n'), 'remove'));
-                panel.append(make('pre', edit.replace.split('\n').map(l => '+ ' + l).join('\n'), 'add'));
-            }
-            patch.append(panel);
-        }
-        el('review').hidden = run.status !== 'waiting';
-        if (run.status === 'waiting') {
-            el('question').textContent = run.question.prompt;
-            el('feedback').hidden = !run.question.allowFreeText;
-            el('feedback').value = '';
-            el('choices').replaceChildren(...run.question.choices.map((choice, i) => {
-                const button = make('button', choice.label, i ? '' : 'cc-primary');
-                button.onclick = () => {
-                    const text = el('feedback').value.trim();
-                    if (choice.id === 'revise' && !text) return error('Enter revision instructions first.');
-                    if (choice.id === 'apply' && text) return error('Choose Revise to send feedback, or clear it before applying.');
-                    act('reply', { revision: run.revision, questionId: run.question.id, choice: choice.id, text });
-                };
-                return button;
-            }));
-        }
-        el('output').hidden = !s.output;
-        el('output').textContent = s.output || '';
-        const ctx = s.context;
-        el('map').hidden = !ctx;
-        if (ctx) {
-            el('map').querySelector('summary').textContent = 'Source graph · ' + ctx.files + ' files · ' + ctx.links +
-                ' links · ' + ctx.vectors + ' sparse vectors';
-            const hits = el('hits');
-            hits.replaceChildren(make('p', (ctx.ranking || 'Sparse ranking') + ' · ' + ctx.reused + ' files reused. Links are inferred from symbols and file names.' +
-                (ctx.limited ? ' Index limit reached. Results cover part of the project.' : '')));
-            for (const hit of ctx.hits) {
-                const details = make('details', '');
-                details.append(make('summary', hit.path + ' · line ' + hit.line), make('pre', hit.excerpt));
-                if (hit.related.length) details.append(make('p', 'Linked to ' + hit.related.join(' · ')));
-                hits.append(details);
-            }
-        }
+    const feed = el('feed'), goal = el('goal'), project = el('project'), mode = el('mode');
+    const chosen = () => project.value === ':new' ? el('name').value.trim() : project.value;
+    function button(label, click, primary = false) {
+        const b = make('button', label, primary ? 'cc-btn cc-primary' : 'cc-btn');
+        b.type = 'button';
+        b.onclick = click;
+        return b;
     }
-    async function catalog() {
-        home = await api();
-        const project = el('project').value;
-        el('root').textContent = home.root;
-        el('project').replaceChildren(new Option('Choose a folder', ''), ...home.projects.map(p => new Option(p, p)));
-        if (home.projects.includes(project)) el('project').value = project;
-        el('history').replaceChildren(new Option('New task', ''), ...home.runs.map(r =>
-            new Option(r.input.project + ' · ' + r.status + ' · ' + r.input.goal.slice(0, 38), r.id)));
-        el('history').value = current;
+    function controls() {
+        el('send').disabled = busy || !!watching || !home;
+        el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
+        el('stop').disabled = busy;
+        el('graph').disabled = !head;
+        project.disabled = busy;
+        el('name').disabled = busy || !!head;
+        el('new').disabled = busy;
+        el('messages').querySelectorAll('.cc-decision').forEach(b => {
+            b.disabled = busy || !!watching && b.dataset.run !== watching.id;
+        });
     }
-    async function refresh(v) {
-        clearTimeout(timer);
-        const id = current;
-        try {
-            const result = await api('/runs/' + id);
-            if (v !== version) return;
-            if (stale) { stale = false; error(''); }
-            const changed = result.run.revision !== lastRevision;
-            show(result);
-            if (changed && (result.run.isTerminal || result.run.status === 'waiting')) {
-                await catalog();
-                if (v !== version) return;
-                if (result.run.state.applied && home.projects.includes(result.run.state.input.project)) {
-                    form.elements.mode.value = 'open';
-                    el('project').value = result.run.state.input.project;
-                    mode();
+    const bottom = () => { if (pinned) feed.scrollTop = feed.scrollHeight; };
+    feed.onscroll = () => { pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60; };
+    if (window.ResizeObserver) new ResizeObserver(bottom).observe(el('messages'));
+
+    function labelModel() {
+        const choice = window.ollamaPicker.selection();
+        const server = document.getElementById('op-server').selectedOptions[0]?.textContent || '';
+        el('model').textContent = choice ? choice.model + ' · ' + server + ' ▾' : 'Choose model ▾';
+        el('model').title = el('model').textContent;
+    }
+    new MutationObserver(labelModel).observe(document.getElementById('ollama-picker'), { childList: true, subtree: true });
+    const picker = el('model-dialog');
+    picker.onclose = labelModel;
+    el('model').onclick = () => picker.showModal();
+    el('done').onclick = () => picker.close();
+    el('menu').onclick = () => {
+        const open = el('sidebar').classList.toggle('cc-open');
+        el('menu').setAttribute('aria-expanded', String(open));
+    };
+
+    // The graph is a projection of the selected run, including its recorded message routes.
+    const dialog = el('graph-dialog');
+    dialog.onclose = () => {
+        clearTimeout(graphTimer);
+        viewer?.destroy();
+        viewer = null;
+    };
+    el('close').onclick = () => dialog.close();
+    el('graph').onclick = () => openGraph(watching?.id || head);
+    function openGraph(id) {
+        const run = home.runs.find(r => r.id === id);
+        el('graph-goal').textContent = run?.input.goal || chosen();
+        el('events').replaceChildren();
+        dialog.showModal();
+        const graph = viewer = window.AgctorAgentRunGraph.create(el('viewer'), { layoutKey: 'coding/' + id });
+        let cursor = 0;
+        async function draw() {
+            try {
+                const snapshot = await api('/runs/' + id + '/graph?after=' + cursor);
+                if (viewer !== graph) return;
+                graph.setData(snapshot.graph, snapshot.events, { replaceEvents: !cursor });
+                for (const event of snapshot.events) {
+                    cursor = event.sequence;
+                    const r = event.route;
+                    const who = r ? r.from + ' → ' + r.to : event.agent;
+                    const entry = make('li', '');
+                    entry.append(make('strong', who), make('span', event.message));
+                    el('events').prepend(entry);
                 }
-                if (result.run.isTerminal) return;
+                if (snapshot.terminal && snapshot.events.length < 200) return;
+            } catch (e) {
+                if (graph !== viewer) return;
+                el('graph-goal').textContent = e.message;
             }
+            graphTimer = setTimeout(draw, 2000);
+        }
+        draw();
+    }
+    function markdown(message) {
+        const body = make('div', '', 'cc-answer');
+        const raw = window.AgctorDiagrams.markdown(message);
+        if (window.marked && window.DOMPurify) {
+            body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(raw), {
+                ALLOWED_TAGS: ['p','strong','em','del','ul','ol','li','pre','code','blockquote','h1','h2','h3','h4',
+                    'br','hr','table','thead','tbody','tr','td','th','a'],
+                ALLOWED_ATTR: ['class', 'href'], ALLOW_DATA_ATTR: false
+            });
+            body.querySelectorAll('a').forEach(a => {
+                if (!/^https?:\/\//i.test(a.getAttribute('href') || '')) a.removeAttribute('href');
+                a.rel = 'noreferrer noopener'; a.target = '_blank';
+            });
+            body.querySelectorAll('[class]').forEach(n => {
+                if (n.tagName !== 'CODE' || !/^language-[\w-]+$/.test(n.className)) n.removeAttribute('class');
+            });
+        } else body.textContent = raw;
+        return body;
+    }
+    function message(run) {
+        const s = run.state;
+        const item = make('article', '', 'cc-turn');
+        item.id = 'cc-turn-' + run.id;
+        item.dataset.revision = run.revision;
+        const header = make('div', '', 'cc-byline');
+        header.append(make('strong', 'AGCTOR'), make('span', [s.input.model, s.server?.name].filter(Boolean).join(' · ')),
+            button('Graph', () => openGraph(run.id)));
+        item.append(make('div', s.input.goal, 'cc-user'), header);
+        if (s.answer) item.append(markdown(s.answer));
+        else {
+            if (s.plan?.summary && s.changes.length) item.append(make('p', s.plan.summary));
+            item.append(make('p', run.summary, run.status === 'failed' ? 'cc-danger' : ''));
+        }
+        const sources = s.sources || s.context?.hits;
+        if (sources?.length) {
+            const details = make('details', '', 'cc-sources');
+            details.append(make('summary', 'Source context · ' + sources.length + ' excerpts' + (s.limited ? ' · Partial index' : '')));
+            const content = make('div', '');
+            details.append(content);
+            let loaded = false;
+            details.ontoggle = async () => {
+                if (!details.open || loaded) return;
+                loaded = true;
+                content.textContent = 'Loading excerpts…';
+                try {
+                    const { run: full } = await api('/runs/' + run.id);
+                    const ctx = full.state.context;
+                    content.replaceChildren(make('p', ctx.files + ' files · ' + ctx.links + ' links · ' + ctx.vectors + ' sparse vectors'));
+                    for (const hit of ctx.hits) {
+                        const part = make('details', '');
+                        part.append(make('summary', hit.path + ' · line ' + hit.line), make('pre', hit.excerpt));
+                        if (hit.related.length) part.append(make('p', 'Related files · ' + hit.related.join(', ')));
+                        content.append(part);
+                    }
+                } catch (e) { content.textContent = e.message; loaded = false; }
+            };
+            item.append(details);
+        }
+        if (s.limited && !sources?.length) item.append(make('p', 'Partial index. Some project files were omitted.'));
+        if (s.test) item.append(make('pre', s.test, 'cc-command'));
+        if (s.output) item.append(make('pre', s.output));
+        if (s.changes.length) {
+            const patch = make('section', '', 'cc-patch');
+            patch.append(make('strong', s.changes.length + (s.changes.length === 1 ? ' file' : ' files') +
+                ' · ' + (s.disposition || (s.applied ? 'merged' : 'draft'))));
+            for (const file of s.changes) {
+                const panel = make('details', '');
+                panel.append(make('summary', (file.hash ? 'Edit ' : 'Create ') + file.path + ' · ' + file.check));
+                for (const edit of file.edits) {
+                    if (edit.search) panel.append(make('pre', edit.search.split('\n').map(l => '− ' + l).join('\n'), 'remove'));
+                    panel.append(make('pre', edit.replace.split('\n').map(l => '+ ' + l).join('\n'), 'add'));
+                }
+                patch.append(panel);
+            }
+            item.append(patch);
+        }
+        const actions = make('div', '', 'cc-actions');
+        function decide(label, action, data, primary) {
+            const b = button(label, () => {
+                if (data.choice === 'revert' && !confirm('Restore the original files and remove files created by this change?')) return;
+                if (data.choice === 'revise') {
+                    data.text = goal.value.trim();
+                    if (!data.text) return error('Type your revision in the message box first.');
+                }
+                submitAction(run.id, action, { ...data, revision: run.revision });
+            }, primary);
+            b.classList.add('cc-decision');
+            b.dataset.run = run.id;
+            actions.append(b);
+        }
+        if (run.status === 'waiting') {
+            item.append(make('p', run.question.prompt));
+            for (const [i, c] of run.question.choices.entries()) {
+                decide(c.label, 'reply', { questionId: run.question.id, choice: c.id }, !i);
+            }
+            decide('Cancel', 'cancel', {});
+        }
+        if (run.status === 'completed' && s.disposition === 'proposed') {
+            decide('Merge into project', 'changes', { choice: 'merge' }, true);
+            decide('Ignore', 'changes', { choice: 'ignore' });
+        }
+        if (run.status === 'completed' && s.disposition === 'merged') {
+            decide('Revert', 'changes', { choice: 'revert' });
+            if (run.id === head) actions.append(button('Run unit tests', () => prompt('Run the unit tests.', 'unit')),
+                button('Run integration tests', () => prompt('Run integration tests.', 'integration')));
+        }
+        if (actions.childElementCount) item.append(actions);
+        return item;
+    }
+    function render(run) {
+        const prev = el('turn-' + run.id);
+        if (prev?.dataset.revision === String(run.revision)) return;
+        const node = message(run);
+        if (prev) {
+            const opened = new Set([...prev.querySelectorAll('.cc-patch details[open]')].map(d => d.firstChild.textContent));
+            for (const d of node.querySelectorAll('.cc-patch details')) d.open = opened.has(d.firstChild.textContent);
+            prev.replaceWith(node);
+        }
+        else el('messages').append(node);
+        window.AgctorDiagrams.enhance(node);
+    }
+    function showProjects(selected) {
+        project.replaceChildren(new Option('Choose project', ''), new Option('＋ New project', ':new'),
+            ...home.projects.map(name => new Option(name, name)));
+        project.value = selected || '';
+        el('name').hidden = project.value !== ':new';
+    }
+    function history() {
+        const seen = new Set();
+        const rows = [];
+        for (const r of home.runs) {
+            if (seen.has(r.threadId)) continue;
+            seen.add(r.threadId);
+            const row = button('', () => { if (!busy) open(r); });
+            const first = home.runs.find(t => t.id === r.threadId) || r;
+            row.append(make('strong', first.input.goal), make('small', r.input.project + ' · ' + r.status));
+            row.title = first.input.goal;
+            if (head === r.id) row.setAttribute('aria-current', 'page');
+            rows.push(row);
+        }
+        el('history').replaceChildren(...(rows.length ? rows : [make('p', 'Your chats will appear here.')]));
+        el('root').textContent = home.root;
+        el('root').title = home.root;
+    }
+    function reset(id, keepDraft = false) {
+        version++;
+        clearTimeout(timer);
+        watching = null;
+        activity();
+        el('status').textContent = '';
+        error('');
+        head = id;
+        if (!keepDraft) {
+            mode.value = 'auto';
+            goal.value = '';
+            goal.style.height = '';
+        }
+        pinned = true;
+        el('messages').replaceChildren();
+        el('idle').hidden = !!id;
+        el('sidebar').classList.remove('cc-open');
+        el('menu').setAttribute('aria-expanded', 'false');
+        localStorage.setItem('agctor-coding-run', id);
+        history();
+        controls();
+    }
+    async function open(r, keepDraft = false) {
+        reset(r.id, keepDraft);
+        const v = version;
+        const name = r.input.project;
+        showProjects(home.projects.includes(name) ? name : ':new');
+        el('name').value = name;
+        busy = true;
+        controls();
+        let active;
+        try {
+            const turns = await api('/runs/' + r.id + '/conversation?project=' + encodeURIComponent(name));
+            if (version !== v) return;
+            turns.forEach(render);
+            bottom();
+            active = turns.find(t => !t.isTerminal);
+        } catch (e) { if (v === version) error(e.message); }
+        finally { if (v === version) { busy = false; controls(); } }
+        // Starting a poll advances version. Release the history load's lock first.
+        if (active && v === version) watch(active);
+    }
+    function watch(run) {
+        clearTimeout(timer);
+        watching = run;
+        controls();
+        poll(run.id, ++version);
+    }
+    async function poll(id, v) {
+        try {
+            const response = await api('/runs/' + id + '?compact=true&revision=' + (watching.revision ?? -1));
+            if (v !== version) return;
+            const run = response.run || { ...watching, activeCalls: response.activeCalls };
+            watching = run;
+            activity(run);
+            render(run);
+            el('status').textContent = run.status !== 'waiting' ? '' :
+                run.phase === 'Review' ? 'Choose a review action above. Cancel keeps your message and leaves the files unchanged.' :
+                'Choose an action above to continue. You can type your next message now.';
+            bottom();
+            if (run.isTerminal) {
+                activity();
+                const data = await api();
+                if (v !== version) return;
+                home = data;
+                const name = run.state.input.project;
+                if (home.projects.includes(name)) showProjects(name);
+                watching = null;
+                history();
+                controls();
+                return;
+            }
+            controls();
         } catch (e) {
             if (v !== version) return;
-            stale = true;
             activity();
-            if (!['completed', 'cancelled', 'failed'].includes(el('status').dataset.status)) {
-                el('status').dataset.status = 'offline';
-                el('status').textContent = 'Reconnecting';
-            }
-            error(e.message);
+            el('status').textContent = 'Reconnecting… ' + e.message;
         }
-        if (v === version) timer = setTimeout(() => refresh(v), el('review').hidden ? 1800 : 8000);
+        if (v === version) timer = setTimeout(() => poll(id, v), watching.status === 'waiting' ? 8000 : 1600);
     }
-    function select(id) {
-        clearTimeout(timer);
-        current = id;
-        version++;
-        error('');
-        stale = false;
-        lastEvent = null;
-        activity();
-        delete el('status').dataset.status;
-        lastRevision = -1;
-        el('history').value = id;
-        localStorage.setItem('agctor-coding-run', id);
-        el('results').hidden = el('stop').hidden = true;
-        el('idle').hidden = !!id;
-        el('summary').textContent = id ? 'Loading run…' : 'Describe a task to start a run.';
-        el('status').textContent = id ? 'Loading' : 'Ready';
-        el('title').textContent = 'Agent workflow';
-        graph();
-        if (id) {
-            const input = home.runs.find(r => r.id === id)?.input;
-            if (input) {
-                form.elements.mode.value = home.projects.includes(input.project) ? 'open' : 'new';
-                el('project').value = input.project;
-                el('name').value = input.project;
-                el('goal').value = input.goal;
-                mode();
-            }
-            refresh(version);
-        } else el('goal').value = '';
-    }
-    async function act(action, body) {
+    async function submitAction(id, action, data) {
+        if (busy) return;
         const v = ++version;
+        busy = true;
         clearTimeout(timer);
         error('');
-        const controls = document.querySelectorAll('#cc-review button,#cc-stop');
-        controls.forEach(b => b.disabled = true);
-        try { await api('/runs/' + current + '/' + action, body); }
-        catch (e) { if (v === version) error(e.message); }
+        controls();
+        try {
+            await api('/runs/' + id + '/' + action, data);
+            if (data.choice === 'revise' && goal.value.trim() === data.text) goal.value = '';
+        } catch (e) { error(e.message); }
         finally {
-            controls.forEach(b => b.disabled = false);
-            if (v === version) refresh(v);
+            busy = false;
+            if (version === v) watch({ id, phase: action === 'changes' ? 'Apply' : '' });
         }
     }
-    el('stop').onclick = () => act('cancel', {});
-    el('history').onchange = e => select(e.target.value);
-    form.onchange = mode;
-    form.onsubmit = async event => {
-        event.preventDefault();
-        const create = form.elements.mode.value === 'new';
+    function prompt(text, type = 'auto') {
+        mode.value = type;
+        goal.value = text;
+        goal.focus();
+    }
+    el('stop').onclick = () => submitAction(watching.id, 'cancel', {});
+    el('new').onclick = () => { reset(''); goal.focus(); };
+    project.onchange = () => {
+        reset('', !head);
+        el('name').hidden = project.value !== ':new';
+        el('name').value = '';
+        if (!el('name').hidden) el('name').focus();
+        else if (project.value) localStorage.setItem('agctor-coding-project', project.value);
+    };
+    el('idle').querySelectorAll('[data-prompt]').forEach(b => b.onclick = () =>
+        prompt(b.dataset.prompt, b.dataset.prompt.startsWith('Run') ? 'unit' : 'ask'));
+    goal.oninput = () => {
+        goal.style.height = 'auto';
+        goal.style.height = Math.min(180, goal.scrollHeight) + 'px';
+    };
+    goal.onkeydown = e => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            if (!el('send').disabled) form.requestSubmit();
+        }
+    };
+    form.onsubmit = async e => {
+        e.preventDefault();
+        if (busy || watching || !goal.value.trim()) return;
         const selection = window.ollamaPicker.selection();
-        if (!selection) return error('Select an Ollama server and model first.');
-        const input = { create, project: el(create ? 'name' : 'project').value.trim(),
-            goal: el('goal').value.trim(), ...selection };
+        if (!selection) { picker.showModal(); return; }
+        const name = chosen();
+        if (!name) { (project.value === ':new' ? el('name') : project).focus(); return error('Choose a project or enter a new folder name.'); }
+        const draft = goal.value;
+        const input = { project: name, create: project.value === ':new', mode: mode.value,
+            goal: draft.trim(), parentId: head || null, ...selection };
         const key = JSON.stringify(input);
         if (request?.key !== key) request = { key, id: crypto.randomUUID() };
-        el('inputs').disabled = true;
+        busy = true;
         error('');
+        controls();
         try {
             const result = await api('/runs', { ...input, requestId: request.id });
             request = null;
-            await catalog();
-            select(result.id);
-            if (window.innerWidth <= 820) el('title').scrollIntoView({block: 'center'});
+            const threadId = home.runs.find(r => r.id === head)?.threadId || result.id;
+            head = result.id;
+            home.runs.unshift({ id: head, threadId, input, status: 'queued' });
+            localStorage.setItem('agctor-coding-run', head);
+            if (goal.value === draft) {
+                goal.value = '';
+                goal.style.height = '';
+                mode.value = 'auto';
+            }
+            pinned = true;
+            el('idle').hidden = true;
+            history();
+            watch({ id: head });
         } catch (e) { error(e.message); }
-        finally { el('inputs').disabled = false; }
+        finally { busy = false; controls(); }
     };
     (async () => {
-        await catalog();
-        el('inputs').disabled = false;
-        mode();
+        home = await api();
         const last = localStorage.getItem('agctor-coding-run');
-        select(home.runs.some(r => r.id === last) ? last : '');
+        const r = home.runs.find(t => t.id === last);
+        if (r) await open(home.runs.find(t => t.threadId === r.threadId), true);
+        else {
+            const saved = localStorage.getItem('agctor-coding-project');
+            showProjects(home.projects.includes(saved) ? saved : '');
+            reset('', true);
+        }
+        labelModel();
     })().catch(e => error(e.message));
 })();

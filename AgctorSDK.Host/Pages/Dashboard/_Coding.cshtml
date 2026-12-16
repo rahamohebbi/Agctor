@@ -1,51 +1,70 @@
-<section id="coding" aria-labelledby="coding-title">
-    <header class="cc-row">
-        <div><h1 id="coding-title">Coding</h1><p id="cc-root">Connecting to the local workspace…</p></div>
-        <label>Run history<select id="cc-history"><option value="">New task</option></select></label>
-    </header>
-    <p role="alert" id="cc-error" hidden></p>
-    <div class="cc-grid">
-        <form id="cc-form" class="cc-card">
-            <fieldset id="cc-inputs" disabled>
-                <legend>Project</legend>
-                <div class="cc-switch">
-                    <label><input type="radio" name="mode" value="new" checked /><span>New project</span></label>
-                    <label><input type="radio" name="mode" value="open" /><span>Open existing</span></label>
-                </div>
-                <label id="cc-create">Folder name<input id="cc-name" required maxlength="160" placeholder="weather-app" /></label>
-                <label id="cc-open" hidden>Project folder<select id="cc-project" disabled required></select></label>
-                <label>Task<textarea id="cc-goal" required maxlength="4000" rows="6" placeholder="Build a weather dashboard with a city search, a five-day forecast and tests."></textarea></label>
-                <partial name="_OllamaPicker" model="true" />
-                <button class="cc-primary" type="submit">Start coding →</button>
-                <p>Review every change before it’s saved. Project tests run only with your approval.</p>
-            </fieldset>
-        </form>
-        <section class="cc-card cc-work">
-            <div class="cc-row"><h2 id="cc-title">Agent workflow</h2><span id="cc-status">Ready</span></div>
-            <ol id="cc-stages" aria-label="Coding progress"></ol>
-            <partial name="_CodingActivity" />
-            <div class="cc-row"><p id="cc-summary" role="status">Describe a task to start a run.</p><button id="cc-stop" hidden>Stop</button></div>
+<section id="coding" aria-label="Coding workspace">
+    <aside id="cc-sidebar">
+        <div class="cc-brand"><span>&lt;/&gt;</span><h1>Coding</h1></div>
+        <button id="cc-new" class="cc-btn">＋ New chat</button>
+        <h2>Recent chats</h2>
+        <nav id="cc-history" aria-label="Recent coding chats"></nav>
+        <span id="cc-root"></span>
+    </aside>
+    <section class="cc-work">
+        <header class="cc-bar">
+            <button id="cc-menu" class="cc-btn" aria-label="Show recent chats" aria-controls="cc-sidebar" aria-expanded="false">☰</button>
+            <select id="cc-project" aria-label="Project"><option value="">Choose a project</option></select>
+            <input id="cc-name" placeholder="New folder name" aria-label="New project folder name" maxlength="160" hidden />
+            <button id="cc-graph" class="cc-btn" disabled>
+                <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+                    <path d="M6 6l8 8M6 14l8-8"/><circle cx="4" cy="4" r="2.5"/><circle cx="16" cy="16" r="2.5"/>
+                    <circle cx="4" cy="16" r="2.5"/><circle cx="16" cy="4" r="2.5"/>
+                </svg>Agent graph
+            </button>
+        </header>
+        <div id="cc-feed" tabindex="0" aria-label="Conversation">
             <div id="cc-idle">
-                <svg viewBox="0 0 160 88" width="160" height="88" fill="none" aria-hidden="true">
-                    <path d="M22 44h25q8 0 8-8V22q0-8 8-8h33q9 0 9 8v44q0 8-9 8H63q-8 0-8-8V44h83" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" />
-                    <g fill="var(--paper)" stroke="currentColor" stroke-width="2"><circle cx="22" cy="44" r="6"/><circle cx="80" cy="14" r="6"/><circle cx="80" cy="74" r="6"/><circle cx="138" cy="44" r="6"/><rect x="60" y="27" width="40" height="34" rx="9"/></g>
-                    <path d="m74 38-6 6 6 6m12-12 6 6-6 6m-4-14-4 16" stroke="currentColor" stroke-width="2"/>
+                <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true" fill="none">
+                    <rect x="4" y="4" width="56" height="56" rx="17" fill="var(--tint)"/>
+                    <path d="M23 23l-9 9 9 9m18-18 9 9-9 9m-5-24-8 30" stroke="var(--accent)" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
                 </svg>
-                <h3>Your project starts here</h3>
-                <p>AGCTOR will map the source, plan the work and prepare a patch for review.</p>
+                <h2>What should we work on?</h2>
+                <p>Choose a project or start a new one. Ask a question or describe a change.</p>
+                <div class="cc-actions">
+                    <button class="cc-btn" data-prompt="What is this project all about? Show the main entry points.">Explain this project</button>
+                    <button class="cc-btn" data-prompt="Draw a Mermaid diagram of the high-level architecture.">Map the architecture</button>
+                    <button class="cc-btn" data-prompt="Run the unit tests.">Run unit tests</button>
+                </div>
             </div>
-            <div id="cc-results" hidden>
-                <div id="cc-plan"></div>
-                <div id="cc-patch"></div>
-                <section id="cc-review" hidden>
-                    <h3 id="cc-question"></h3>
-                    <textarea id="cc-feedback" aria-label="Revision instructions" placeholder="What should change?" rows="2" maxlength="4000"></textarea>
-                    <div id="cc-choices"></div>
-                </section>
-                <pre id="cc-output" hidden></pre>
-                <details id="cc-map"><summary>Source graph</summary><div id="cc-hits"></div></details>
-                <details><summary>Agent activity</summary><ol id="cc-events"></ol></details>
+            <div id="cc-messages"></div>
+            <div id="cc-progress">
+                <partial name="_CodingActivity" />
+                <p id="cc-status" role="status"></p>
             </div>
-        </section>
-    </div>
+        </div>
+        <div class="cc-dock">
+            <p role="alert" id="cc-error" hidden></p>
+            <form id="cc-form">
+                <textarea id="cc-goal" rows="2" aria-label="Message AGCTOR" required maxlength="4000" placeholder="Ask about your project, request changes, or run tests…"></textarea>
+                <div class="cc-bar">
+                    <select id="cc-mode" aria-label="Request type">
+                        <option value="auto">Auto</option><option value="ask">Ask only</option><option value="edit">Edit</option>
+                        <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option>
+                    </select>
+                    <button id="cc-model" type="button" aria-haspopup="dialog">Select model</button>
+                    <button id="cc-stop" class="cc-btn" type="button" hidden>Stop</button>
+                    <button id="cc-send" class="cc-btn cc-primary" type="submit" aria-label="Send message" title="Send message (Enter)" disabled>
+                        <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="M10 17V3M4 9l6-6 6 6"/></svg>
+                    </button>
+                </div>
+            </form>
+            <p class="cc-hint">Edits stay in review until you merge. Shift + Enter adds a line.</p>
+        </div>
+    </section>
+    <dialog id="cc-model-dialog" aria-label="Ollama server and model">
+        <partial name="_OllamaPicker" model="true" />
+        <button class="cc-btn cc-primary" type="button" id="cc-done">Done</button>
+    </dialog>
 </section>
+<dialog id="cc-graph-dialog" aria-label="Agent graph">
+    <div class="cc-bar"><h2>Agent graph</h2><button class="cc-btn" id="cc-close">Close</button></div>
+    <p id="cc-graph-goal"></p>
+    <div id="cc-viewer"></div>
+    <ol id="cc-events" aria-label="Agent messages"></ol>
+</dialog>

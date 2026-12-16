@@ -1,0 +1,161 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using AgctorSDK.Core.Workflows;
+using AgctorSDK.Host.Services.Coding;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgctorSDK.Host.IntegrationTests;
+
+public sealed class CodingConversationTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory().FullName;
+    public void Dispose() => Directory.Delete(_root, true);
+
+    [Fact]
+    public async Task Chat_keeps_context_draws_diagrams_tracks_agents_and_reviews_changes_independently()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;
+        Directory.CreateDirectory(Path.Combine(_root, "other"));
+        var file = Path.Combine(project, "main.py");
+        const string original = "name = 'Ada'\r\nprint(name)\r\n";
+        File.WriteAllText(file, original);
+        File.WriteAllText(Path.Combine(project, "README.md"), "Demo greeting application");
+        var stub = new Ollama();
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Coding:Root"] = _root,
+                ["Agctor:Coding:EmbeddingModel"] = ""
+            }));
+            builder.ConfigureServices(s => s.AddHttpClient("Coding").ConfigurePrimaryHttpMessageHandler(() => stub));
+        });
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        var intro = await Send("What is this project about?");
+        Assert.Equal("It greets Ada.", CodingState.Read(intro).Answer);
+        Assert.Contains("Demo greeting application", stub.Messages.Single());
+        var compact = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}?compact=true");
+        Assert.Equal("It greets Ada.", compact.GetProperty("run").GetProperty("state").GetProperty("answer").GetString());
+        Assert.False(compact.GetProperty("run").GetProperty("state").TryGetProperty("history", out _));
+        Assert.Empty(CodingState.Read(intro).Changes);
+        var diagram = await Send("Draw a Mermaid diagram", intro.Id, "ask");
+        Assert.Contains("It greets Ada.", stub.Messages.Last());
+        Assert.Contains("```mermaid", CodingState.Read(diagram).Answer);
+        var thread = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{diagram.Id}/conversation?project=demo");
+        Assert.Equal(2, thread!.Length);
+        Assert.Equal(intro.Id, thread[0].GetProperty("id").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/coding/runs/{diagram.Id}/conversation?project=other")).StatusCode);
+        var graph = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}/graph");
+        Assert.Contains(graph.GetProperty("graph").GetProperty("nodes").EnumerateArray(), n => n.GetProperty("id").GetString() == "Ollama");
+        Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discuss");
+        var draft = await Send("Change greeting", diagram.Id);
+        Assert.Equal("proposed", CodingState.Read(draft).Disposition);
+        Assert.Equal(original, File.ReadAllText(file));
+        var question = await Send("Explain this proposal", draft.Id);
+        Assert.Contains("Draft only", stub.Messages.Last());
+        var merged = await Decide(draft, "merge");
+        Assert.Equal("merged", CodingState.Read(merged).Disposition);
+        Assert.Equal("name = 'Charles'\r\nprint(name.upper())\r\n", File.ReadAllText(file));
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"/api/coding/runs/{draft.Id}/changes",
+            new { draft.Revision, choice = "merge" })).StatusCode);
+        var unit = await Send("Please run the unit tests for me", question.Id, expected: "waiting");
+        Assert.Equal("unit", CodingState.Read(unit).Suite);
+        Assert.Equal("python3 -m unittest discover", CodingState.Read(unit).Test);
+        Assert.Null(CodingState.Read(unit).Output);
+        (await client.PostAsJsonAsync($"/api/coding/runs/{unit.Id}/reply",
+            new { unit.Revision, questionId = unit.Question!.Id, choice = "test" })).EnsureSuccessStatusCode();
+        var executed = await Wait(unit.Id, "completed");
+        Assert.Contains("exited with code 0", executed.Summary);
+        var folder = Directory.CreateDirectory(Path.Combine(project, "tests", "integration")).FullName;
+        File.WriteAllText(Path.Combine(folder, "test_greeting.py"), "import unittest\nclass Greeting(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)");
+        var integration = await Send("Integration tests", executed.Id, "integration", "waiting");
+        Assert.EndsWith("-s tests/integration", CodingState.Read(integration).Test);
+        (await client.PostAsJsonAsync($"/api/coding/runs/{integration.Id}/reply",
+            new { integration.Revision, questionId = integration.Question!.Id, choice = "test" })).EnsureSuccessStatusCode();
+        Assert.Contains("Ran 1 test", CodingState.Read(await Wait(integration.Id, "completed")).Output);
+        var reverted = await Decide(merged, "revert");
+        Assert.Equal("reverted", CodingState.Read(reverted).Disposition);
+        Assert.Equal(original, File.ReadAllText(file));
+        var ignored = await Decide(await Send("Change greeting", integration.Id, "edit"), "ignore");
+        Assert.Equal("ignored", CodingState.Read(ignored).Disposition);
+        Assert.Equal(original, File.ReadAllText(file));
+        var again = await Decide(await Send("Change greeting", ignored.Id, "edit"), "merge");
+        File.WriteAllText(file, "my new work");
+        Assert.Contains("changed since merge", (await Decide(again, "revert", "failed")).Summary);
+        Assert.Equal("my new work", File.ReadAllText(file));
+
+        async Task<AgentRun> Send(string goal, string? parent = null, string mode = "auto", string expected = "completed")
+        {
+            var request = new CodingRequest("demo", false, goal, "gemma4", Guid.NewGuid().ToString(), Mode: mode, ParentId: parent);
+            var response = await client.PostAsJsonAsync("/api/coding/runs", request);
+            response.EnsureSuccessStatusCode();
+            var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
+            return await Wait(id!, expected);
+        }
+        async Task<AgentRun> Decide(AgentRun run, string choice, string status = "completed")
+        {
+            (await client.PostAsJsonAsync($"/api/coding/runs/{run.Id}/changes", new { run.Revision, choice })).EnsureSuccessStatusCode();
+            return await Wait(run.Id, status);
+        }
+        async Task<AgentRun> Wait(string id, string status)
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                var payload = await client.GetFromJsonAsync<JsonElement>("/api/coding/runs/" + id);
+                var run = payload.GetProperty("run").Deserialize<AgentRun>(JsonSerializerOptions.Web)!;
+                if (run.Status == status) return run;
+                Assert.False(run.IsTerminal, run.Summary);
+                await Task.Delay(40);
+            }
+            throw new TimeoutException(status);
+        }
+    }
+
+    [Fact]
+    public void Revert_checks_every_file_before_removing_created_files()
+    {
+        var input = new CodingRequest("demo", false, "Add files", "test", Guid.NewGuid().ToString());
+        var state = new CodingState(input);
+        foreach (var name in new[] { "hello.txt", "other.txt" })
+            state.Changes.Add(new(name, null, [new Edit("", name)], "Text", AgctorSDK.CodeGraph.Workspace.SourceFiles.Hash(name), []));
+        CodingWorkspace.Apply(_root, state);
+        var first = Path.Combine(_root, "hello.txt");
+        var second = Path.Combine(_root, "other.txt");
+        File.WriteAllText(second, "mine");
+        Assert.Throws<IOException>(() => CodingWorkspace.Apply(_root, state, true));
+        Assert.True(File.Exists(first));
+        File.WriteAllText(second, "other.txt");
+        CodingWorkspace.Apply(_root, state, true);
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(second));
+    }
+
+    private sealed class Ollama : HttpMessageHandler
+    {
+        public List<string> Messages { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            var input = body.GetProperty("messages")[1].GetProperty("content").GetString()!;
+            Messages.Add(input);
+            var goal = JsonDocument.Parse(input).RootElement.GetProperty("goal").GetString();
+            var schema = body.GetProperty("format").GetProperty("properties");
+            object result = schema.TryGetProperty("files", out _)
+                ? new { summary = "Update greeting", files = new[] { new { path = "main.py", instruction = "Update name and print" } } }
+                : schema.TryGetProperty("edits", out _)
+                ? new { edits = new[] { new Edit("'Ada'", "'Charles'"), new Edit("print(name)", "print(name.upper())") } }
+                : goal switch
+                {
+                    "Draw a Mermaid diagram" => new ChatDecision("answer", "```mermaid\nflowchart TD\n A --> B\n```"),
+                    "Change greeting" => new ChatDecision("edit", ""),
+                    "Please run the unit tests for me" => new ChatDecision("unit", ""),
+                    _ => new ChatDecision("answer", "It greets Ada.")
+                };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new { content = JsonSerializer.Serialize(result) } }) };
+        }
+    }
+}

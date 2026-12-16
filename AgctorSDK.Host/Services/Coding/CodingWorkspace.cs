@@ -8,17 +8,26 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace AgctorSDK.Host.Services.Coding;
 
-public sealed record CodingRequest(string Project, bool Create, string Goal, string? Model, string RequestId, string? ServerId = null);
+public sealed record CodingRequest(string Project, bool Create, string Goal, string? Model, string RequestId, string? ServerId = null,
+    string? Mode = null, string? ParentId = null);
+public sealed record CodingTurn(string User, string Assistant);
+public sealed record UndoRange(int Offset, int Length, string Original);
+public sealed record ChatDecision(string Intent, string Answer);
 public sealed record FileTask(string Path, string Instruction);
 public sealed record CodingPlan(string Summary, FileTask[] Files);
 public sealed record Edit(string Search, string Replace);
 public sealed record Patch(Edit[] Edits);
-public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string ResultHash);
+public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string ResultHash, UndoRange[]? Undo = null);
 public sealed class CodingState(CodingRequest input)
 {
     public CodingRequest Input { get; set; } = input;
     public OllamaServer? Server { get; set; }
     public SourceContext? Context { get; set; }
+    public string? ThreadId { get; set; }
+    public string? Answer { get; set; }
+    public string? Disposition { get; set; }
+    public string? Suite { get; set; }
+    public CodingTurn[] History { get; set; } = [];
     public CodingPlan? Plan { get; set; }
     public List<Proposal> Changes { get; set; } = [];
     public string? Feedback { get; set; }
@@ -39,7 +48,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agctor", "coding.db");
     private readonly Lazy<SqliteAgentRunStore> _store = new(() => new(Database(configuration)));
     public bool HasDatabase => File.Exists(Database(configuration));
-    public IAgentRunStore Store => _store.Value;
+    public SqliteAgentRunStore Store => _store.Value;
     public SemaphoreSlim Signal { get; } = new(0, 1);
     public void Wake() { try { Signal.Release(); } catch (SemaphoreFullException) { } }
 
@@ -78,8 +87,11 @@ public sealed class CodingWorkspace(IConfiguration configuration)
         return File.Exists(path) ? SourceFiles.Read(path) : null;
     }
 
-    public static string Render(string? original, Edit[] edits)
+    public static string Render(string? original, Edit[] edits) => Render(original, edits, out _);
+
+    public static string Render(string? original, Edit[] edits, out UndoRange[] undo)
     {
+        undo = [];
         if (edits is not { Length: >= 1 and <= 12 } || edits.Any(e => e?.Search == null || e.Replace == null || e.Replace.Contains('\0')))
             throw new ArgumentException("Provide 1–12 text edits.");
         if (original == null)
@@ -107,6 +119,13 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             boundary = pos;
         }
         if (original == result || string.IsNullOrWhiteSpace(result)) throw new ArgumentException("The patch is empty.");
+        int offset = 0;
+        undo = replacements.OrderBy(e => e.Start).Select(e =>
+        {
+            var range = new UndoRange(e.Start + offset, e.Value.Length, original.Substring(e.Start, e.Length));
+            offset += e.Value.Length - e.Length;
+            return range;
+        }).ToArray();
         return result;
     }
 
@@ -132,18 +151,32 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     }
 
     // Validate the whole batch before writing. Rename sibling temp files and compensate on an I/O failure.
-    public static void Apply(string root, CodingState state)
+    public static void Apply(string root, CodingState state, bool revert = false)
     {
         var batch = state.Changes.Select(change =>
         {
             var before = Original(root, change.Path);
+            if (revert)
+            {
+                if (before == null || SourceFiles.Hash(before) != change.ResultHash || change.Undo == null)
+                    throw new IOException($"{change.Path} changed since merge. No files reverted.");
+                string? restored = null;
+                if (change.Hash != null)
+                {
+                    restored = before;
+                    foreach (var range in change.Undo.Reverse())
+                        restored = restored.Remove(range.Offset, range.Length).Insert(range.Offset, range.Original);
+                    if (SourceFiles.Hash(restored) != change.Hash) throw new IOException("Could not restore original content.");
+                }
+                return (change.Path, Before: (string?)before, After: restored);
+            }
             if ((before == null ? null : SourceFiles.Hash(before)) != change.Hash)
                 throw new IOException($"{change.Path} changed since review. Start a fresh run.");
-            return (change.Path, Before: before, After: Render(before, change.Edits));
+            return (change.Path, Before: before, After: (string?)Render(before, change.Edits));
         }).ToArray();
-        if (state.Input.Create && Directory.Exists(root)) throw new IOException("Project already exists.");
+        if (!revert && state.Input.Create && Directory.Exists(root)) throw new IOException("Project already exists.");
         if (!state.Input.Create && !Directory.Exists(root)) throw new IOException("Project was removed.");
-        var written = new Stack<(string Path, string? Before, string After)>();
+        var written = new Stack<(string Path, string? Before, string? After)>();
         try
         {
             foreach (var item in batch)
