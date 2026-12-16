@@ -24,6 +24,17 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
             if (++run.Steps > 80) throw new InvalidOperationException("Step limit reached. Start a smaller task.");
             var root = workspace.Project(state.Input.Project);
             if (run.WorkspaceId != Key(root)) throw new InvalidOperationException("Coding root changed. Start a fresh run.");
+            // A different tab may have detached a project between a request and its dispatch.
+            if (role is "Index" or "Apply" or "Revert" or "Verify")
+            {
+                var thread = state.ThreadId ?? run.Id;
+                var selection = workspace.Selections.Read([thread]).GetValueOrDefault(thread);
+                var required = role is "Apply" or "Revert"
+                    ? state.Changes.Select(change => state.Input.Target(change.Path)).ToArray()
+                    : state.Input.ProjectNames;
+                if (selection != null && !selection.Includes(required))
+                    throw new InvalidOperationException("Projects changed. Reopen the chat before continuing.");
+            }
             summary = await AdvanceAsync(root, lease, state, ct);
             state.Error = null;
             state.Attempts = 0;
@@ -87,17 +98,17 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
             }
         }
 
+        var sourceRoot = state.Input.Multi ? workspace.Root : root;
         switch (run.Phase)
         {
             case "Index":
-                if (Directory.Exists(root) == state.Input.Create)
-                    throw new IOException(state.Input.Create ? "Project already exists." : "Project was removed.");
+                workspace.ValidateProjects(ChatProjects.From(state.Input));
                 var query = state.Input.Goal + " " + state.Feedback + " " + state.History.LastOrDefault()?.User;
                 if (state.Input.Mode is "auto" or "ask" &&
                     System.Text.RegularExpressions.Regex.IsMatch(state.Input.Goal, @"\b(project|architecture|overview|mermaid|codebase|repository)\b",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                     query += " README.md Program.cs package.json main.py";
-                state.Context = await index.SearchAsync(root, query, ct, state.Server?.Url);
+                state.Context = await index.SearchProjectsAsync(workspace, state.Input, query, ct, state.Server?.Url);
                 run.Phase = state.Input.Mode is "auto" or "ask" ? "Discuss" : "Plan";
                 return $"Mapped {state.Context.Files} files and {state.Context.Links} links.";
             case "Discuss":
@@ -120,13 +131,14 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                 return "Answered using project context.";
             case "Plan":
                 var plan = await AskModel(() => model.PlanAsync(state, ct));
-                CodingWorkspace.ValidatePlan(root, plan);
+                CodingWorkspace.ValidatePlan(sourceRoot, plan, state.Input);
                 state.Plan = plan;
                 run.Phase = "Code";
                 return plan.Summary;
             case "Code":
                 var task = state.Plan!.Files[state.Changes.Count];
-                var source = CodingWorkspace.Original(root, task.Path);
+                state.Input.Target(task.Path);
+                var source = CodingWorkspace.Original(sourceRoot, task.Path);
                 var patch = await AskModel(() => model.DraftAsync(state, task, source, ct));
                 var text = CodingWorkspace.Render(source, patch.Edits, out var undo);
                 var check = CodingWorkspace.Check(task.Path, text);
@@ -192,7 +204,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                         }
                         run.Status = "waiting";
                         run.Question = new(Guid.NewGuid().ToString("N"), "test",
-                            "Run this command on the host? Only run trusted projects. Unmerged drafts are excluded.",
+                            $"Run this command in {state.Input.Project}? Only run trusted projects. Unmerged drafts are excluded.",
                             [new("test", "Run tests"), new("skip", "Skip")], false);
                         return "Ready to run tests on the working files.";
                     }

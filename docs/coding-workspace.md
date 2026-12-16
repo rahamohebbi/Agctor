@@ -4,7 +4,9 @@ Start the Host with the .NET 10 SDK and open [Coding](http://localhost:5274/Dash
 
 ## Work in a conversation
 
-Open the model picker below the message box and select an Ollama server and model. Choose a project at the top, or choose **＋ New project** and enter a folder name. Projects are direct children of the configured coding root, which defaults to the Projects directory in your home folder.
+Open the model picker below the message box and select an Ollama server and model. Choose a project at the top, then use **＋ Add project** to attach more folders to this chat. Choose **＋ New project** to name a new folder and select **Add**. Projects are direct children of the configured coding root, which defaults to the Projects directory in your home folder.
+
+Each **New chat** starts with an empty project list. The browser saves project selections for unsent drafts. After the first message, AGCTOR saves the list with that conversation in SQLite. You can change it between messages without sending another prompt. Use **×** beside a name to detach a project. Its files and earlier messages stay intact. To merge or revert a proposal, attach all projects it changes.
 
 With **Auto** selected, press Enter to send each message. Shift + Enter adds a line. Try these messages in the same chat.
 
@@ -15,7 +17,7 @@ With **Auto** selected, press Enter to send each message. Shift + Enter adds a l
 
 Use **Ask only** for a read-only conversation, or choose **Edit** or a test suite to specify the action yourself. Use **Agent graph** to see the latest turn's agents and the messages they exchanged. Open the graph on an earlier reply to inspect that turn. This view shows workflow activity. The architecture diagram in chat is the model's interpretation of the selected source excerpts.
 
-**New chat** starts a separate thread. **Recent chats** groups the latest 100 runs into threads. Opening a thread restores up to 30 turns. AGCTOR sends bounded context from up to six previous turns in the same project, which can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
+**Recent chats** groups the latest 100 runs into threads. Opening a thread restores its project list and up to 30 turns. AGCTOR considers the last six turns when assembling model context, skipping turns that used any project no longer attached. This context can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
 
 ## Share screenshots and photos
 
@@ -39,7 +41,7 @@ A proposed change stays in the workspace database while you ask follow-up questi
 - **Ignore** closes a proposal without applying it.
 - **Revert** restores the previous text and removes files created by that change. It checks all affected files first and refuses if they have changed since the merge. Empty directories can remain.
 
-Tests run against the files currently on disk, so merge a draft first to test it. Review the proposed command and approve it only for a trusted project. If AGCTOR cannot identify a matching suite, it reports that in chat. **All tests** uses the project's detected default command. Separate suite detection uses these conventions.
+Tests run in one project at a time. In a multi-project chat, click a project name to move the **Tests** label to that project. A **New** project stays first until you merge its creation or detach it. Tests run against the files currently on disk, so merge a draft first to test it. Review the proposed command and approve it only for a trusted project. If AGCTOR cannot identify a matching suite, it reports that in chat. **All tests** uses the project's detected default command. Separate suite detection uses these conventions.
 
 | Project | Unit tests | Integration tests |
 | --- | --- | --- |
@@ -74,9 +76,9 @@ The coding API accepts same-origin local requests with the X-Agctor-Coding heade
 
 ## Cost and limits
 
-- The worker uses AGCTOR in-memory mailboxes with one active turn across projects. SQLite checkpoints each turn. A browser refresh does not cancel work. Concurrent runs for the same project are rejected.
+- The worker uses AGCTOR in-memory mailboxes. SQLite checkpoints each turn. A browser refresh does not cancel work. Concurrent runs with the same primary project are rejected.
 - A scan reads supported UTF-8 text files up to 256 KiB each, with a limit of 8,000 files or 24 million characters. The UI marks a partial index. The last workspace's content hashes and sparse vectors stay in memory. Refreshes reread content to detect edits and reuse unchanged vectors.
-- Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. With embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. At most six excerpts reach the planner.
+- Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. With embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
 - Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Large edits may need a smaller task. Existing files use unique literal replacements. File deletion and renaming are unsupported.
 - Validation checks patch consistency and parses C#, JSON and selected XML files. Other formats receive text checks only. Successful syntax checks do not establish that a project builds.
 - The runner detects a root-level .NET, npm (Unix), Go, Rust or Python project, then offers a fixed test command with a three-minute deadline. The command executes on the host with the user's permissions, without a sandbox. A successful process exit does not guarantee that the runner discovered tests. Files are replaced individually. Keep version control or a backup for recovery from interrupted writes.

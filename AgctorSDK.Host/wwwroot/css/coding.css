@@ -31,8 +31,24 @@
 #cc-root { padding:0 7px }
 .cc-work { display:grid; grid-template-rows:auto minmax(0,1fr) auto; min-height:0; min-width:0 }
 .cc-work > header { padding:14px 22px; border-bottom:1px solid var(--border); flex-wrap:wrap }
-#coding #cc-project { max-width:min(43%,280px); background:var(--soft); border-color:transparent }
-#cc-name { flex:1; max-width:240px }
+#coding #cc-project { width:155px; max-width:46%; background:var(--soft); border-color:transparent }
+.cc-project-list { display:flex; gap:6px; align-items:center; max-width:calc(100% - 330px); overflow-x:auto; scrollbar-width:thin; padding:3px }
+.cc-project-chip { display:flex; align-items:center; gap:5px; color:var(--ink); background:var(--soft); border-radius:10px; padding:0 4px 0 10px; flex:none; border:1px solid var(--border) }
+.cc-project-chip:first-child { color:var(--accent); background:var(--tint); border-color:transparent }
+.cc-project-chip button { background:transparent; color:inherit; border:0 }
+.cc-project-chip:not(:first-child) .cc-project-label:hover { color:var(--accent) }
+.cc-project-label { padding:7px 0; font-size:13px; font-weight:600; max-width:180px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+.cc-project-chip small { font-size:10px; font-weight:600; color:var(--muted) }
+.cc-project-remove { border-radius:7px; width:25px; height:25px; font-size:17px; line-height:1 }
+.cc-project-remove:hover { background:var(--paper); color:var(--red) }
+.cc-new-folder { display:flex; align-items:center; gap:6px; flex:1 0 100%; order:4 }
+#cc-name { flex:1; max-width:320px }
+.cc-turn-projects { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; max-width:45%; color:var(--accent) }
+@container (max-width:675px) {
+    .cc-project-list { flex:1 0 100%; max-width:100%; order:3 }
+    .cc-work > header { gap:5px }
+    #cc-name { order:0 }
+}
 #cc-graph { margin-left:auto }
 #cc-menu { display:none }
 #cc-feed { overflow-y:auto; overscroll-behavior:contain; scroll-padding:16px; padding:0 22px; scrollbar-width:thin }
@@ -120,7 +136,7 @@
     #cc-sidebar { position:absolute; inset:60px auto 0 0; width:min(295px,94%); z-index:5; display:none; box-shadow:6px 14px 24px #16295122 }
     #cc-sidebar.cc-open,#cc-menu { display:flex }
     .cc-work > header { padding:10px; gap:6px }
-    #cc-name { order:4; flex-basis:100%; max-width:none }
+    #cc-name { max-width:none }
     #cc-feed { padding:0 13px }
     .cc-dock { width:calc(100% - 20px) }
     #coding #cc-mode { max-width:32% }

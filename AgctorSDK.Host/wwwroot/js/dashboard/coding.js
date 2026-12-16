@@ -76,7 +76,24 @@
         form.querySelector('#cc-add-photo')?.setAttribute('disabled', '');
         form.after(make('p', 'Restart AGCTOR and refresh this page to enable photo attachments.', 'cc-hint'));
     }
-    const chosen = () => project.value === ':new' ? el('name').value.trim() : project.value;
+    let selection = { projects: [], create: false }, draftId = '';
+    const drafts = new Map();
+    const chosen = () => selection.projects[0];
+    const projectList = make('div', '', 'cc-project-list');
+    projectList.setAttribute('role', 'group');
+    projectList.setAttribute('aria-label', 'Projects in this chat');
+    project.before(projectList);
+    project.setAttribute('aria-label', 'Add project to this chat');
+    const newFolder = make('div', '', 'cc-new-folder');
+    project.after(newFolder);
+    const folder = el('name');
+    newFolder.append(folder, button('Add', addFolder, true), button('Cancel', () => showProjects(selection)));
+    newFolder.hidden = true;
+    folder.hidden = false;
+    folder.onkeydown = e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addFolder(); }
+        if (e.key === 'Escape') { showProjects(selection); project.focus(); }
+    };
     function button(label, click, primary = false) {
         const b = make('button', label, primary ? 'cc-btn cc-primary' : 'cc-btn');
         b.type = 'button';
@@ -88,9 +105,11 @@
         el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
         el('stop').disabled = busy;
         el('graph').disabled = !head;
-        project.disabled = busy;
-        el('name').disabled = busy || !!head;
-        el('new').disabled = busy;
+        project.disabled = busy || !home;
+        folder.disabled = busy;
+        for (const b of newFolder.querySelectorAll('button')) b.disabled = busy;
+        for (const b of projectList.querySelectorAll('button')) b.disabled = busy || !!watching;
+        el('new').disabled = busy || !home;
         el('messages').querySelectorAll('.cc-decision').forEach(b => {
             b.disabled = busy || !!watching && b.dataset.run !== watching.id;
         });
@@ -185,6 +204,10 @@
         const user = make('div', s.input.goal, 'cc-user');
         if (s.photoCount && photos) user.append(photos.history(run.id, s.photoCount));
         item.append(user, header);
+        const scope = s.input.projects || [s.input.project];
+        const info = make('span', scope.join(' · '), 'cc-turn-projects');
+        info.title = 'Projects for this message: ' + scope.join(', ');
+        header.insertBefore(info, header.lastChild);
         if (s.answer) item.append(markdown(s.answer));
         else {
             if (s.plan?.summary && s.changes.length) item.append(make('p', s.plan.summary));
@@ -256,7 +279,7 @@
             decide('Cancel', 'cancel', {});
         }
         if (run.status === 'completed' && s.disposition === 'proposed') {
-            decide('Merge into project', 'changes', { choice: 'merge' }, true);
+            decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
             decide('Ignore', 'changes', { choice: 'ignore' });
         }
         if (run.status === 'completed' && s.disposition === 'merged') {
@@ -279,21 +302,114 @@
         else el('messages').append(node);
         window.AgctorDiagrams.enhance(node);
     }
-    function showProjects(selected) {
-        project.replaceChildren(new Option('Choose project', ''), new Option('＋ New project', ':new'),
-            ...home.projects.map(name => new Option(name, name)));
-        project.value = selected || '';
-        el('name').hidden = project.value !== ':new';
+    function selectionFor(run) {
+        return run.selection || { projects: run.input.projects || [run.input.project],
+            create: run.input.create && !home.projects.includes(run.input.project) };
+    }
+    function showProjects(next) {
+        selection = next;
+        const { projects, create } = next;
+        newFolder.hidden = true;
+        folder.value = '';
+        project.replaceChildren(new Option(projects.length ? '＋ Add project' : 'Choose a project', ''),
+            ...(create ? [] : [new Option('＋ New project', ':new')]),
+            ...home.projects.filter(name => !projects.includes(name)).map(name => new Option(name, name)));
+        projectList.hidden = projects.length === 0;
+        projectList.replaceChildren();
+        for (const [index, name] of projects.entries()) {
+            const isNew = index === 0 && create;
+            const missing = !isNew && !home.projects.includes(name);
+            const chip = make('div', '', 'cc-project-chip');
+            const label = button(name, () => {
+                if (index === 0) return;
+                if (create) return error('Finish creating the new project or remove it before changing the test target.');
+                saveProjects({ projects: [name, ...projects.filter(p => p !== name)], create: false });
+            });
+            label.className = 'cc-project-label';
+            label.title = index ? 'Set ' + name + ' as the test target' : name + ' · Test target';
+            label.setAttribute('aria-pressed', String(index === 0));
+            const remove = button('×', () => saveProjects({
+                projects: projects.filter(p => p !== name), create: create && index !== 0
+            }));
+            remove.className = 'cc-project-remove';
+            remove.title = 'Remove ' + name + ' from this chat';
+            remove.setAttribute('aria-label', remove.title);
+            chip.append(label);
+            if (missing || isNew || (index === 0 && projects.length > 1)) {
+                chip.append(make('small', missing ? 'Missing' : isNew ? 'New' : 'Tests'));
+            }
+            chip.append(remove);
+            projectList.append(chip);
+        }
+        controls();
+    }
+    function storeDraft(value) {
+        try {
+            if (value?.projects.length) {
+                drafts.set(draftId, value);
+                localStorage.setItem(draftId, JSON.stringify({ root: home.root, selection: value }));
+            } else {
+                drafts.delete(draftId);
+                localStorage.removeItem(draftId);
+            }
+        } catch { error('Browser storage unavailable. Draft projects will last only in this tab.'); }
+    }
+    function openDraft(id = 'agctor-chat-draft:' + crypto.randomUUID(), keepDraft = false) {
+        draftId = id;
+        reset('', keepDraft);
+        showProjects(drafts.get(id) || { projects: [], create: false });
+    }
+    async function saveProjects(next) {
+        project.value = '';
+        if (busy) return false;
+        if (watching) { error('Finish or stop the current message before changing its projects.'); return false; }
+        error('');
+        if (head) {
+            const run = home.runs.find(r => r.id === head);
+            busy = true;
+            controls();
+            try {
+                next = await api('/runs/' + head + '/projects', next);
+                if (run) for (const other of home.runs) if (other.threadId === run.threadId) other.selection = next;
+            } catch (e) {
+                error(e.message);
+                return false;
+            } finally { busy = false; controls(); }
+        } else storeDraft(next);
+        showProjects(next);
+        history();
+        goal.focus();
+        return true;
+    }
+    async function addFolder() {
+        const name = folder.value.trim();
+        if (!name || /[\\/:*?"<>|]/.test(name) || name.startsWith('.') || name.endsWith('.')) {
+            error('Enter a new folder name, without a path.');
+            folder.focus();
+            return false;
+        }
+        if (home.projects.includes(name) || selection.projects.includes(name)) {
+            error('That project already exists. Select it from the list.');
+            return false;
+        }
+        return saveProjects({ projects: [name, ...selection.projects], create: true });
     }
     function history() {
         const seen = new Set();
         const rows = [];
+        for (const [id, draft] of drafts) {
+            const row = button('', () => { if (!busy) openDraft(id); });
+            row.append(make('strong', 'New chat'), make('small', draft.projects.join(', ') + ' · Draft'));
+            if (!head && id === draftId) row.setAttribute('aria-current', 'page');
+            rows.push(row);
+        }
         for (const r of home.runs) {
             if (seen.has(r.threadId)) continue;
             seen.add(r.threadId);
             const row = button('', () => { if (!busy) open(r); });
             const first = home.runs.find(t => t.id === r.threadId) || r;
-            row.append(make('strong', first.input.goal), make('small', r.input.project + ' · ' + r.status));
+            const names = selectionFor(r).projects.join(', ') || 'No projects';
+            row.append(make('strong', first.input.goal), make('small', names + ' · ' + r.status));
             row.title = first.input.goal;
             if (head === r.id) row.setAttribute('aria-current', 'page');
             rows.push(row);
@@ -321,7 +437,7 @@
         el('idle').hidden = !!id;
         el('sidebar').classList.remove('cc-open');
         el('menu').setAttribute('aria-expanded', 'false');
-        localStorage.setItem('agctor-coding-run', id);
+        rememberChat(id || draftId);
         history();
         controls();
     }
@@ -329,8 +445,7 @@
         reset(r.id, keepDraft);
         const v = version;
         const name = r.input.project;
-        showProjects(home.projects.includes(name) ? name : ':new');
-        el('name').value = name;
+        showProjects(selectionFor(r));
         busy = true;
         controls();
         let active;
@@ -368,9 +483,9 @@
                 const data = await api();
                 if (v !== version) return;
                 home = data;
-                const name = run.state.input.project;
-                if (home.projects.includes(name)) showProjects(name);
                 watching = null;
+                const latest = home.runs.find(r => r.id === head);
+                if (latest) showProjects(selectionFor(latest));
                 history();
                 controls();
                 return;
@@ -406,13 +521,19 @@
         goal.focus();
     }
     el('stop').onclick = () => submitAction(watching.id, 'cancel', {});
-    el('new').onclick = () => { reset(''); goal.focus(); };
+    el('new').onclick = () => { openDraft(); goal.focus(); };
     project.onchange = () => {
-        reset('', !head);
-        el('name').hidden = project.value !== ':new';
-        el('name').value = '';
-        if (!el('name').hidden) el('name').focus();
-        else if (project.value) localStorage.setItem('agctor-coding-project', project.value);
+        const name = project.value;
+        if (!name) { showProjects(selection); return; }
+        if (watching || (!home.chatProjects && (head || selection.projects.length))) {
+            project.value = '';
+            return error(watching ? 'Finish or stop the current message before changing its projects.' :
+                'Restart AGCTOR and refresh this page to enable multiple projects in a chat.');
+        }
+        if (name === ':new') {
+            newFolder.hidden = false;
+            folder.focus();
+        } else saveProjects({ ...selection, projects: [...selection.projects, name] });
     };
     el('idle').querySelectorAll('[data-prompt]').forEach(b => b.onclick = () =>
         prompt(b.dataset.prompt, b.dataset.prompt.startsWith('Run') ? 'unit' : 'ask'));
@@ -430,15 +551,16 @@
         e.preventDefault();
         if (busy || watching || (!goal.value.trim() && !photos?.count)) return;
         if (photos && !photos.ready()) { photos.refresh(); return; }
-        const selection = window.ollamaPicker.selection();
-        if (!selection) { picker.showModal(); return; }
+        const model = window.ollamaPicker.selection();
+        if (!model) { picker.showModal(); return; }
+        if (!newFolder.hidden && !await addFolder()) return;
         const name = chosen();
-        if (!name) { (project.value === ':new' ? el('name') : project).focus(); return error('Choose a project or enter a new folder name.'); }
+        if (!name) { project.focus(); return error('Add a project to this chat before sending.'); }
         const draft = goal.value;
         const attached = photos?.snapshot() || [];
-        const input = { project: name, create: project.value === ':new', mode: draft.trim() ? mode.value : 'ask',
+        const input = { project: name, projects: selection.projects, create: selection.create, mode: draft.trim() ? mode.value : 'ask',
             goal: draft.trim() || 'Explain what you see in the attached photos in the context of this project.',
-            parentId: head || null, ...selection };
+            parentId: head || null, ...model };
         const key = JSON.stringify([input, attached.map(p => p.id)]);
         if (request?.key !== key) request = { key, id: crypto.randomUUID() };
         busy = true;
@@ -449,9 +571,10 @@
             const result = await api('/runs', { ...input, images, requestId: request.id });
             request = null;
             const threadId = home.runs.find(r => r.id === head)?.threadId || result.id;
+            if (!head) storeDraft(null);
             head = result.id;
-            home.runs.unshift({ id: head, threadId, input, status: 'queued' });
-            localStorage.setItem('agctor-coding-run', head);
+            home.runs.unshift({ id: head, threadId, input, selection, status: 'queued' });
+            rememberChat(head);
             if (goal.value === draft) {
                 goal.value = '';
                 goal.style.height = '';
@@ -465,16 +588,28 @@
         } catch (e) { error(e.message); }
         finally { busy = false; controls(); }
     };
+    function rememberChat(id) {
+        try { localStorage.setItem('agctor-coding-run', id); }
+        catch { /* Server-side threads still work without browser storage. */ }
+    }
+    controls();
     (async () => {
         home = await api();
-        const last = localStorage.getItem('agctor-coding-run');
+        let last, keys = [];
+        try {
+            last = localStorage.getItem('agctor-coding-run');
+            keys = Object.keys(localStorage).filter(k => k.startsWith('agctor-chat-draft:'));
+        } catch { /* Browser storage is optional. */ }
+        for (const key of keys) {
+            try {
+                const saved = JSON.parse(localStorage.getItem(key));
+                if (saved.root === home.root && Array.isArray(saved.selection?.projects) &&
+                    saved.selection.projects.every(p => typeof p === 'string')) drafts.set(key, saved.selection);
+            } catch { /* Leave an unreadable draft out of the sidebar. */ }
+        }
         const r = home.runs.find(t => t.id === last);
         if (r) await open(home.runs.find(t => t.threadId === r.threadId), true);
-        else {
-            const saved = localStorage.getItem('agctor-coding-project');
-            showProjects(home.projects.includes(saved) ? saved : '');
-            reset('', true);
-        }
+        else openDraft(drafts.has(last) ? last : undefined, true);
         labelModel();
     })().catch(e => error(e.message));
 })();

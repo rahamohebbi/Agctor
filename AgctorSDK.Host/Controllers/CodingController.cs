@@ -19,14 +19,37 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     public async Task<IActionResult> Home(CancellationToken ct)
     {
         var runs = await workspace.Store.ListAsync("coding", ct);
+        var visible = runs.Select(r => (Run: r, State: CodingState.Read(r)))
+            .Where(x => x.Run.WorkspaceId == CodingFlow.Key(Path.Combine(workspace.Root, x.State.Input.Project))).ToArray();
+        var selections = workspace.Selections.Read(visible.Select(x => x.State.ThreadId ?? x.Run.Id));
+        var projects = workspace.Projects().ToArray();
         return Ok(new
         {
-            workspace.Root, projects = workspace.Projects(), model = servers.Read().EffectiveCoding.Model,
+            workspace.Root, projects, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
             stages = CodingFlow.Stages,
-            runs = runs.Select(r => (Run: r, State: CodingState.Read(r)))
-                .Where(x => x.Run.WorkspaceId == CodingFlow.Key(Path.Combine(workspace.Root, x.State.Input.Project)))
-                .Select(x => new { x.Run.Id, x.Run.Status, x.Run.CreatedAt, x.State.Input, threadId = x.State.ThreadId ?? x.Run.Id })
+            runs = visible.Select(x =>
+            {
+                var threadId = x.State.ThreadId ?? x.Run.Id;
+                var selection = selections.GetValueOrDefault(threadId) ?? ChatProjects.From(x.State.Input);
+                if (selection.Create && projects.Contains(selection.Projects[0])) selection = selection with { Create = false };
+                return new { x.Run.Id, x.Run.Status, x.Run.CreatedAt, x.State.Input, threadId, selection };
+            })
         });
+    }
+
+    [HttpPost("runs/{id}/projects")]
+    public async Task<IActionResult> SetProjects(string id, ChatProjects selection, CancellationToken ct)
+    {
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || run.Workflow != "coding") return NotFound();
+        var state = CodingState.Read(run);
+        if (run.WorkspaceId != CodingFlow.Key(Path.Combine(workspace.Root, state.Input.Project)))
+            return Conflict(new { error = "Project root changed. Refresh the conversation." });
+        if (!run.IsTerminal) return Conflict(new { error = "Finish or stop this message before changing projects." });
+        workspace.ValidateProjects(selection);
+        if (!workspace.Selections.TrySave(state.ThreadId ?? run.Id, selection))
+            return Conflict(new { error = "Finish or stop the active message in this chat before changing projects." });
+        return Ok(selection);
     }
 
     [HttpPost("vision")]
@@ -57,8 +80,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         OllamaServers.ValidateChoice(new(server.Id, input.Model));
         if (!Guid.TryParse(input.RequestId, out _) || string.IsNullOrWhiteSpace(input.Goal) || input.Goal.Length > 4000)
             return BadRequest(new { error = "Provide a project, model, request ID and task up to 4,000 characters." });
-        if (Directory.Exists(path) == input.Create)
-            return Conflict(new { error = input.Create ? "Folder already exists. Open it as an existing project." : "Project not found." });
+        if (input.ProjectNames.FirstOrDefault() != input.Project || input.Multi && input.Mode == null)
+            return BadRequest(new { error = "Choose a primary project and a chat mode." });
+        workspace.ValidateProjects(ChatProjects.From(input));
         if (input.Mode is not (null or "auto" or "ask" or "edit" or "test" or "unit" or "integration"))
             return BadRequest(new { error = "Unknown coding mode." });
         var photos = input.Images ?? [];
@@ -77,11 +101,19 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         if (input.ParentId != null)
         {
             var history = new List<CodingTurn>();
-            await foreach (var previous in Walk(input.ParentId, input.Project, 6, ct))
+            await foreach (var previous in Walk(input.ParentId, null, 6, ct))
             {
                 var last = CodingState.Read(previous);
                 if (!previous.IsTerminal) return Conflict(new { error = "Finish or stop the current message first." });
-                state.ThreadId = last.ThreadId ?? previous.Id;
+                if (previous.Id == input.ParentId)
+                {
+                    state.ThreadId = last.ThreadId ?? previous.Id;
+                    var current = workspace.Selections.Read([state.ThreadId]).GetValueOrDefault(state.ThreadId) ?? ChatProjects.From(last.Input);
+                    if (!current.Projects.SequenceEqual(input.ProjectNames))
+                        return Conflict(new { error = "This chat's projects have changed. Reopen it before sending." });
+                }
+                // Keep old turns visible, but do not feed removed projects' snippets or test logs to the model.
+                if (!ChatProjects.From(input).Includes(last.Input.ProjectNames)) continue;
                 var answer = last.Answer ?? previous.Summary;
                 if (last.Changes.Count > 0)
                 {
@@ -120,18 +152,24 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         return Ok(new { run.Id });
     }
 
-    private async IAsyncEnumerable<AgentRun> Walk(string id, string project, int limit,
+    private async IAsyncEnumerable<AgentRun> Walk(string id, string? project, int limit,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        var key = CodingFlow.Key(workspace.Project(project));
+        string? thread = null;
         string? cursor = id;
         while (cursor != null && limit-- > 0)
         {
             var run = await workspace.Store.GetAsync(cursor, ct);
-            if (run == null || run.WorkspaceId != key || CodingState.Read(run).Input.Project != project)
+            if (run == null || run.Workflow != "coding")
+                throw new ArgumentException("Coding conversation not found.");
+            var state = CodingState.Read(run);
+            var current = state.ThreadId ?? run.Id;
+            if (run.WorkspaceId != CodingFlow.Key(Path.Combine(workspace.Root, state.Input.Project)) ||
+                (thread != null && current != thread) || (cursor == id && project != null && state.Input.Project != project))
                 throw new ArgumentException("The conversation does not belong to this project.");
+            thread = current;
             yield return run;
-            cursor = CodingState.Read(run).Input.ParentId;
+            cursor = state.Input.ParentId;
         }
     }
 
@@ -195,6 +233,10 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             ("merged", "revert") => "Revert",
             _ => throw new InvalidOperationException("This action is unavailable for the selected changes.")
         };
+        var thread = s.ThreadId ?? run.Id;
+        var selection = workspace.Selections.Read([thread]).GetValueOrDefault(thread);
+        if (phase != "Ignore" && selection != null && !selection.Includes(s.Changes.Select(c => s.Input.Target(c.Path)).ToArray()))
+            return Conflict(new { error = "Reattach the affected projects to this chat before merging or reverting." });
         workspace.Store.ResumeCompleted(id, decision.Revision, phase, $"Requested {decision.Choice}.");
         workspace.Wake();
         return Ok(new { id });

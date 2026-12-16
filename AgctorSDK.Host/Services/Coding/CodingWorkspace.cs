@@ -11,7 +11,21 @@ namespace AgctorSDK.Host.Services.Coding;
 
 public sealed record CodingRequest(string Project, bool Create, string Goal, string? Model, string RequestId, string? ServerId = null,
     string? Mode = null, string? ParentId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[][]? Images = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[][]? Images = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Projects = null)
+{
+    [JsonIgnore] public string[] ProjectNames => Projects ?? [Project];
+    [JsonIgnore] public bool Multi => Projects is { Length: > 1 };
+
+    public string Target(string path)
+    {
+        if (!Multi) return Project;
+        int slash = path.IndexOf('/');
+        if (slash <= 0 || !ProjectNames.Contains(path[..slash], StringComparer.Ordinal))
+            throw new ArgumentException("Prefix each file with the exact name of an attached project and a slash.");
+        return path[..slash];
+    }
+}
 public sealed record CodingTurn(string User, string Assistant);
 public sealed record UndoRange(int Offset, int Length, string Original);
 public sealed record ChatDecision(string Intent, string Answer);
@@ -51,6 +65,8 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     private static string Database(IConfiguration configuration) => configuration["Agctor:Coding:StorePath"] ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agctor", "coding.db");
     private readonly Lazy<SqliteAgentRunStore> _store = new(() => new(Database(configuration)));
+    private readonly Lazy<ChatProjectStore> _selections = new(() => new(Database(configuration)));
+    internal ChatProjectStore Selections => _selections.Value;
     public bool HasDatabase => File.Exists(Database(configuration));
     public SqliteAgentRunStore Store => _store.Value;
     public SemaphoreSlim Signal { get; } = new(0, 1);
@@ -59,7 +75,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     public string Project(string project)
     {
         if (string.IsNullOrWhiteSpace(project) || !SourceFiles.Allowed(project))
-            throw new ArgumentException("Choose one project folder under the coding root.");
+            throw new ArgumentException("Choose a project folder under the coding root.");
         var path = Path.Combine(Root, project);
         if (SourceFiles.Linked(Root) || SourceFiles.Linked(path) || File.Exists(path))
             throw new ArgumentException("Choose a regular project folder.");
@@ -70,7 +86,22 @@ public sealed class CodingWorkspace(IConfiguration configuration)
         ? Directory.EnumerateDirectories(Root).Where(p => SourceFiles.Allowed(Path.GetFileName(p)) && !SourceFiles.Linked(p))
             .Select(p => Path.GetFileName(p)).Order(StringComparer.OrdinalIgnoreCase) : [];
 
-    public static void ValidatePlan(string root, CodingPlan plan)
+    public void ValidateProjects(ChatProjects selection)
+    {
+        if (selection.Projects == null || selection.Create && selection.Projects.Length == 0)
+            throw new ArgumentException("Choose a project to create.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in selection.Projects)
+        {
+            var path = Project(name);
+            if (!seen.Add(name.Normalize())) throw new ArgumentException("Choose each project only once.");
+            bool create = selection.Create && name == selection.Projects[0];
+            if (Directory.Exists(path) == create)
+                throw new InvalidOperationException(create ? "Folder already exists. Select the existing project." : $"Project '{name}' is missing. Remove it from this chat.");
+        }
+    }
+
+    public static void ValidatePlan(string root, CodingPlan plan, CodingRequest? input = null)
     {
         if (string.IsNullOrWhiteSpace(plan.Summary) || plan.Summary.Length > 1500 || plan.Files is not { Length: >= 1 and <= 12 })
             throw new ArgumentException("Plan must include a summary and 1–12 files.");
@@ -80,8 +111,11 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             if (file == null || string.IsNullOrWhiteSpace(file.Path) || string.IsNullOrWhiteSpace(file.Instruction)
                 || file.Instruction.Length > 800 || !seen.Add(file.Path.Normalize()))
                 throw new ArgumentException("Specify each source file once, with a short instruction.");
+            input?.Target(file.Path);
             SourceFiles.Resolve(root, file.Path);
         }
+        if (input is { Multi: true, Create: true } && !plan.Files.Any(f => input.Target(f.Path) == input.Project))
+            throw new ArgumentException("Include files for the new project.");
     }
 
     public static string? Original(string root, string relative)
@@ -157,8 +191,13 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     // Validate the whole batch before writing. Rename sibling temp files and compensate on an I/O failure.
     public static void Apply(string root, CodingState state, bool revert = false)
     {
+        var primary = root;
+        if (state.Input.Multi) root = Path.GetDirectoryName(root)!;
         var batch = state.Changes.Select(change =>
         {
+            var target = state.Input.Target(change.Path);
+            if (state.Input.Multi && target != state.Input.Project && !Directory.Exists(Path.Combine(root, target)))
+                throw new IOException($"Project '{target}' was removed.");
             var before = Original(root, change.Path);
             if (revert)
             {
@@ -178,8 +217,8 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                 throw new IOException($"{change.Path} changed since review. Start a fresh run.");
             return (change.Path, Before: before, After: (string?)Render(before, change.Edits));
         }).ToArray();
-        if (!revert && state.Input.Create && Directory.Exists(root)) throw new IOException("Project already exists.");
-        if (!state.Input.Create && !Directory.Exists(root)) throw new IOException("Project was removed.");
+        if (!revert && state.Input.Create && Directory.Exists(primary)) throw new IOException("Project already exists.");
+        if (!state.Input.Create && !Directory.Exists(primary)) throw new IOException("Project was removed.");
         var written = new Stack<(string Path, string? Before, string? After)>();
         try
         {

@@ -11,12 +11,54 @@ public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory client
     public Task<SourceContext> RefreshAsync(string root, string goal, CancellationToken ct) =>
         index.SearchAsync(root, goal, ct);
 
+    public async Task<SourceContext> SearchProjectsAsync(CodingWorkspace workspace, CodingRequest input, string goal,
+        CancellationToken ct, string? serverUrl)
+    {
+        if (!input.Multi) return await SearchAsync(workspace.Project(input.Project), goal, ct, serverUrl);
+        var names = input.ProjectNames;
+        var model = config["Agctor:Coding:EmbeddingModel"];
+        var dense = !string.IsNullOrWhiteSpace(model) && names.Length <= 18;
+        var perProject = Math.Max(1, (int)Math.Ceiling((dense ? 18d : 6d) / names.Length));
+        var contexts = new List<SourceContext>();
+        foreach (var name in names)
+        {
+            var context = await index.SearchAsync(workspace.Project(name), goal, ct, perProject);
+            var hits = context.Hits.Select(h => h with
+            {
+                Path = name + "/" + h.Path,
+                Related = h.Related.Select(p => name + "/" + p).ToArray(),
+                Excerpt = h.Excerpt.TakeText(10800 / Math.Max(6, names.Length))
+            }).ToArray();
+            contexts.Add(context with { Hits = hits });
+        }
+        // Interleave ranks so every non-empty project contributes, including identically named files.
+        var candidates = Enumerable.Range(0, perProject)
+            .SelectMany(i => contexts.Where(c => c.Hits.Length > i).Select(c => c.Hits[i]))
+            .Take(Math.Max(dense ? 18 : 6, names.Length)).ToArray();
+        var result = new SourceContext(contexts.Sum(c => c.Files), contexts.Sum(c => c.Vectors),
+            contexts.Sum(c => c.Links), contexts.Sum(c => c.Reused), contexts.Any(c => c.Limited), candidates);
+        return dense ? await RankAsync(result, model!, goal, ct, serverUrl, true) : result;
+    }
+
     public async Task<SourceContext> SearchAsync(string root, string goal, CancellationToken ct, string? serverUrl = null)
     {
         var model = config["Agctor:Coding:EmbeddingModel"];
         if (string.IsNullOrWhiteSpace(model)) return await RefreshAsync(root, goal, ct);
         var context = await index.SearchAsync(root, goal, ct, 18);
+        return await RankAsync(context, model, goal, ct, serverUrl, false);
+    }
+
+    private async Task<SourceContext> RankAsync(SourceContext context, string model, string goal, CancellationToken ct,
+        string? serverUrl, bool multi)
+    {
         if (context.Hits.Length < 2) return context;
+        SourceHit[] Pick(IEnumerable<SourceHit> ranked)
+        {
+            if (!multi) return ranked.Take(6).ToArray();
+            var hits = ranked.ToArray();
+            var first = hits.DistinctBy(h => h.Path.Split('/')[0]).ToArray();
+            return first.Concat(hits.Except(first).Take(Math.Max(0, 6 - first.Length))).ToArray();
+        }
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -34,13 +76,13 @@ public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory client
             var hits = context.Hits.Select((hit, i) => (hit, i, score: Cosine(vectors[0], vectors[i + 1])))
                 .OrderByDescending(x => x.score)
                 .Select((x, rank) => (x.hit, score: 1d / (6 + x.i) + 1d / (6 + rank)))
-                .OrderByDescending(x => x.score).Take(6).Select(x => x.hit).ToArray();
-            return context with { Hits = hits, Ranking = "Sparse + " + model };
+                .OrderByDescending(x => x.score).Select(x => x.hit);
+            return context with { Hits = Pick(hits), Ranking = "Sparse + " + model };
         }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
             ex is HttpRequestException or JsonException or OperationCanceledException or KeyNotFoundException or InvalidOperationException)
         {
-            return context with { Hits = context.Hits.Take(6).ToArray(), Ranking = "Embedding unavailable. Used sparse ranking" };
+            return context with { Hits = Pick(context.Hits), Ranking = "Embedding unavailable. Used sparse ranking" };
         }
     }
 

@@ -76,8 +76,10 @@ public sealed class CodingModel(IHttpClientFactory clients) : ICodingModel
     private async Task<T> ChatAsync<T>(CodingState state, string instructions, object data, object format, int max, CancellationToken ct)
     {
         using var client = clients.CreateClient("Coding");
-        var input = JsonSerializer.Serialize(new { state.Input.Project, state.Input.Goal, state.History, state.Feedback, correction = state.Error, data },
+        var input = JsonSerializer.Serialize(new { state.Input.Project, projects = state.Input.ProjectNames, state.Input.Goal, state.History, state.Feedback, correction = state.Error, data },
             JsonSerializerOptions.Web);
+        if (state.Input.Multi)
+            instructions += "\nThis chat includes multiple projects. Use context from the relevant projects. Every source and edit path must start with the exact project folder name followed by /, including new files. Use only the listed projects. The primary project is the target for tests and for new project creation.";
         var body = new
         {
             model = state.Input.Model, stream = false, think = false, format,
