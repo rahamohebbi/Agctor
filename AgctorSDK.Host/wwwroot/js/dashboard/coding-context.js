@@ -50,7 +50,7 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
         part('breakdown').hidden = !usage;
         part('in').textContent = fmt(input);
         part('out').textContent = fmt(output);
-        const tests = ['test', 'unit', 'integration'].includes(mode.value);
+        const tests = ['test', 'unit', 'integration', 'draft'].includes(mode.value);
         part('estimate').textContent = tests ? 'No model call' : (next ? '≈' : '') + fmt(next) + ' tokens';
         part('history').textContent = tests ? 'Test commands run directly in the project.' :
             eligible.length + (eligible.length === 1 ? ' recent turn' : ' recent turns') +

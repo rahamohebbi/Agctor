@@ -22,10 +22,12 @@ public sealed class CodingConversationTests : IDisposable
         const string original = "name = 'Ada'\r\nprint(name)\r\n";
         File.WriteAllText(file, original);
         File.WriteAllText(Path.Combine(project, "README.md"), "Demo greeting application");
+        var sandbox = new TestSandboxProvider();
         var stub = new Ollama();
         using var factory = new AgctorWebApplicationFactory();
         using var app = factory.WithWebHostBuilder(builder =>
         {
+            TestSandboxProvider.Register(builder, _root, sandbox);
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Agctor:Coding:Root"] = _root,
@@ -37,6 +39,8 @@ public sealed class CodingConversationTests : IDisposable
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
         var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
         Assert.Equal(CodingModel.ContextWindow, home.GetProperty("contextWindow").GetInt32());
+        Assert.Equal(new[] { "Vision", "Indexer", "Discussion", "Planner", "Coder", "Reviewer", "Tester" },
+            home.GetProperty("team").EnumerateArray().Select(m => m.GetProperty("name").GetString()));
         Assert.Equal(6, home.GetProperty("historyLimit").GetInt32());
         var intro = await Send("What is this project about?");
         Assert.Equal(new ContextUsage("Discussion", CodingModel.ContextWindow, 3920, 176, false), CodingState.Read(intro).Usage);
@@ -58,17 +62,41 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/coding/runs/{diagram.Id}/conversation?project=other")).StatusCode);
         var graph = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}/graph");
         Assert.Contains(graph.GetProperty("graph").GetProperty("nodes").EnumerateArray(), n => n.GetProperty("id").GetString() == "Ollama");
-        Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discuss");
+        Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discussion");
         var draft = await Send("Change greeting", diagram.Id);
         Assert.Equal("proposed", CodingState.Read(draft).Disposition);
         // The last agent has its own window, independent of discussion and planning.
         Assert.Equal(new ContextUsage("Coder", CodingModel.ContextWindow, 3920, 176, false), CodingState.Read(draft).Usage);
         var restored = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{draft.Id}/conversation?project=demo");
         var saved = restored!.Last().GetProperty("state");
+        Assert.Equal(1, saved.GetProperty("review").GetProperty("files").GetInt32());
         Assert.Equal("Coder", saved.GetProperty("usage").GetProperty("agent").GetString());
         Assert.True(saved.GetProperty("historyTokens").GetProperty("latest").GetInt32() >
             saved.GetProperty("historyTokens").GetProperty("older").GetInt32());
         Assert.Equal(original, File.ReadAllText(file));
+        var check = await Send("Test draft", draft.Id, "draft", "waiting");
+        Assert.Equal("Reviewer", CodingState.Read(check).Sandbox!.Agent);
+        Assert.Empty(sandbox.Jobs);
+        (await client.PostAsJsonAsync($"/api/coding/runs/{check.Id}/reply",
+            new { check.Revision, questionId = check.Question!.Id, choice = "test" })).EnsureSuccessStatusCode();
+        await Wait(check.Id, "completed");
+        Assert.Contains("Charles", Assert.Single(sandbox.Jobs).Files["main.py"]);
+        Assert.Equal(original, File.ReadAllText(file));
+        Assert.Contains("Sandbox", await client.GetStringAsync($"/api/coding/runs/{check.Id}/graph"));
+        int calls = stub.Messages.Count;
+        var critique = await Send("Review this proposal", draft.Id, "review");
+        Assert.Equal(calls + 1, stub.Messages.Count);
+        Assert.Contains("Draft only", stub.Messages.Last());
+        Assert.Equal("Reviewer", CodingState.Read(critique).Usage!.Agent);
+        Assert.Contains("main.py", CodingState.Read(critique).Answer);
+        Assert.Empty(CodingState.Read(critique).Changes);
+        Assert.Equal(original, File.ReadAllText(file));
+        var automatic = await Send("Review main.py", critique.Id);
+        Assert.Equal("Critique", automatic.Phase);
+        var reviewGraph = await client.GetStringAsync($"/api/coding/runs/{automatic.Id}/graph");
+        Assert.Contains("Reviewer", reviewGraph);
+        Assert.DoesNotContain("Coder", reviewGraph);
+        Assert.DoesNotContain("Tester", reviewGraph);
         var question = await Send("Explain this proposal", draft.Id);
         Assert.Contains("Draft only", stub.Messages.Last());
         var merged = await Decide(draft, "merge");
@@ -84,6 +112,8 @@ public sealed class CodingConversationTests : IDisposable
         var unit = await Send("Please run the unit tests for me", question.Id, expected: "waiting");
         var testGraph = await client.GetStringAsync($"/api/coding/runs/{unit.Id}/graph");
         Assert.Contains("Tech Lead", testGraph);
+        Assert.Contains("Tester", testGraph);
+        Assert.DoesNotContain("Reviewer", graph.GetRawText());
         Assert.DoesNotContain("Director", testGraph);
         Assert.Equal("unit", CodingState.Read(unit).Suite);
         Assert.Equal("python3 -m unittest discover", CodingState.Read(unit).Test);
@@ -99,7 +129,10 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Null(CodingState.Read(integration).Usage);
         (await client.PostAsJsonAsync($"/api/coding/runs/{integration.Id}/reply",
             new { integration.Revision, questionId = integration.Question!.Id, choice = "test" })).EnsureSuccessStatusCode();
-        Assert.Contains("Ran 1 test", CodingState.Read(await Wait(integration.Id, "completed")).Output);
+        Assert.Contains("fixture completed", CodingState.Read(await Wait(integration.Id, "completed")).Output);
+        Assert.Equal(3, sandbox.Jobs.Count);
+        Assert.Equal("tests/integration", Assert.Single(sandbox.Jobs[^1].Commands).Last());
+        Assert.Contains("tests/integration/test_greeting.py", sandbox.Jobs[^1].Files.Keys);
         var reverted = await Decide(merged, "revert");
         Assert.Equal("reverted", CodingState.Read(reverted).Disposition);
         Assert.Equal(original, File.ReadAllText(file));
@@ -243,9 +276,12 @@ public sealed class CodingConversationTests : IDisposable
                 ? new { summary = "Update greeting", files = new[] { new { path = "main.py", instruction = "Update name and print" } } }
                 : schema.TryGetProperty("edits", out _)
                 ? new { edits = new[] { new Edit("'Ada'", "'Charles'"), new Edit("print(name)", "print(name.upper())") } }
+                : schema.TryGetProperty("findings", out _)
+                ? new CodeCritique("main.py needs a test for the greeting.")
                 : goal switch
                 {
                     "Draw a Mermaid diagram" => new ChatDecision("answer", "```mermaid\nflowchart TD\n A --> B\n```"),
+                    "Review main.py" => new ChatDecision("review", ""),
                     "Change greeting" => new ChatDecision("edit", ""),
                     "Please run the unit tests for me" => new ChatDecision("unit", ""),
                     _ => new ChatDecision("answer", "It greets Ada.")

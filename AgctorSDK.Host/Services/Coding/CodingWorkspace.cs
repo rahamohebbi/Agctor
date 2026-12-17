@@ -51,12 +51,14 @@ public sealed class CodingState(CodingRequest input)
     public string? Disposition { get; set; }
     public string? Suite { get; set; }
     public CodingTurn[] History { get; set; } = [];
+    public CodingReview? Review { get; set; }
     public CodingPlan? Plan { get; set; }
     public List<Proposal> Changes { get; set; } = [];
     public string? Feedback { get; set; }
     public string? Error { get; set; }
     public int Attempts { get; set; }
     public bool Applied { get; set; }
+    public Sandboxes.SandboxApproval? Sandbox { get; set; }
     public string? Test { get; set; }
     public string? Output { get; set; }
     public static CodingState Read(AgentRun run) => run.State.Deserialize<CodingState>(JsonSerializerOptions.Web)!;

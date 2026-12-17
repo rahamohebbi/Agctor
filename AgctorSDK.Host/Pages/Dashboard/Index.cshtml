@@ -9,6 +9,7 @@
 </div>
 
 <partial name="_OllamaPicker" model="false" />
+<partial name="_Sandbox" />
 <div id="overview-content" class="space-y-6">
     <div class="flex items-center justify-center p-8 rounded-lg bg-gray-100 dark:bg-gray-800">
         <div class="text-center">
@@ -22,6 +23,7 @@
 </div>
 
 @section Scripts {
+<script src="~/js/dashboard/sandbox.js" asp-append-version="true"></script>
 <script>
 (function() {
     const el = document.getElementById('overview-content');

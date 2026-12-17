@@ -21,6 +21,7 @@ public sealed class CodingHarnessTests : IDisposable
         using var factory = new AgctorWebApplicationFactory();
         using var app = factory.WithWebHostBuilder(builder =>
         {
+            TestSandboxProvider.Register(builder, _dir, new TestSandboxProvider());
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Agctor:LLM:ServersPath"] = Path.Combine(_dir, "isolated", "profiles.json"),

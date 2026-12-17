@@ -17,6 +17,31 @@ public sealed class CodingFileAgentTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     [Fact]
+    public void Review_replays_the_whole_draft_and_rejects_conflicts_stale_sources_and_invalid_rollback()
+    {
+        var path = Path.Combine(_root, "old.txt");
+        File.WriteAllText(path, "before");
+        var state = new CodingState(new("demo", false, "edit", "model", "id"))
+        {
+            Plan = new("edit", [new("new.json", "create", "create"), new("old.txt", "edit", "edit")])
+        };
+        state.Changes.Add(new("new.json", null, [new("", "{}")], "", SourceFiles.Hash("{}"), []));
+        Assert.Throws<InvalidOperationException>(() => CodingReviewer.Inspect(_root, state, default));
+        Proposal EditFile(string text) => new("old.txt", SourceFiles.Hash("before"), [new("before", text)], "",
+            SourceFiles.Hash(text), [new(0, text.Length, "before")]);
+        state.Changes.Add(EditFile("<<<<<<< HEAD"));
+        Assert.Contains("conflict", Assert.Throws<InvalidOperationException>(() => CodingReviewer.Inspect(_root, state, default)).Message);
+        state.Changes[1] = EditFile("after") with { Undo = [] };
+        Assert.Contains("rollback", Assert.Throws<InvalidOperationException>(() => CodingReviewer.Inspect(_root, state, default)).Message);
+        state.Changes[1] = EditFile("after");
+        Assert.Equal(1, CodingReviewer.Inspect(_root, state, default).SyntaxChecks);
+        File.WriteAllText(path, "external");
+        Assert.Throws<IOException>(() => CodingReviewer.Inspect(_root, state, default));
+        Assert.Equal("external", File.ReadAllText(path));
+        Assert.False(File.Exists(Path.Combine(_root, "new.json")));
+    }
+
+    [Fact]
     public async Task Confirmation_streams_a_real_draft_then_merges_and_reverts_create_edit_and_delete()
     {
         var demo = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;
@@ -72,7 +97,17 @@ public sealed class CodingFileAgentTests : IDisposable
         Assert.False(File.Exists(added));
         Assert.Equal(HttpStatusCode.NoContent, (await client.GetAsync(path, ct)).StatusCode);
         var graph = await client.GetStringAsync($"/api/coding/runs/{id}/graph", ct);
-        Assert.Contains("File Editor", graph);
+        Assert.Equal(3, state.Review!.Files);
+        Assert.Equal(1, state.Review.Deletions);
+        Assert.Equal(0, state.Review.SyntaxChecks);
+        var routes = JsonSerializer.Deserialize<JsonElement>(graph).GetProperty("graph").GetProperty("edges")
+            .EnumerateArray().Select(e => (e.GetProperty("from").GetString(), e.GetProperty("to").GetString())).ToArray();
+        foreach (var name in new[] { "Indexer", "Planner", "Coder", "Reviewer" })
+        {
+            Assert.Contains(("Tech Lead", name), routes);
+            Assert.Contains((name, "Tech Lead"), routes);
+        }
+        Assert.DoesNotContain("Tester", graph);
         Assert.DoesNotContain("print(", graph);
         var merged = await Decide(proposal, "merge");
         Assert.Equal("print(\"hello\")\n", File.ReadAllText(added));

@@ -171,6 +171,11 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.arg-team .arg-title { font-size: 16px; }
+.arg-team .arg-detail { font-size: 12px; }
+.arg-team .arg-kind { font-size: 10px; }
+.arg-team .arg-node.arg-idle { background: var(--arg-panel); }
+.arg-team .arg-node.arg-idle .arg-kind { color: var(--arg-mute); }
 .arg-pending .arg-kind::before {
   content: '';
   width: 8px;

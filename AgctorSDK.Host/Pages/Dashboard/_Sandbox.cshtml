@@ -1,0 +1,40 @@
+<link rel="stylesheet" href="~/css/sandbox.css" asp-append-version="true" />
+<section class="sb-panel" id="sandbox" aria-labelledby="sb-title">
+    <div class="sb-head">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6zM8 11l3 3 5-5"/>
+        </svg>
+        <h2 id="sb-title">Coding sandbox</h2>
+        <span id="sb-current">Loading…</span>
+    </div>
+    <p>Run approved checks in a disposable copy. No host execution, writable mounts or guest network.</p>
+    <form id="sb-form">
+        <fieldset disabled id="sb-controls">
+            <div class="sb-grid">
+                <label>Provider<select id="sb-provider"></select></label>
+                <label>Local image<input id="sb-image" type="text" autocomplete="off" maxlength="220" placeholder="python:3.12-slim" required /></label>
+            </div>
+            <p id="sb-description"></p>
+            <div id="sb-options" hidden>
+                <p>Use a trusted, preloaded Linux image with sh, tar, your toolchain and offline dependencies. Prefer a pinned digest.</p>
+                <div class="sb-access">
+                    <label><input type="checkbox" id="sb-tester" /> Tester · saved files</label>
+                    <label><input type="checkbox" id="sb-reviewer" /> Reviewer · unmerged drafts</label>
+                </div>
+                <details>
+                    <summary>Resource limits</summary>
+                    <div class="sb-grid sb-limits">
+                        <label>CPUs<input type="number" id="sb-cpus" min="1" max="4" required /></label>
+                        <label>Memory (MiB)<input type="number" id="sb-memory" min="256" max="4096" required /></label>
+                        <label>Timeout (seconds)<input type="number" id="sb-timeout" min="5" max="240" required /></label>
+                    </div>
+                </details>
+            </div>
+            <div class="sb-actions">
+                <button id="sb-save" type="submit">Save settings</button>
+                <button id="sb-check" type="button" title="Start a sandbox using only a small sample file">Check sandbox</button>
+                <span id="sb-message" role="status" aria-live="polite"></span>
+            </div>
+        </fieldset>
+    </form>
+</section>

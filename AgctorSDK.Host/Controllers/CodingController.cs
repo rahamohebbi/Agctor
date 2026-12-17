@@ -28,6 +28,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         return Ok(new
         {
             workspace.Root, projects, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
+            team = CodingTeam.Members.Select(m => new { m.Name, m.Purpose, m.Phases }),
             stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = HistoryLimit,
             runs = visible.Select(x =>
             {
@@ -113,15 +114,17 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         if (input.ProjectNames.FirstOrDefault() != input.Project || input.Multi && input.Mode == null)
             return BadRequest(new { error = "Choose a primary project and a chat mode." });
         workspace.ValidateProjects(ChatProjects.From(input));
-        if (input.Mode is not (null or "auto" or "ask" or "edit" or "test" or "unit" or "integration"))
+        if (input.Mode is not (null or "auto" or "ask" or "edit" or "review" or "draft" or "test" or "unit" or "integration"))
             return BadRequest(new { error = "Unknown coding mode." });
+        if (input.Mode == "draft" && (input.ParentId == null || input.Multi))
+            return BadRequest(new { error = "Test a draft immediately after a single-project proposal." });
         var photos = input.Images ?? [];
         input = input with { Images = null };
         if (retry == null) photoCount = photos.Length;
         if (photoCount > 0)
         {
-            if (input.Mode is not ("auto" or "ask" or "edit"))
-                return BadRequest(new { error = "Use Auto, Ask only or Edit for a photo message." });
+            if (input.Mode is not ("auto" or "ask" or "edit" or "review"))
+                return BadRequest(new { error = "Use Auto, Ask only, Edit or Review for a photo message." });
             if (retry == null) CodingPhotos.Validate(photos);
             var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server, input.Model, ct);
             if (PhotoWarning(supported, input.Model) is { } warning)
@@ -152,6 +155,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         }
         state.Suite = input.Mode switch
         {
+            "draft" => "test",
             "test" or "unit" or "integration" => input.Mode,
             "auto" when photoCount == 0 => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
             {
@@ -162,7 +166,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             },
             _ => null
         };
-        var phase = photoCount > 0 ? "Vision" : state.Suite == null ? "Index" : "Verify";
+        var phase = photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "Index" : "Verify";
         var snapshot = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
         if (retry != null)
         {
@@ -214,7 +218,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             if (latest && last.Disposition == "proposed")
                 answer += " Draft only: " + JsonSerializer.Serialize(last.Changes.Where(c => !c.Delete).Select(c => c.Edits)).TakeText(2400);
         }
-        if (last.Output != null) answer += " " + last.Output.TakeText(1600);
+        if (last.Output != null && last.Sandbox == null) answer += " " + last.Output.TakeText(1600);
         return new(last.Input.Goal.TakeText(600), answer.TakeText(latest ? 3200 : 900));
     }
 
@@ -232,7 +236,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             run.Id, run.Status, run.Summary, run.Revision, run.Phase, run.IsTerminal, run.Question, run.ActiveCalls, run.Reply,
             state = new
             {
-                s.Usage,
+                s.Usage, s.Review, s.Sandbox,
                 historyTokens = run.IsTerminal ? new { latest = TurnTokens(run, s, true), older = TurnTokens(run, s, false) } : null,
                 s.Input, s.PhotoCount, s.Vision, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
                 changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits, c.Delete }),
@@ -297,9 +301,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         var graph = await workspace.Store.GraphAsync(id, ct);
         var events = await workspace.Store.EventsAsync(id, after, ct);
         // Old conversations keep their original audit records and appear under the current coding role.
-        if (graph.Nodes.Any(n => n.Id == "Director"))
+        if (graph.Nodes.Any(n => CodingTeam.DisplayName(n.Id) != n.Id))
         {
-            string Name(string id) => id == "Director" ? run.Coordinator : id;
+            static string Name(string id) => CodingTeam.DisplayName(id);
             graph = graph with
             {
                 Nodes = graph.Nodes.Select(n => n with { Id = Name(n.Id) }).DistinctBy(n => n.Id).ToArray(),

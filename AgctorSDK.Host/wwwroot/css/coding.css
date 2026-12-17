@@ -287,7 +287,7 @@
 #cc-live .cc-studio :is(.cc-network,.cc-list,.cc-editor,.cc-vision) { display:none }
 #cc-live[data-phase="Vision"] .cc-studio .cc-vision,
 #cc-live[data-phase="Index"] .cc-studio .cc-network,
-#cc-live:is([data-phase="Plan"],[data-phase="Discuss"],[data-phase="Ignore"],[data-phase="Review"],[data-phase="Verify"]) .cc-studio .cc-list,
+#cc-live:is([data-phase="Plan"],[data-phase="Discuss"],[data-phase="Ignore"],[data-phase="CheckDraft"],[data-phase="Critique"],[data-phase="Inspect"],[data-phase="Review"],[data-phase="Verify"]) .cc-studio .cc-list,
 #cc-live:is([data-phase="Code"],[data-phase="Revert"],[data-phase="Apply"]) .cc-studio .cc-editor { display:inline }
 @container (max-width:440px) {
     #cc-live { grid-template-columns:1fr; padding-bottom:18px }

@@ -1,133 +1,149 @@
-using System.Diagnostics;
 using System.Text.Json;
-using AgctorSDK.CodeGraph.Workspace;
 using System.Text;
+using AgctorSDK.CodeGraph.Workspace;
+using AgctorSDK.Host.Services.Sandboxes;
 
 namespace AgctorSDK.Host.Services.Coding;
 
-internal static class ProjectChecks
+// Agents can request a detected suite only. No API accepts a shell command or arbitrary host path.
+public interface IAgentSandbox
 {
-    public static string? Detect(string root)
+    SandboxApproval? Prepare(string agent, string project, string suite, CodingState? draft, CancellationToken ct);
+    Task<SandboxResult> ExecuteAsync(SandboxApproval approval, CodingState? draft, CancellationToken ct);
+}
+
+public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sandbox) : IAgentSandbox
+{
+    public SandboxApproval? Prepare(string agent, string project, string suite, CodingState? draft, CancellationToken ct) =>
+        Plan(agent, project, suite, draft, ct).Approval;
+
+    public Task<SandboxResult> ExecuteAsync(SandboxApproval approval, CodingState? draft, CancellationToken ct)
     {
-        bool Has(string pattern) => Directory.EnumerateFiles(root, pattern).Any();
-        if (Has("*.sln") || Has("*.slnx") || Has("*.csproj")) return "dotnet test";
-        if (Has("package.json") && !OperatingSystem.IsWindows()) return "npm test";
-        if (Has("go.mod")) return "go test ./...";
-        if (Has("Cargo.toml")) return "cargo test";
-        if (Has("*.py") || Has("pyproject.toml")) return "python3 -m unittest discover";
-        return null;
+        var (current, job, provider, settings) = Plan(approval.Agent, approval.Project, approval.Suite, draft, ct);
+        if (current != approval)
+            throw new InvalidOperationException("Project, test command or sandbox policy changed. Request fresh approval.");
+        return sandbox.RunAsync(provider, settings, job, approval, ct);
     }
 
-    private static IEnumerable<string[]> Commands(string root, string suite, CancellationToken ct)
+    private (SandboxApproval? Approval, SandboxJob Job, ISandboxProvider Provider, SandboxSettings Settings)
+        Plan(string agent, string project, string suite, CodingState? draft, CancellationToken ct)
     {
-        if (!Directory.Exists(root)) yield break;
-        var all = Detect(root);
-        if (suite == "test" && all != null) { yield return all.Split(' '); yield break; }
-        if (all == "npm test")
+        if (suite is not ("unit" or "integration" or "test") || (agent == "Reviewer") != (draft != null))
+            throw new ArgumentException("Unsupported sandbox request.");
+        var (policy, provider) = sandbox.ForAgent(agent);
+        var root = workspace.Project(project);
+        var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        int bytes = 0;
+        foreach (var relative in SourceFiles.Enumerate(root, ct))
         {
-            using var manifest = JsonDocument.Parse(SourceFiles.Read(SourceFiles.Resolve(root, "package.json")));
-            if (manifest.RootElement.TryGetProperty("scripts", out var scripts) &&
-                scripts.TryGetProperty("test:" + suite, out _)) yield return ["npm", "run", "test:" + suite];
+            if (Excluded(relative)) continue;
+            var path = SourceFiles.Resolve(root, relative);
+            var text = new FileInfo(path).Length == 0 ? "" : SourceFiles.Read(path);
+            bytes += Encoding.UTF8.GetByteCount(text);
+            if (files.Count >= 5000 || bytes > 32 * 1024 * 1024)
+                throw new InvalidOperationException("Sandbox input exceeds 5,000 files or 32 MiB. Choose a smaller project.");
+            files.Add(relative, text);
+        }
+
+        if (draft != null)
+        {
+            if (draft.Input.Multi || draft.Input.Project != project || draft.Disposition != "proposed" || draft.Applied)
+                throw new InvalidOperationException("Select an unmerged proposal for this project.");
+            CodingReviewer.Inspect(root, draft, ct);
+            foreach (var change in draft.Changes)
+            {
+                if (Excluded(change.Path)) throw new InvalidOperationException("This draft includes a sandbox-excluded file.");
+                files.TryGetValue(change.Path, out var source);
+                if ((source == null ? null : SourceFiles.Hash(source)) != change.Hash)
+                    throw new InvalidOperationException("The draft is stale. Retry the edit.");
+                if (source != null) bytes -= Encoding.UTF8.GetByteCount(source);
+                if (change.Delete) files.Remove(change.Path);
+                else
+                {
+                    var updated = CodingWorkspace.Render(source, change.Edits);
+                    bytes += Encoding.UTF8.GetByteCount(updated);
+                    files[change.Path] = updated;
+                }
+                if (files.Count > 5000 || bytes > 32 * 1024 * 1024)
+                    throw new InvalidOperationException("Sandbox input exceeds 5,000 files or 32 MiB. Choose a smaller project.");
+            }
+        }
+
+        var commands = Commands(files, suite).ToArray();
+        if (commands.Length > 64) throw new InvalidOperationException("Too many test projects. Choose a smaller project.");
+        var job = new SandboxJob(files, commands);
+        if (commands.Length == 0) return (null, job, provider, policy.Settings);
+        var description = string.Join(" && ", commands.Select(parts => string.Join(' ', parts.Select(p =>
+            p.Any(c => char.IsWhiteSpace(c) || !char.IsAsciiLetterOrDigit(c) && !"./:_-".Contains(c)) ? JsonSerializer.Serialize(p) : p))));
+        // Bind the approval to the actual filtered inputs, argument boundaries and provider settings.
+        var fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
+        {
+            policy, commands, files = files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
+        }));
+        var approval = new SandboxApproval(agent, project, suite, description, fingerprint, provider.Name,
+            policy.Settings.Image, policy.Revision, files.Count);
+        return (approval, job, provider, policy.Settings);
+    }
+
+    private static bool Excluded(string relative) =>
+        Path.GetFileName(relative).StartsWith("appsettings", StringComparison.OrdinalIgnoreCase) ||
+        relative.Contains(".local.", StringComparison.OrdinalIgnoreCase) ||
+        relative.Contains("credential", StringComparison.OrdinalIgnoreCase) ||
+        relative.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+        relative.Contains("token.", StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string[]> Commands(SortedDictionary<string, string> files, string suite)
+    {
+        var top = files.Keys.Where(f => !f.Contains('/')).ToArray();
+        var dotnet = top.Any(f => Path.GetExtension(f) is ".sln" or ".slnx" or ".csproj");
+        bool Folder(string folder) => files.Keys.Any(p => p.StartsWith(folder + "/", StringComparison.Ordinal));
+        if (!dotnet && files.TryGetValue("package.json", out var package))
+        {
+            if (suite == "test") yield return ["npm", "test"];
+            else
+            {
+                using var manifest = JsonDocument.Parse(package);
+                if (manifest.RootElement.TryGetProperty("scripts", out var scripts) && scripts.TryGetProperty("test:" + suite, out _))
+                    yield return ["npm", "run", "test:" + suite];
+            }
             yield break;
         }
-        if (all == "python3 -m unittest discover" || all == null && Directory.Exists(Path.Combine(root, "tests")))
+        if (!dotnet && files.ContainsKey("go.mod"))
         {
-            foreach (var folder in new[] { "tests/" + suite, suite + "_tests" })
-            {
-                if (!Directory.Exists(Path.Combine(root, folder))) continue;
-                SourceFiles.Resolve(root, folder + "/__init__.py");
-                yield return ["python3", "-m", "unittest", "discover", "-s", folder];
-                yield break;
-            }
-            if (all == "python3 -m unittest discover" && suite == "unit" &&
-                !Directory.Exists(Path.Combine(root, "tests", "integration")) && !Directory.Exists(Path.Combine(root, "integration_tests")))
-                yield return ["python3", "-m", "unittest", "discover"];
+            if (suite == "test") yield return ["go", "test", "./..."];
+            yield break;
         }
-        if (all == "cargo test")
+        if (!dotnet && files.ContainsKey("Cargo.toml"))
         {
+            if (suite == "test") yield return ["cargo", "test"];
             if (suite == "unit") yield return ["cargo", "test", "--lib"];
-            if (suite == "integration" && Directory.Exists(Path.Combine(root, "tests")))
-            {
-                foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "tests"), "*.rs").Order())
-                {
-                    SourceFiles.Resolve(root, "tests/" + Path.GetFileName(file));
-                    yield return ["cargo", "test", "--test", Path.GetFileNameWithoutExtension(file)];
-                }
-            }
+            if (suite == "integration")
+                foreach (var path in files.Keys.Where(p => p.StartsWith("tests/") && p.EndsWith(".rs") && p.Count(c => c == '/') == 1))
+                    yield return ["cargo", "test", "--test", Path.GetFileNameWithoutExtension(path)];
+            yield break;
         }
-        if (all is not ("dotnet test" or null)) yield break;
-        foreach (var path in SourceFiles.Enumerate(root, ct).Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)).Order())
+        if (!dotnet && (top.Any(f => f.EndsWith(".py")) || files.ContainsKey("pyproject.toml") ||
+            files.Keys.Any(p => p.StartsWith("tests/") && p.EndsWith(".py"))))
+        {
+            if (suite != "test")
+            {
+                foreach (var folder in new[] { "tests/" + suite, suite + "_tests" })
+                    if (Folder(folder))
+                    {
+                        yield return ["python3", "-m", "unittest", "discover", "-s", folder];
+                        yield break;
+                    }
+                if (suite == "integration" || Folder("tests/integration") || Folder("integration_tests")) yield break;
+            }
+            yield return ["python3", "-m", "unittest", "discover"];
+            yield break;
+        }
+        if (dotnet && suite == "test") { yield return ["dotnet", "test"]; yield break; }
+        foreach (var path in files.Keys.Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)))
         {
             if (!Path.GetFileName(path).Contains("Test", StringComparison.OrdinalIgnoreCase)) continue;
-            bool integration = path.Contains("Integration", StringComparison.OrdinalIgnoreCase);
+            var integration = path.Contains("Integration", StringComparison.OrdinalIgnoreCase);
             if (suite == "test" || (suite == "integration") == integration) yield return ["dotnet", "test", "./" + path];
-        }
-    }
-
-    private static string Describe(string[] parts) => string.Join(" ", parts.Select(p => p.Contains(' ') ? $"\"{p}\"" : p));
-
-    public static string? SuiteCommand(string root, string suite, CancellationToken ct)
-    {
-        var commands = Commands(root, suite, ct).Select(Describe).ToArray();
-        return commands.Length == 0 ? null : string.Join(" && ", commands);
-    }
-
-    public static async Task<(int Code, string Output)> RunSuiteAsync(string root, string suite, string approved, CancellationToken ct)
-    {
-        var commands = Commands(root, suite, ct).ToArray();
-        if (commands.Length == 0 || string.Join(" && ", commands.Select(Describe)) != approved)
-            throw new InvalidOperationException("The test command changed after approval.");
-        var output = "";
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromMinutes(3));
-        foreach (var parts in commands)
-        {
-            var result = await ExecuteAsync(root, parts, limit.Token);
-            output += "$ " + Describe(parts) + "\n" + result.Output + "\n";
-            if (output.Length > 12000) output = output[^12000..];
-            if (result.Code != 0) return (result.Code, output);
-        }
-        return (0, output);
-    }
-
-    public static async Task<(int Code, string Output)> RunAsync(string root, string command, CancellationToken ct)
-    {
-        if (command != Detect(root)) throw new InvalidOperationException("The test command changed after approval.");
-        return await ExecuteAsync(root, command.Split(' '), ct);
-    }
-
-    private static async Task<(int Code, string Output)> ExecuteAsync(string root, string[] parts, CancellationToken ct)
-    {
-        var start = new ProcessStartInfo(parts[0])
-        {
-            WorkingDirectory = root, UseShellExecute = false, RedirectStandardError = true,
-            RedirectStandardOutput = true, RedirectStandardInput = true, CreateNoWindow = true
-        };
-        foreach (var part in parts.Skip(1)) start.ArgumentList.Add(part);
-        start.Environment["CI"] = "true";
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromMinutes(3));
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the test runner.");
-        process.StandardInput.Close();
-        try
-        {
-            var stdout = Tail(process.StandardOutput);
-            var stderr = Tail(process.StandardError);
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(limit.Token));
-            return (process.ExitCode, await stdout + "\n" + await stderr);
-        }
-        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-
-        async Task<string> Tail(StreamReader stream)
-        {
-            var tail = new StringBuilder();
-            var buffer = new char[2048];
-            while (await stream.ReadAsync(buffer, limit.Token) is int n && n > 0)
-            {
-                tail.Append(buffer, 0, n);
-                if (tail.Length > 6000) tail.Remove(0, tail.Length - 6000);
-            }
-            return tail.ToString();
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using AgctorSDK.Core.Adapters;
 using AgctorSDK.Core.Agents;
 using AgctorSDK.Core.Interfaces;
@@ -10,15 +11,44 @@ namespace AgctorSDK.Host.Services.Coding;
 public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILogger<CodingWorker> logger) : BackgroundService
 {
     private sealed record Turn(AgentRunLease Lease, CancellationToken Cancellation);
-    private sealed class Specialist(string role, CodingFlow flow) : BaseActor("coding-" + role, role)
+    private sealed record SpecialistReply(string Summary, ExceptionDispatchInfo? Failure = null);
+    private const string LeadId = "coding-Tech Lead";
+    private static readonly TimeSpan TurnTimeout = TimeSpan.FromMinutes(6);
+
+    private sealed class TechLead(InMemoryActorRuntime runtime, CodingFlow flow) : BaseActor(LeadId, "Tech Lead")
     {
         public override async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
         {
-            if (envelope.Payload is not Turn turn || CodingFileAgent.Mailbox(turn.Lease.Run.Phase) != ActorType)
-                throw new ArgumentException("Incorrect coding mailbox.");
+            if (envelope.Payload is not Turn turn) throw new ArgumentException("Expected a coding turn.");
             using var work = CancellationTokenSource.CreateLinkedTokenSource(turn.Cancellation, cancellationToken);
-            await flow.StepAsync(turn.Lease, work.Token);
+            await flow.StepAsync(turn.Lease, Dispatch, work.Token);
             return new MessageEnvelope(turn.Lease.Run.Id);
+
+            async Task<string> Dispatch(CodingSpecialist member, CodingWork item)
+            {
+                var reply = await runtime.SendMessageAsync<SpecialistReply>("coding-" + member.Name, item,
+                    TurnTimeout, senderId: Id, cancellationToken: work.Token);
+                reply.Failure?.Throw();
+                return reply.Summary;
+            }
+        }
+    }
+
+    private sealed class Specialist(CodingSpecialist member) : BaseActor("coding-" + member.Name, member.Name)
+    {
+        public override async Task<IMessageEnvelope> ReceiveAsync(IMessageEnvelope envelope, CancellationToken cancellationToken = default)
+        {
+            if (envelope.Payload is not CodingWork item || item.Member != member)
+                throw new ArgumentException("Incorrect coding mailbox.");
+            try
+            {
+                return new MessageEnvelope(new SpecialistReply(await member.Execute(item)));
+            }
+            catch (Exception ex)
+            {
+                // Preserve typed model validation errors so the lead can retry only the failed turn.
+                return new MessageEnvelope(new SpecialistReply("", ExceptionDispatchInfo.Capture(ex)));
+            }
         }
     }
 
@@ -27,8 +57,9 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
         if (!workspace.HasDatabase) await workspace.Signal.WaitAsync(stoppingToken);
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>(), stoppingToken);
-        foreach (var role in CodingFlow.Stages.Select(CodingFileAgent.Mailbox).Distinct())
-            await runtime.RegisterActorAsync(new Specialist(role, flow), stoppingToken);
+        await runtime.RegisterActorAsync(new TechLead(runtime, flow), stoppingToken);
+        foreach (var member in CodingTeam.Members)
+            await runtime.RegisterActorAsync(new Specialist(member), stoppingToken);
 
         // Serialize model calls to bound GPU memory even when multiple projects are queued.
         var lifetime = TimeSpan.FromSeconds(45);
@@ -49,8 +80,8 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
                     !run.State.TryGetProperty("vision", out _))
                     run.Phase = "Vision";
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                var task = runtime.SendMessageAsync<string>("coding-" + CodingFileAgent.Mailbox(lease.Run.Phase), new Turn(lease, step.Token),
-                    TimeSpan.FromMinutes(6), cancellationToken: step.Token);
+                var task = runtime.SendMessageAsync<string>(LeadId, new Turn(lease, step.Token),
+                    TurnTimeout, cancellationToken: step.Token);
                 try
                 {
                     while (!task.IsCompleted)

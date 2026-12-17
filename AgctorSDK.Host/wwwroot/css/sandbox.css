@@ -1,0 +1,24 @@
+.sb-panel { --sb-bg:white; --sb-muted:#526179; --sb-edge:#dce3ed; --sb-accent:#2856bd; --sb-soft:#f3f6fb; border:1px solid var(--sb-edge); background:var(--sb-bg); margin-bottom:24px; border-radius:14px; padding:22px; font-size:14px; scroll-margin:90px }
+.dark .sb-panel { --sb-bg:#1f2937; --sb-muted:#adc0d5; --sb-edge:#3c4a60; --sb-accent:#a4bfff; --sb-soft:#111c2e }
+.sb-panel [hidden] { display:none!important }
+.sb-panel h2 { font-size:18px; font-weight:650 }
+.sb-panel p { font-size:13px; color:var(--sb-muted); margin:5px 0 0 }
+.sb-head,.sb-actions,.sb-access { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.sb-head svg,.sb-panel summary { color:var(--sb-accent) }
+#sb-current { margin-left:auto; border-radius:16px; font-weight:600; font-size:12px; padding:5px 12px; background:var(--sb-soft); color:var(--sb-muted) }
+.sb-panel fieldset { min-width:0 }
+.sb-grid { display:grid; grid-template-columns:1fr 2fr; margin:16px 0 6px; gap:14px }
+.sb-limits { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.sb-panel label,.sb-panel summary { font-size:13px; font-weight:600; cursor:pointer }
+.sb-panel input:not([type=checkbox]),.sb-panel select { appearance:auto; width:100%; margin-top:5px; display:block; padding:9px; font-size:14px; font-weight:400; border-radius:8px; border:1px solid var(--sb-edge); background:var(--sb-bg); color:inherit }
+.sb-access { gap:12px 24px; margin:14px 0 }
+.sb-access label { display:flex; align-items:center; gap:7px }
+.sb-access input { accent-color:#315aca; width:16px; height:16px }
+.sb-actions { margin-top:16px }
+.sb-actions button { border:1px solid var(--sb-edge); color:var(--sb-accent); background:var(--sb-bg); cursor:pointer; font-size:13px; font-weight:600; padding:7px 12px; border-radius:8px }
+.sb-actions #sb-save { background:#315aca; border-color:#315aca; color:white }
+.sb-panel :disabled { opacity:.65; cursor:default }
+#sb-message { flex:1 1 220px; overflow-wrap:anywhere; font-size:13px; color:var(--sb-muted) }
+#sb-message[data-error=true] { color:#bf334e }
+.dark #sb-message[data-error=true] { color:#ff9eaa }
+@media(max-width:660px){ .sb-grid { grid-template-columns:1fr } .sb-panel { padding:16px } }

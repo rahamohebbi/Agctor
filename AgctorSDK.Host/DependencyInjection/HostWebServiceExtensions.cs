@@ -91,6 +91,10 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.Coding.CodingRetrieval>();
         services.AddSingleton<Services.Coding.ICodingModel, Services.Coding.CodingModel>();
         services.AddSingleton<Services.Coding.CodingFileAgent>();
+        services.AddSingleton<Services.Sandboxes.ISandboxProvider, Services.Sandboxes.MicrosandboxProvider>();
+        services.AddSingleton<Services.Sandboxes.ISandboxProvider, Services.Sandboxes.DockerSandboxProvider>();
+        services.AddSingleton<Services.Sandboxes.SandboxService>();
+        services.AddSingleton<Services.Coding.IAgentSandbox, Services.Coding.ProjectChecks>();
         services.AddSingleton<Services.Coding.CodingFlow>();
         services.AddHostedService<Services.Coding.CodingWorker>();
         services.AddSingleton<Services.VideoWorkflow.SceneVideoLoop>();

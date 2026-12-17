@@ -5,15 +5,18 @@
     const live = el('live'), work = live.closest('.cc-work');
     const phases = {
         Vision: ['Vision', 'Reading attached images'],
-        Discuss: ['Assistant', 'Reading project context'],
+        Discuss: ['Discussion', 'Reading project context'],
         Ignore: ['Reviewer', 'Closing proposal'],
-        Revert: ['Editor', 'Restoring original files'],
+        Revert: ['Coder', 'Restoring original files'],
         Index: ['Indexer', 'Mapping the project'],
         Plan: ['Planner', 'Planning the changes'],
         Code: ['Coder', 'Drafting changes'],
+        CheckDraft: ['Reviewer', 'Checking the draft in isolation'],
+        Critique: ['Reviewer', 'Reviewing source and draft excerpts'],
+        Inspect: ['Reviewer', 'Checking the complete draft'],
         Review: ['Reviewer', 'Processing your feedback'],
-        Apply: ['Editor', 'Saving approved changes'],
-        Verify: ['Verifier', 'Checking saved files']
+        Apply: ['Coder', 'Saving approved changes'],
+        Verify: ['Tester', 'Checking saved files']
     };
     let exchange, home, timer, request, watching, viewer, graphTimer;
     let head = '', version = 0, busy = false, pinned = true;
@@ -61,6 +64,7 @@
                 if (files[index]) return ({ create: 'Creating ', delete: 'Preparing deletion of ', edit: 'Editing ' }[files[index].operation] ||
                     'Drafting ') + files[index].path + ' (' + (index + 1) + '/' + files.length + ')';
                 break;
+            case 'CheckDraft':
             case 'Verify':
                 if (run.reply?.choice === 'test') return 'Running ' + s.test;
                 if (!run.reply) return 'Checking available tests';
@@ -88,7 +92,7 @@
             const ms = Math.max(0, Date.parse(event.at) - Date.parse(start.at)) || 0;
             const retry = event.message.startsWith('Correcting ');
             const failed = r.outcome === 'failed';
-            const role = r.from === 'File Editor' ? start.route.operation : r.from;
+            const role = start.route.operation || r.from;
             const previous = steps.at(-1);
             if (role === 'Code' && !failed && !retry && previous?.files) {
                 previous.ms += ms;
@@ -126,7 +130,7 @@
             const list = make('ol', '', 'cc-trace');
             for (const step of steps) {
                 const row = make('li', '', step.failed ? 'cc-danger' : '');
-                const label = ['Code','Apply','Revert'].includes(step.role) ? 'File Editor' : phases[step.role]?.[0] || step.role;
+                const label = phases[step.role]?.[0] || step.role;
                 const time = step.ms == null ? '' : step.ms < 1000 ? '<1s' : clock(Math.round(step.ms / 1000));
                 row.append(make('b', label), make('span', step.text), make('time', time));
                 list.append(row);
@@ -255,7 +259,7 @@
         el('send').disabled = locked || !home || photos?.ready() === false;
         el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
         el('stop').disabled = busy;
-        el('graph').disabled = !head;
+        el('graph').disabled = !head && !home?.team?.length;
         contextMeter?.refresh();
         project.disabled = busy || !!editor || !home;
         folder.disabled = busy;
@@ -264,6 +268,10 @@
         for (const b of el('messages').querySelectorAll('.cc-message-tools button')) b.disabled = locked;
         if (editor) for (const field of editor.elements) field.disabled = busy;
         el('new').disabled = busy || !home;
+        for (const b of el('messages').querySelectorAll('[data-test-draft]')) {
+            b.hidden = b.dataset.testDraft !== head;
+            b.disabled = locked;
+        }
         el('messages').querySelectorAll('.cc-decision').forEach(b => {
             b.disabled = busy || !!editor || !!watching && b.dataset.run !== watching.id;
         });
@@ -301,10 +309,13 @@
     el('graph').onclick = () => openGraph(watching?.id || head);
     function openGraph(id) {
         const run = home.runs.find(r => r.id === id);
-        el('graph-goal').textContent = run?.input.goal || chosen();
+        el('graph-goal').textContent = run?.input.goal || (id ? chosen() : 'Start a conversation to see live handoffs.');
         el('events').replaceChildren();
         dialog.showModal();
-        const graph = viewer = window.AgctorAgentRunGraph.create(el('viewer'), { layoutKey: 'coding/' + id });
+        const graph = viewer = window.AgctorAgentRunGraph.create(el('viewer'), {
+            layoutKey: 'coding/' + (id || 'new'), team: home.team
+        });
+        if (!id) return;
         let cursor = 0;
         async function draw() {
             try {
@@ -528,6 +539,13 @@
             report.append(make('summary', 'Vision report to Tech Lead'), make('p', s.vision.observations));
             panel.append(report);
         }
+        if (s.review) {
+            const report = make('details', '', 'cc-sources cc-review-report');
+            const notes = make('ul', '');
+            for (const note of s.review.notes) notes.append(make('li', note));
+            report.append(make('summary', 'Reviewer · ' + s.review.summary), notes);
+            panel.append(report);
+        }
         const sources = s.sources || s.context?.hits;
         if (sources?.length) {
             const details = make('details', '', 'cc-sources');
@@ -557,6 +575,15 @@
         if (pending) {
             if (['Code', 'Apply', 'Revert'].includes(run.phase)) item.append(fileProgress(run));
             return item;
+        }
+        if (s.sandbox) {
+            const env = s.sandbox;
+            item.append(make('p', env.provider + ' · ' + env.image + ' · ' + env.fileCount + ' files · Offline', 'cc-sources'));
+        }
+        if (run.status === 'failed' && /sandbox/i.test(run.summary)) {
+            const link = make('a', 'Sandbox settings', 'cc-btn');
+            link.href = '/Dashboard#sandbox';
+            item.append(link);
         }
         if (s.test) item.append(make('pre', s.test, 'cc-command'));
         if (s.output) item.append(make('pre', s.output));
@@ -595,6 +622,15 @@
         }
         if (run.status === 'completed' && s.disposition === 'proposed') {
             decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
+            if (run.id === head && scope.length === 1) {
+                const test = button('Test draft', () => {
+                    if (run.id !== head) return error('Choose the latest unmerged draft.');
+                    if (goal.value.trim() || photos?.count) return error('Finish your current message before testing this draft.');
+                    prompt('Test this draft before merging.', 'draft');
+                });
+                test.dataset.testDraft = run.id;
+                actions.append(test);
+            }
             decide('Ignore', 'changes', { choice: 'ignore' });
         }
         if (run.status === 'completed' && s.disposition === 'merged') {

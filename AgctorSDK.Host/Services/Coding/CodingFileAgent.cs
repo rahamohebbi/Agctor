@@ -6,11 +6,9 @@ using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.Coding;
 
-// One mailbox owns file drafts and approved filesystem operations. A draft is never a partial disk write.
+// The Coder uses this file editor for streaming and approved filesystem operations.
 public sealed class CodingFileAgent
 {
-    public const string Name = "File Editor";
-    public static string Mailbox(string phase) => phase is "Code" or "Apply" or "Revert" ? Name : phase;
     private readonly ConcurrentDictionary<(string, long), FileStreamPreview> _active = new();
     internal FileStreamPreview? Preview(string id, long revision) => _active.GetValueOrDefault((id, revision));
 

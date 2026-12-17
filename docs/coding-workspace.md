@@ -47,7 +47,9 @@ The activity button beside **Graph** shows the current agent, task and elapsed t
 
 ## Arrange the agent graph
 
-Select **Agent graph** for the latest turn or **Graph** on an earlier reply. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
+Open **Agent graph** to see the coding team, even before sending your first message. The **Tech Lead** delegates work through seven local actor mailboxes. **Vision** reads attachments, **Indexer** finds source excerpts, and **Discussion** answers questions or identifies the next task. **Planner** defines file changes, **Coder** drafts them, **Reviewer** checks the proposal, and **Tester** detects and runs approved test commands. The worker saves each handoff and runs one model request at a time.
+
+The **Coding team** view dims specialists that have no activity in this turn. Select **Conversation flow** to see just the recorded routes, including Ollama requests. Open **Graph** on an earlier reply to inspect that turn. Each view saves its own layout. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
 
 Drag an agent card to move it, or focus it with Tab and use the arrow keys. Hold Shift for larger steps. The browser saves positions for that turn when you release a card or move it with the keyboard. **Reset layout** removes the saved positions and restores the default arrangement. These changes affect only the graph view in this browser. The agents and their message routes stay the same.
 
@@ -55,7 +57,11 @@ Drag an agent card to move it, or focus it with Tab and use the arrow keys. Hold
 
 In **Auto**, reply “Go ahead and make those changes” to turn a discussion into a concrete proposal. **Edit** goes directly to planning. **Ask only** stays read-only.
 
-The **File Editor** reads each target from the project and prepares one file at a time. While Ollama is streaming, the compact preview shows the latest lines being matched or written. Expand a finished file to inspect its diff, or collapse the preview to keep reading the chat. Servers that return a single response show the completed diff. Reloading the page reconnects to the active draft.
+The **Coder** reads each target from the project and prepares one file at a time. While Ollama is streaming, the compact preview shows the latest lines being matched or written. Expand a finished file to inspect its diff, or collapse the preview to keep reading the chat. Servers that return a single response show the completed diff. Reloading the page reconnects to the active draft.
+
+After the last draft, **Reviewer** compares the batch against the plan and current source, checks for conflicting paths and merge markers, verifies the rollback data, and checks syntax for supported files. This local check makes no model request. Open **Activity** to read the report.
+
+For a separate read-only assessment, choose **Review** in the message menu or ask for a code review in **Auto**. Reviewer uses the selected model to look for defects and missing tests in retrieved excerpts and relevant conversation context. Ask right after a proposal to include its bounded draft excerpt. A review cannot apply changes or run tests.
 
 Only validated changes enter the proposal. The live preview stays in memory and the working files stay untouched until approval. A proposed change stays in the workspace database while you ask follow-up questions.
 
@@ -63,12 +69,32 @@ Only validated changes enter the proposal. The live preview stays in memory and 
 - **Ignore** closes a proposal without applying it.
 - **Revert** restores edited and deleted files and removes files created by that change. It checks all affected paths first and refuses if any changed or a deleted file was recreated. Empty directories can remain.
 
-Tests run in one project at a time. In a multi-project chat, click a project name to move the **Tests** label to that project. A **New** project stays first until you merge its creation or detach it. Tests run against the files currently on disk, so merge a draft first to test it. Review the proposed command and approve it only for a trusted project. If AGCTOR cannot identify a matching suite, it reports that in chat. **All tests** uses the project's detected default command. Separate suite detection uses these conventions.
+## Configure the coding sandbox
+
+Execution starts disabled. On [Overview](http://localhost:5274/Dashboard#sandbox), open **Coding sandbox** and select **Microsandbox** for a local Linux microVM or **Docker** for a local Linux container. Docker shares its host kernel. Prefer a VM for unfamiliar projects. Keep the host, runtime and images patched.
+
+1. Install a trusted runtime outside the repository. The Microsandbox adapter targets the [msb 0.8.5 CLI](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.5). It requires hardware virtualization. Docker uses the local Docker socket or Windows named pipe. Administrators can set an absolute CLI path through `Agctor:Sandbox:Executables:microsandbox` or `Agctor:Sandbox:Executables:docker`.
+2. Preload a trusted Linux image in the selected runtime. For Python standard library tests, for example, use `msb pull python:3.12-slim` in a local context or `docker pull python:3.12-slim` before selecting `python:3.12-slim`. Prefer an immutable image digest for repeatable approvals. A tag can be retargeted locally. The image needs `/bin/sh`, `mkdir`, `tar`, `cat`, writable `/tmp` for UID 65534, and your test tools. Prepare offline dependencies in the image. A bare SDK image will often lack the packages for your project.
+3. Choose **Check sandbox**. This launches a disposable guest with one synthetic text file. A successful probe verifies file transfer and basic command execution. Test your project's toolchain separately.
+4. Grant **Tester** permission to run saved files and optionally **Reviewer** permission to check unmerged changes. Set resource limits and select **Save settings**. Settings are stored in the user's local application data under `Agctor/sandbox.json`. Set `Agctor:Sandbox:SettingsPath` to change this location. Keep it outside any agent-editable workspace.
+5. In Coding, choose a test suite or ask to run tests. For an unmerged single-project proposal, select **Test draft** immediately after the proposal, then send the request. Review the detected command, project, image and file count. **Run in sandbox** authorizes that snapshot. **Skip** executes nothing. If the files or settings change, retry the request for a new approval.
+
+Tester uses the selected primary project. Click the project's name to move the **Tests** label in a multi-project chat. Reviewer overlays draft edits, creations and deletions in memory. No test changes are copied back. Merge remains a separate action. View the sandbox handoff under **Graph → Conversation flow**.
+
+Each approval gets a fresh guest. Related suite commands run together after one file transfer. AGCTOR sends a filtered source snapshot over standard input, disables guest networking and automatic image pulls, runs as a non-root user and requests cleanup after success, failure or cancellation. Saving settings cancels active checks and invalidates outstanding approvals. Failed setup never triggers a local test process. If cleanup fails, inspect the named local runtime instance before continuing.
+
+The snapshot uses the coding source filter and excludes hidden paths, symlinks, appsettings, common local settings and credential filenames, dependencies, build outputs and unsupported files. Limits are 5,000 files, 32 MiB total and 256 KiB per included file. Projects that require omitted fixtures, executable bits, external services or downloads may need a purpose-built image. Filename filters cannot detect secrets embedded in source. Treat test output as untrusted. These protections apply to the Coding workspace, and do not isolate the separate SDK Code Executor or third-party tools.
+
+### Adding a provider
+
+Implement `ISandboxProvider` and register it as a singleton alongside the other providers in `HostWebServiceExtensions`. Use a unique stable ID. Overview discovers its name and description automatically. The trusted adapter receives the in-memory snapshot and structured argument lists. It must enforce local isolation, resource limits, bounded output, cancellation and cleanup. Use the same sample check to validate it. Agent handlers use `IAgentSandbox` for approval and execution. Access is restricted by role in `SandboxService.ForAgent`. There is no public command execution endpoint.
+
+### Detected test suites
 
 | Project | Unit tests | Integration tests |
 | --- | --- | --- |
 | .NET | Project filenames containing Test with no Integration in the path | Test project filenames with Integration in the path |
-| npm on Unix | `test:unit` script | `test:integration` script |
+| npm | `test:unit` script | `test:integration` script |
 | Python unittest | `tests/unit` or `unit_tests`, with discovery for unsplit Python projects | `tests/integration` or `integration_tests` |
 | Rust | `cargo test --lib` | Individual Rust test files under `tests/` |
 
@@ -103,4 +129,4 @@ The coding API accepts same-origin local requests with the X-Agctor-Coding heade
 - Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. With embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
 - Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Plans can touch up to 12 supported source files. Existing files use unique literal replacements. Large edits may need a smaller task. Directory deletion and native renames are unsupported.
 - Validation checks patch consistency and parses C#, JSON and selected XML files. Other formats receive text checks only. Successful syntax checks do not establish that a project builds.
-- The runner detects a root-level .NET, npm (Unix), Go, Rust or Python project, then offers a fixed test command with a three-minute deadline. The command executes on the host with the user's permissions, without a sandbox. A successful process exit does not guarantee that the runner discovered tests. Files are replaced individually. Keep version control or a backup for recovery from interrupted writes.
+- Coding test execution requires an enabled sandbox and per-run approval. The default deadline is 120 seconds.

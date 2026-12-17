@@ -3,10 +3,13 @@ using AgctorSDK.Core.Ollama;
 
 namespace AgctorSDK.Host.Services.Coding;
 
+public sealed record CodeCritique(string Findings);
+
 public interface ICodingModel
 {
     Task<VisionReport> InspectAsync(CodingState state, byte[][] images, CancellationToken ct);
     Task<ChatDecision> DiscussAsync(CodingState state, CancellationToken ct);
+    Task<CodeCritique> ReviewAsync(CodingState state, CancellationToken ct);
     Task<CodingPlan> PlanAsync(CodingState state, CancellationToken ct);
     Task<Patch> DraftAsync(CodingState state, FileTask task, string? source, Action<string> preview, CancellationToken ct);
 }
@@ -40,13 +43,14 @@ public sealed class CodingModel(IHttpClientFactory clients) : ICodingModel
     public Task<ChatDecision> DiscussAsync(CodingState state, CancellationToken ct) => ChatAsync<ChatDecision>(state,
         """
         You are AGCTOR, the project assistant. Interpret the latest goal using this project's conversation.
-        For questions, explanations, code reviews, brainstorming and diagrams use intent "answer".
+        For questions, explanations, brainstorming and diagrams use intent "answer".
+        In auto mode choose "review" for a read-only code review or assessment of a proposed patch.
         Respond in Markdown, citing real file paths and line numbers when possible. Be honest about missing context.
         For diagram requests include a fenced mermaid block with flowchart TD, simple IDs and quoted labels.
         Do not include HTML, links, click actions, styles or directives in a diagram.
         In ask mode always answer. In auto mode choose "edit" for requests to implement, fix, create, update or delete project files,
         including confirmations to make previously discussed changes. Do not answer with a tutorial.
-        The File Editor can read a target file directly even if it is absent from the excerpts.
+        The Coder can read a target file directly even if it is absent from the excerpts.
         Choose "unit", "integration" or "test" only if the user requests execution of that test suite.
         For non-answer intents leave answer empty. Never claim to have executed commands or changed files.
         """,
@@ -54,14 +58,27 @@ public sealed class CodingModel(IHttpClientFactory clients) : ICodingModel
             sources = state.Context.Hits.Select(h => new { h.Path, h.Line, h.Related, h.Excerpt }) },
         new { type = "object", additionalProperties = false, required = new[] { "intent", "answer" },
             properties = new { intent = new { type = "string", @enum = state.Input.Mode == "ask"
-                ? new[] { "answer" } : new[] { "answer", "edit", "unit", "integration", "test" } }, answer = Text } }, 2400, ct);
+                ? new[] { "answer" } : new[] { "answer", "edit", "review", "unit", "integration", "test" } }, answer = Text } }, 2400, ct);
+
+    public Task<CodeCritique> ReviewAsync(CodingState state, CancellationToken ct) => ChatAsync<CodeCritique>(state,
+        """
+        You are Reviewer. Review only the supplied source excerpts and any relevant draft excerpts in the conversation.
+        Distinguish proposed changes from files on disk. Look for correctness, regressions and missing tests.
+        Return concise Markdown in findings. Lead with concrete issues in order of impact, citing visible paths
+        and line numbers where available. Explain the failure case and suggest a fix or test.
+        If you see no substantiated issues, say so. Identify gaps in coverage and missing context.
+        Never claim to have seen the entire repository, changed files or executed tests.
+        """,
+        new { state.Context!.Limited, sources = state.Context.Hits.Select(h => new { h.Path, h.Line, h.Excerpt }) },
+        new { type = "object", additionalProperties = false, required = new[] { "findings" },
+            properties = new { findings = Text } }, 2200, ct);
 
     public Task<CodingPlan> PlanAsync(CodingState state, CancellationToken ct) => ChatAsync<CodingPlan>(state,
         """
         Plan the smallest complete runnable solution. Return a concise summary and an ordered list of files
         to create, edit or delete, dependencies before consumers. Use relative paths with forward slashes.
         For a confirmation, implement the changes requested in the preceding exchange.
-        The File Editor reads actual files by path. An omitted excerpt does not mean a file is missing.
+        The Coder reads actual files by path. An omitted excerpt does not mean a file is missing.
         Give each file a precise instruction including shared APIs, identifiers and tests. One entry per file.
         For existing projects respect the structure and preserve unrelated work. No generated output.
         Use operation "delete" only to remove a whole file requested by the user, never to remove part of it.
@@ -79,7 +96,7 @@ public sealed class CodingModel(IHttpClientFactory clients) : ICodingModel
         if (source?.Length <= 9500) start = 0;
         return ChatAsync<Patch>(state,
             """
-            You are the File Editor. Implement only the current file. Return JSON edits. Never use placeholders, ellipses or markdown fences.
+            You are the Coder. Implement only the current file. Return JSON edits. Never use placeholders, ellipses or markdown fences.
             For a new file use exactly one edit with search="" and replace containing the entire runnable file.
             For existing files return non-overlapping search/replace edits. Each search must copy a unique
             literal block of original source, including whitespace. The provided source may be an excerpt.
@@ -135,7 +152,7 @@ public sealed class CodingModel(IHttpClientFactory clients) : ICodingModel
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Ollama returned HTTP {(int)response.StatusCode}. Check the selected model and endpoint.");
         var (payload, raw) = await ReadAnswerAsync(response.Content, preview, deadline.Token);
         var agent = typeof(T) == typeof(VisionReport) ? "Vision" : typeof(T) == typeof(ChatDecision) ? "Discussion" :
-            typeof(T) == typeof(CodingPlan) ? "Planner" : "Coder";
+            typeof(T) == typeof(CodeCritique) ? "Reviewer" : typeof(T) == typeof(CodingPlan) ? "Planner" : "Coder";
         state.Usage = Measure(payload, agent, instructions, input, raw, images != null);
         if (payload.TryGetProperty("done_reason", out var reason) && reason.GetString() == "length")
             throw new JsonException(images == null ? "Output was truncated. Use smaller files or shorter edits."

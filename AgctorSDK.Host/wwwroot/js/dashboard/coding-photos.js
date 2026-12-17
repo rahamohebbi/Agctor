@@ -6,7 +6,7 @@ window.createCodingPhotos = function ({ el, api, button, make, error, controls }
     const dialog = el('photo-dialog'), large = el('photo-large');
     const photos = [];
     let check, preparing = Promise.resolve();
-    const canUse = () => ['auto', 'ask', 'edit'].includes(mode.value);
+    const canUse = () => ['auto', 'ask', 'edit', 'review'].includes(mode.value);
     const current = () => JSON.stringify(window.ollamaPicker.selection());
     function ready() {
         return !photos.length || (canUse() && check?.supported === true && check.key === current() &&
@@ -32,7 +32,7 @@ window.createCodingPhotos = function ({ el, api, button, make, error, controls }
             tray.append(card);
         }
         status.classList.toggle('cc-danger', !canUse() || !!check?.warning);
-        status.textContent = !canUse() ? 'Photos require Auto, Ask only or Edit. Switch modes or remove the photos.' :
+        status.textContent = !canUse() ? 'Photos require Auto, Ask only, Edit or Review. Switch modes or remove the photos.' :
             check?.warning || (!check ? 'Choose a model to send photos.' : !check.supported ? 'Checking photo support…' :
                 'Vision supported · ' + photos.length + ' of 4 photos');
         if (canUse() && check?.warning) {

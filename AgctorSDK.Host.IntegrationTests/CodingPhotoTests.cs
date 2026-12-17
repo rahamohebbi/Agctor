@@ -123,11 +123,11 @@ public sealed class CodingPhotoTests : IDisposable
         Assert.Contains(("Tech Lead", "Vision"), edges);
         Assert.Contains(("Vision", "Ollama"), edges);
         Assert.Contains(("Vision", "Tech Lead"), edges);
-        Assert.Contains(("Tech Lead", "Index"), edges);
+        Assert.Contains(("Tech Lead", "Indexer"), edges);
         Assert.DoesNotContain("Director", graph.GetRawText());
         var events = graph.GetProperty("events").EnumerateArray().ToArray();
         Assert.True(Array.FindIndex(events, e => e.GetProperty("message").GetString() == "Starting Vision") <
-            Array.FindIndex(events, e => e.GetProperty("message").GetString() == "Starting Index"));
+            Array.FindIndex(events, e => e.GetProperty("message").GetString() == "Starting Indexer"));
         var compact = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{first}?compact=true");
         // Servers omitting counts still show a labelled estimate for the final text call.
         var usage = compact.GetProperty("run").GetProperty("state").GetProperty("usage");
@@ -157,7 +157,7 @@ public sealed class CodingPhotoTests : IDisposable
         Assert.False(failed.GetProperty("run").GetProperty("state").TryGetProperty("usage", out var missing) &&
             missing.ValueKind != JsonValueKind.Null);
         Assert.All(stub.Chats.Skip(5), chat => Assert.True(chat.Message.TryGetProperty("images", out _)));
-        Assert.DoesNotContain("Starting Discuss", await client.GetStringAsync($"/api/coding/runs/{rejected}/graph"));
+        Assert.DoesNotContain("Starting Discussion", await client.GetStringAsync($"/api/coding/runs/{rejected}/graph"));
         stub.EmptyReport = false;
         var retry = await client.PostAsJsonAsync($"/api/coding/runs/{rejected}/retry",
             new { revision = failed.GetProperty("run").GetProperty("revision").GetInt64() });

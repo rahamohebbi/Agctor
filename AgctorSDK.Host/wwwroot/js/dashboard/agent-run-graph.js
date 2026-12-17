@@ -1,6 +1,6 @@
 /**
  * Live agent-run graph — conversation-flow skeleton from GET /api/agent-runs/{id}/graph.
- * Flow is the only product picture; message/activity animation remaps onto those nodes.
+ * Coding also supplies the registered team, independently of the observed routes.
  */
 (function (global) {
     'use strict';
@@ -61,7 +61,7 @@
         if (kind === 'model') return 'Reported by Cynelo';
         if (kind === 'human') return 'Start of the flow';
         if (kind === 'output') return 'End of the flow';
-        if (kind === 'tool') return 'Cynelo API';
+        if (kind === 'tool') return id === 'Sandbox' ? 'Isolated checks' : 'Cynelo API';
         if (kind === 'memory') return 'Recorded facts';
         if (kind === 'agent') return 'Actor mailbox';
         return (node && node.detail) || kind;
@@ -129,6 +129,24 @@
         if (kind === 'agent') return 1;
         if (kind === 'model') return 3;
         return 2;
+    }
+
+    // The roster describes available agents. Only real handoffs light up a route or animate it.
+    function teamTopology(team, observed) {
+        var nodes = { Human: { kind: 'human' }, 'Tech Lead': { kind: 'agent', purpose: 'Coordinates the team' } };
+        var points = { Human: { x: 0, y: 0 }, 'Tech Lead': { x: 0, y: 136 } };
+        var edges = {};
+        function connect(from, to) {
+            var key = edgeKey(from, to);
+            edges[key] = { from: from, to: to, idle: !observed.edges[key] };
+        }
+        connect('Human', 'Tech Lead');
+        team.forEach(function (member, i) {
+            nodes[member.name] = { kind: 'agent', purpose: member.purpose, idle: !observed.nodes[member.name] };
+            points[member.name] = { x: (i - (team.length - 1) / 2) * (NODE_W + 22), y: 324 };
+            connect('Tech Lead', member.name);
+        });
+        return { nodes: nodes, edges: edges, points: points };
     }
 
     function layoutColumns(topology, width, height) {
@@ -301,22 +319,33 @@
         var full = root.querySelector('.arg-fullscreen');
         var status = root.querySelector('.arg-save');
         var scope = options.layoutKey || options.scenarioUrl || options.topologyUrl;
-        var storageKey = scope && 'agctor.graph.layout.v1:' + scope;
+        var teamView = !!options.team?.length;
+        var storageKey;
+        var aliases = { Director: 'Tech Lead', 'File Editor': 'Coder' };
+        options.team?.forEach(function (member) {
+            member.phases.forEach(function (phase) { aliases[phase] = member.name; });
+        });
         var positions = new Map();
         var scene, drag, expanded;
 
         // Persist only overrides. The scenario's editable flow and other runs stay untouched.
-        if (storageKey) {
-            try {
-                var stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
-                if (Array.isArray(stored)) stored.forEach(function (point) {
-                    if (point && typeof point.id === 'string' && Number.isFinite(point.x) && Number.isFinite(point.y))
-                        positions.set(scope.startsWith('coding/') && point.id === 'Director' ? 'Tech Lead' : point.id,
-                            { x: point.x, y: point.y });
-                });
-            } catch (_) { status.textContent = 'Saved layout unavailable'; }
+        function loadLayout() {
+            positions.clear();
+            status.textContent = '';
+            storageKey = scope && 'agctor.graph.layout.v1:' + scope + (teamView ? '/team' : '');
+            if (storageKey) {
+                try {
+                    var stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
+                    if (Array.isArray(stored)) stored.forEach(function (point) {
+                        if (!point || typeof point.id !== 'string' || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+                        var id = scope.startsWith('coding/') && aliases[point.id] || point.id;
+                        positions.set(id, { x: point.x, y: point.y });
+                    });
+                } catch (_) { status.textContent = 'Saved layout unavailable'; }
+            }
+            reset.disabled = !positions.size;
         }
-        reset.disabled = !positions.size;
+        loadLayout();
         function saveLayout() {
             reset.disabled = !positions.size;
             try {
@@ -420,8 +449,10 @@
             var focusAgents = Object.keys(topology.nodes).filter(function (id) {
                 return topology.nodes[id].kind === 'agent';
             }).sort();
+            root.classList.toggle('arg-team', teamView);
             var selected = focusEl.value;
             focusEl.replaceChildren();
+            if (options.team?.length) focusEl.appendChild(new Option('Coding team', '@team'));
             var allOpt = document.createElement('option');
             allOpt.value = '';
             allOpt.textContent = 'Conversation flow';
@@ -432,7 +463,11 @@
                 opt.textContent = titleText(id, topology.nodes[id]);
                 focusEl.appendChild(opt);
             });
-            if (selected && focusAgents.indexOf(selected) >= 0) focusEl.value = selected;
+            allOpt.disabled = !!options.team?.length && !focusAgents.length;
+            if (teamView) {
+                focusEl.value = '@team';
+                topology = teamTopology(options.team, topology);
+            } else if (selected && focusAgents.indexOf(selected) >= 0) focusEl.value = selected;
             else { focusEl.value = ''; state.focus = ''; }
 
             var keep = {};
@@ -448,7 +483,7 @@
                 || (state.snapshot && state.snapshot.flow && state.snapshot.flow.ui && state.snapshot.flow.ui.nodeLayouts)
                 || null;
             // Use the full topology for stable coordinates across focus filters and viewport sizes.
-            var automatic = layout(topology, 0, 0, savedLayouts).positions;
+            var automatic = topology.points || layout(topology, 0, 0, savedLayouts).positions;
             var visible = Object.create(null);
             Object.keys(keep).forEach(function (id) {
                 visible[id] = positions.get(id) || automatic[id];
@@ -479,13 +514,13 @@
                 var node = filtered.nodes[id];
                 var kind = node.kind || 'agent';
                 var el = document.createElement('div');
-                el.className = 'arg-node';
+                el.className = node.idle ? 'arg-node arg-idle' : 'arg-node';
                 el.tabIndex = 0;
                 el.dataset.id = id;
                 el.title = 'Drag or use arrow keys to move. Hold Shift for larger steps.';
                 cards.set(id, el);
                 place(el, visible[id]);
-                el.style.borderColor = color(kind);
+                el.style.borderColor = node.idle ? '#485769' : color(kind);
                 el.dataset.kind = kind;
                 var title = kind === 'llm' ? 'Ollama' : titleText(id, node);
                 function textNode(tag, cls, value) {
@@ -494,9 +529,9 @@
                     part.textContent = value;
                     return part;
                 }
-                el.append(textNode('span', 'arg-kind', kindLabel(kind)),
+                el.append(textNode('span', 'arg-kind', node.idle ? 'IDLE' : kindLabel(kind)),
                     textNode('strong', 'arg-title', title),
-                    textNode('span', 'arg-detail', detailText(id, node)));
+                    textNode('span', 'arg-detail', node.purpose || detailText(id, node)));
                 nodesEl.appendChild(el);
             });
             if (focusedId && cards.has(focusedId)) cards.get(focusedId).focus({ preventScroll: true });
@@ -507,6 +542,14 @@
         function place(card, point) {
             card.style.left = (point.x - NODE_W / 2) + 'px';
             card.style.top = (point.y - NODE_H / 2) + 'px';
+        }
+
+        function flightPoint(a, b, t) {
+            if (teamView) {
+                var ease = t * t * (3 - 2 * t);
+                return { x: a.x + (b.x - a.x) * ease, y: a.y + (b.y - a.y) * (1.5 * t - 0.5 * ease) };
+            }
+            return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t - 56 * (1 - t) * t };
         }
 
         // Only paint the visible canvas. Large or negative node positions never grow the bitmap.
@@ -541,10 +584,13 @@
                 var midX = (a.x + b.x) / 2;
                 var midY = (a.y + b.y) / 2 - 28;
                 var stroke = color((filtered.nodes[e.to] && filtered.nodes[e.to].kind) || 'agent');
-                ctx.strokeStyle = stroke + '99';
+                ctx.strokeStyle = e.idle ? '#71869c88' : stroke + '99';
                 ctx.beginPath();
                 ctx.moveTo(a.x, a.y);
-                ctx.quadraticCurveTo(midX, midY, b.x, b.y);
+                if (teamView) {
+                    var middle = (a.y + b.y) / 2;
+                    ctx.bezierCurveTo(a.x, middle, b.x, middle, b.x, b.y);
+                } else ctx.quadraticCurveTo(midX, midY, b.x, b.y);
                 ctx.stroke();
             });
             ctx.setLineDash([]);
@@ -555,13 +601,10 @@
                 var b = scene.positions[remap(f.to)];
                 if (!a || !b) return;
                 var t = Math.min(1, (now - f.started) / FLIGHT_MS);
-                var midX = (a.x + b.x) / 2;
-                var midY = (a.y + b.y) / 2 - 28;
-                var x = (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * midX + t * t * b.x;
-                var y = (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * midY + t * t * b.y;
+                var point = flightPoint(a, b, t);
                 ctx.fillStyle = '#FFFFFF';
                 ctx.beginPath();
-                ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+                ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
                 ctx.fill();
             });
             (state.snapshot.activeCalls || []).forEach(function (c) {
@@ -572,13 +615,10 @@
                 if (until && until < now) return;
                 var pulse = (Math.sin(now / 280) + 1) / 2;
                 var t = 0.25 + pulse * 0.5;
-                var midX = (a.x + b.x) / 2;
-                var midY = (a.y + b.y) / 2 - 28;
-                var x = (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * midX + t * t * b.x;
-                var y = (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * midY + t * t * b.y;
+                var point = flightPoint(a, b, t);
                 ctx.fillStyle = 'rgba(255,255,255,' + (0.45 + pulse * 0.45) + ')';
                 ctx.beginPath();
-                ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+                ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
                 ctx.fill();
             });
         }
@@ -618,7 +658,12 @@
         }
 
         focusEl.addEventListener('change', function () {
-            state.focus = focusEl.value;
+            var nextTeam = !!options.team?.length && focusEl.value === '@team';
+            if (nextTeam !== teamView) {
+                teamView = nextTeam;
+                loadLayout();
+            }
+            state.focus = teamView ? '' : focusEl.value;
             state.fitted = false;
             draw();
         });
