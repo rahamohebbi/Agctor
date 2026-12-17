@@ -11,6 +11,7 @@ internal static class DiagramPreview
     private const string Page = "Pages/Dashboard/CodeGraph.cshtml";
     private const string Renderer = "js/dashboard/chat-diagrams.js";
     private const string Library = "lib/mermaid/mermaid.tiny-12.2.0.js";
+    private const string Sanitizer = "lib/dompurify/purify.min.js";
     private const string Route = "/Dashboard/CodeGraph";
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
 
@@ -31,6 +32,11 @@ internal static class DiagramPreview
             throw new InvalidOperationException("The bundled Mermaid library is missing from the AGCTOR host.");
         using var reader = new StreamReader(library.CreateReadStream());
         var bundle = new SortedDictionary<string, string>(StringComparer.Ordinal) { [Library] = reader.ReadToEnd() };
+        var sanitizer = assets!.GetFileInfo(Sanitizer);
+        if (!sanitizer.Exists || sanitizer.Length is <= 0 or > 250_000)
+            throw new InvalidOperationException("The diagram sanitizer is missing from the AGCTOR host.");
+        using var purifier = new StreamReader(sanitizer.CreateReadStream());
+        bundle[Sanitizer] = purifier.ReadToEnd();
 
         // Respect which scripts the page actually loads. Including an unreferenced
         // draft script here would incorrectly make a missing control appear to work.
@@ -59,6 +65,7 @@ internal static class DiagramPreview
                 B --&gt; C[Database]
                 B --&gt; D[Worker]</code></pre></div>
             </main>
+            <script src="/{{Sanitizer}}"></script>
             {{string.Join("\n", scripts)}}
             <script>window.AgctorDiagrams.enhance(document.getElementById('coding'));</script>
             </body></html>

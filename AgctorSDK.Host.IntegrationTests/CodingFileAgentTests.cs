@@ -138,6 +138,63 @@ public sealed class CodingFileAgentTests : IDisposable
     }
 
     [Fact]
+    public void Refresh_replays_only_unique_edits_and_preserves_newlines_and_rollback_across_projects()
+    {
+        const string path = "demo/page.cshtml";
+        const string before = "<style>\na{}\n</style>\n<footer/>";
+        const string latest = "<script/>\r\n<style>\r\na{}\r\n</style>\r\n<footer/>";
+        Directory.CreateDirectory(Path.Combine(_root, "demo"));
+        var file = Path.Combine(_root, path);
+        File.WriteAllText(file, latest);
+        Edit[] edits = [new("<footer/>", "<footer>New</footer>"), new("a{}\n</style>", "a{}\nb{}\n</style>")];
+        var after = CodingWorkspace.Render(before, edits, out var undo);
+        var state = new CodingState(new("demo", false, "edit", "model", "id", Projects: ["demo", "other"]))
+        {
+            Plan = new("edit", [new(path, "edit", "edit")]), Disposition = "proposed",
+            Changes = [new(path, SourceFiles.Hash(before), edits, "", SourceFiles.Hash(after), undo)]
+        };
+        Assert.Equal(path, Assert.Single(CodingReviewer.Refresh(_root, state, default)));
+        Assert.Empty(CodingReviewer.Refresh(_root, state, default));
+        Assert.Equal(latest, File.ReadAllText(file));
+        Assert.Equal(SourceFiles.Hash(latest), VisualChecks.Scope(state).Changes.Single().Hash);
+        CodingWorkspace.Apply(Path.Combine(_root, "demo"), state);
+        Assert.Equal("<script/>\r\n<style>\r\na{}\r\nb{}\r\n</style>\r\n<footer>New</footer>", File.ReadAllText(file));
+        CodingWorkspace.Apply(Path.Combine(_root, "demo"), state, revert: true);
+        Assert.Equal(latest, File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData("edit", "changed")]
+    [InlineData("edit", "anchor anchor")]
+    [InlineData("edit", "new anchor elsewhere")]
+    [InlineData("edit", null)]
+    [InlineData("edit", "<<<<<<< HEAD\nanchor")]
+    [InlineData("delete", "changed anchor")]
+    [InlineData("create", "someone else's file")]
+    public void Conflict_preserves_the_entire_draft(string operation, string? content)
+    {
+        var first = Path.Combine(_root, "first.txt");
+        File.WriteAllText(first, "external anchor");
+        if (content != null) File.WriteAllText(Path.Combine(_root, "second.txt"), content);
+        Proposal edit = new("first.txt", SourceFiles.Hash("anchor"), [new("anchor", "new anchor")], "",
+            SourceFiles.Hash("new anchor"), [new(0, 10, "anchor")]);
+        var state = new CodingState(new("demo", false, "edit", "model", "id"))
+        {
+            Plan = new("edit", [new("first.txt", "edit", "edit"), new("second.txt", operation, operation)]),
+            Changes = [edit, operation switch
+            {
+                "create" => new("second.txt", null, [new("", "new")], "", SourceFiles.Hash("new"), []),
+                "delete" => new("second.txt", SourceFiles.Hash("anchor"), [new("anchor", "")], "", null, Delete: true),
+                _ => edit with { Path = "second.txt" }
+            }]
+        };
+        var original = JsonSerializer.Serialize(state);
+        Assert.Contains("second.txt", Assert.Throws<DraftConflictException>(() => CodingReviewer.Refresh(_root, state, default)).Message);
+        Assert.Equal(original, JsonSerializer.Serialize(state));
+        Assert.Equal("external anchor", File.ReadAllText(first));
+    }
+
+    [Fact]
     public async Task Confirmation_streams_a_real_draft_then_merges_and_reverts_create_edit_and_delete()
     {
         var demo = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;

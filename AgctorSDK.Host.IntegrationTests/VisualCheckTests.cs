@@ -63,7 +63,16 @@ public sealed class VisualCheckTests : IDisposable
         Assert.Equal("python:3.12-slim", checks.Prepare("Tester", "demo", "test", null, default)!.Image);
         Assert.Empty(provider.Jobs);
         await checks.ExecuteAsync(approval, state, default);
-        var files = Assert.Single(provider.Jobs).Files;
+        Assert.True(approval.Browser.Compare);
+        Assert.True(approval.Browser.Fullscreen);
+        Assert.True(approval.Browser.Responsive);
+        Assert.Equal(2, provider.Jobs.Count);
+        var files = provider.Jobs[0].Files;
+        var baseline = provider.Jobs[1].Files;
+        Assert.Equal(before, baseline["js/dashboard/chat-diagrams.js"]);
+        Assert.DoesNotContain("appsettings.json", baseline.Keys);
+        Assert.Contains("lib/dompurify/purify.min.js", files.Keys);
+        Assert.Contains("purify.min.js", files["index.html"]);
         Assert.Equal(after, files["js/dashboard/chat-diagrams.js"]);
         Assert.Contains("AgctorDiagrams.enhance", files["index.html"]);
         Assert.Contains(".toolbar{display:flex}", files["index.html"]);
@@ -82,7 +91,7 @@ public sealed class VisualCheckTests : IDisposable
         Assert.False(full.PrepareBrowser);
         service.Save(settings with { Reviewer = false });
         Assert.Throws<InvalidOperationException>(() => Ask());
-        Assert.Single(provider.Jobs);
+        Assert.Equal(2, provider.Jobs.Count);
     }
 
     private string FakeMicrosandbox(byte[] screenshot)
@@ -296,6 +305,10 @@ public sealed class VisualCheckTests : IDisposable
     [InlineData("failed")]
     [InlineData("unknown")]
     [InlineData("no-vision")]
+    [InlineData("local")]
+    [InlineData("comparison")]
+    [InlineData("interaction")]
+    [InlineData("missing")]
     [InlineData("skip")]
     [InlineData("stale")]
     [InlineData("cancel")]
@@ -308,8 +321,32 @@ public sealed class VisualCheckTests : IDisposable
         var provider = new TestSandboxProvider
         {
             Respond = _ => Task.FromResult(new SandboxResult(scenario == "launch-error" ? 42 : 0, "secret-log")
-                { Screenshot = Frame(scenario == "blank") })
+                {
+                    Screenshot = Frame(scenario == "blank"),
+                    Frames = scenario == "interaction" ?
+                    [
+                        new("/index.html", "page", Frame(), [new(10, 20, 100, 30, "button", "f-0", Toggle: true)]),
+                        new("/index.html", "fullscreen", Frame(), [], true),
+                        new("/index.html", "escape", Frame(), [], false),
+                        new("/index.html", "alternate", Frame(width:390, height:844), []),
+                        new("/wrong", "page", Frame(), []),
+                        new("/index.html", "page", Frame(), [])
+                    ] : null
+                })
         };
+        var path = Path.Combine(project, "index.html");
+        if (scenario == "comparison")
+        {
+            File.WriteAllText(path, "<h1>Greeting</h1>");
+            provider.Respond = _ =>
+            {
+                var edited = provider.Jobs.Last().Files["index.html"].Contains("<button>");
+                BrowserBox[] boxes = edited ? [new(10,20,100,30,"button","a-0","navButton"),
+                    new(-1,15,100,100,"button","b-0",Overflow:true)] : [];
+                return Task.FromResult(new SandboxResult(0, "") { Frames =
+                    [new("/index.html", "page", Frame(red: !edited), boxes)] });
+            };
+        }
         var stub = new Model(scenario);
         using var factory = new AgctorWebApplicationFactory();
         using var app = factory.WithWebHostBuilder(builder =>
@@ -329,7 +366,7 @@ public sealed class VisualCheckTests : IDisposable
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
         var started = await client.PostAsJsonAsync("/api/coding/runs", new CodingRequest("demo", false,
-            "Add a blue greeting button", "test", Guid.NewGuid().ToString(), Mode: "edit"));
+            scenario is "interaction" or "missing" ? "Add fullscreen to the greeting button" : "Add a blue greeting button", "test", Guid.NewGuid().ToString(), Mode: "edit"));
         started.EnsureSuccessStatusCode();
         var url = "/api/coding/runs/" + (await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
         async Task<AgentRun> Wait(string status)
@@ -349,7 +386,76 @@ public sealed class VisualCheckTests : IDisposable
         async Task Reply(AgentRun run, string choice) =>
             (await client.PostAsJsonAsync(url + "/reply", new { run.Revision, questionId = run.Question!.Id, choice })).EnsureSuccessStatusCode();
         var draft = await Wait("completed");
-        var path = Path.Combine(project, "index.html");
+        if (scenario == "comparison")
+        {
+            // An overlapping edit must preserve the proposal and never launch a VM.
+            File.WriteAllText(path, "<h1>Edited by someone else</h1>");
+            await Decide(draft, "visual");
+            var conflict = await Wait("completed");
+            var blocked = CodingState.Read(conflict);
+            Assert.Equal("conflict", blocked.Visual!.Status);
+            Assert.Contains("index.html", blocked.Visual.Detail);
+            Assert.Equal("proposed", blocked.Disposition);
+            Assert.Equal(CodingState.Read(draft).Changes[0].Hash, blocked.Changes[0].Hash);
+            Assert.Empty(provider.Jobs);
+
+            // A new asset reference outside the patch is safe, but the approval must still
+            // expire if the file changes again between the prompt and capture.
+            const string prefix = "<link rel='stylesheet' href='new.css'>\n";
+            const string latest = prefix + "<h1>Greeting</h1>";
+            File.WriteAllText(path, latest);
+            await Decide(conflict, "visual");
+            var refreshed = await Wait("waiting");
+            Assert.Equal("index.html", Assert.Single(CodingState.Read(refreshed).Visual!.RefreshedFiles));
+            Assert.Equal(latest, File.ReadAllText(path));
+            File.AppendAllText(path, "\n<footer></footer>");
+            await Reply(refreshed, "local");
+            draft = await Wait("completed");
+            Assert.Empty(provider.Jobs);
+            Assert.Null(CodingState.Read(draft).Visual!.Screenshot);
+            Assert.Contains("Request fresh approval", CodingState.Read(draft).Visual!.Detail);
+            var baseline = File.ReadAllText(path);
+            await Decide(draft, "visual");
+            await Reply(await Wait("waiting"), "local");
+            draft = await Wait("completed");
+            var original = Assert.Single(CodingState.Read(draft).Visual!.Frames);
+            Assert.Equal("added", Assert.Single(original.Marks!).Kind);
+            Assert.NotNull(original.Before);
+            Assert.Equal(baseline, File.ReadAllText(path));
+            Assert.Equal(baseline, provider.Jobs.Last().Files["index.html"]);
+            var expected = baseline.Replace("<h1>Greeting</h1>", "<button>Hello</button>");
+            Assert.Equal(expected, provider.Jobs.First().Files["index.html"]);
+            var prior = await client.GetFromJsonAsync<JsonElement>(url + "/screenshot/" + original.Before);
+            var current = await client.GetFromJsonAsync<JsonElement>(url + "/screenshot/" + original.Capture);
+            Assert.NotEqual(prior.GetProperty("jpeg").GetString(), current.GetProperty("jpeg").GetString());
+            Assert.Empty(stub.Images);
+            await Decide(draft, "visual");
+            await Reply(await Wait("waiting"), "capture");
+            var reviewed = await Wait("completed");
+            var second = CodingState.Read(reviewed).Visual!;
+            Assert.Equal("passed", second.Status);
+            Assert.Empty(second.RefreshedFiles);
+            Assert.Equal(current.GetProperty("jpeg").GetString(), Assert.Single(stub.Images).GetProperty("images")[0].GetString());
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + "/screenshot/" + original.Before)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + "/screenshot/" + original.Capture)).StatusCode);
+            // A later save must never be silently accepted by an earlier merge decision.
+            File.AppendAllText(path, "\n<!-- saved after review -->");
+            baseline = File.ReadAllText(path);
+            expected = baseline.Replace("<h1>Greeting</h1>", "<button>Hello</button>");
+            await Decide(reviewed, "merge");
+            var updated = await Wait("completed");
+            Assert.Equal("proposed", CodingState.Read(updated).Disposition);
+            Assert.Null(CodingState.Read(updated).Visual);
+            Assert.Equal(baseline, File.ReadAllText(path));
+            await Decide(updated, "merge");
+            await Reply(await Wait("waiting"), "skip");
+            var merged = await Wait("completed");
+            Assert.Equal(expected, File.ReadAllText(path));
+            await Decide(merged, "revert");
+            Assert.Equal("reverted", CodingState.Read(await Wait("completed")).Disposition);
+            Assert.Equal(baseline, File.ReadAllText(path));
+            return;
+        }
         Assert.False(File.Exists(path));
         if (scenario == "passed")
         {
@@ -373,7 +479,7 @@ public sealed class VisualCheckTests : IDisposable
         Assert.Empty(stub.Images);
         if (scenario == "stale") File.WriteAllText(Path.Combine(project, "other.css"), "/* changed */");
         if (scenario == "cancel") (await client.PostAsJsonAsync(url + "/cancel", new { })).EnsureSuccessStatusCode();
-        else await Reply(pending, scenario == "skip" ? "skip" : "capture");
+        else await Reply(pending, scenario is "skip" or "local" ? scenario : "capture");
         var done = await Wait(scenario == "cancel" ? "cancelled" : "completed");
         var check = CodingState.Read(done).Visual!;
         Assert.Equal("merged", CodingState.Read(done).Disposition);
@@ -387,7 +493,18 @@ public sealed class VisualCheckTests : IDisposable
             Assert.DoesNotContain("appsettings.json", job.Files.Keys);
             Assert.Equal("node", Assert.Single(job.Commands)[0]);
         }
-        if (scenario is "passed" or "failed" or "unknown")
+        if (scenario is "interaction" or "missing")
+        {
+            Assert.Equal(scenario == "interaction" ? "failed" : "inconclusive", check.Status);
+            Assert.Equal(scenario == "interaction" ? 4 : 1, check.Frames.Length);
+            Assert.Equal(scenario == "interaction" ? 2 : 1, stub.Images.Count);
+            Assert.DoesNotContain(check.Frames, f => f.Route == "/wrong");
+            Assert.All(check.Frames, f => Assert.True(f.NewPage && f.Before == null));
+            Assert.Contains(check.Tests, t => t.Name.Contains("Escape") && t.Status != "passed");
+            foreach (var f in check.Frames)
+                (await client.GetAsync(url + "/screenshot/" + f.Capture)).EnsureSuccessStatusCode();
+        }
+        else if (scenario is "passed" or "failed" or "unknown")
         {
             Assert.True((scenario == "unknown" ? "inconclusive" : scenario) == check.Status, check.Detail);
             var chat = Assert.Single(stub.Images);
@@ -399,17 +516,18 @@ public sealed class VisualCheckTests : IDisposable
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + "/screenshot/wrong")).StatusCode);
             Assert.Empty((await client.GetFromJsonAsync<byte[][]>(url + "/photos"))!);
             var graph = await client.GetStringAsync(url + "/graph");
-            foreach (var agent in new[] { "Visual QA", "Vision", "Sandbox", "Ollama" }) Assert.Contains(agent, graph);
+            foreach (var agent in new[] { "Visual QA", "Browser Agent", "Visual Inspector", "Vision", "Sandbox", "Ollama" }) Assert.Contains(agent, graph);
             Assert.DoesNotContain(jpeg!, graph);
         }
         else
         {
             Assert.Empty(stub.Images);
-            if (scenario == "no-vision")
+            if (scenario is "no-vision" or "local")
             {
                 Assert.NotNull(check.Screenshot);
                 Assert.Equal("inconclusive", check.Status);
-                Assert.Contains("Only a screenshot", pending.Question.Prompt);
+                Assert.False(check.SendToVision);
+                if (scenario == "no-vision") Assert.Contains("Only a screenshot", pending.Question.Prompt);
             }
             else if (scenario != "cancel") Assert.Equal(scenario == "skip" ? "skipped" : "unavailable", check.Status);
         }
@@ -418,12 +536,75 @@ public sealed class VisualCheckTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
-    private static byte[] Frame(bool blank = false, int width = 1280, int height = 800)
+    [Fact]
+    public void Inspector_separates_removals_repairs_and_new_pages_from_unchanged_pixels()
+    {
+        var input = new CodingState(new("demo", false, "Fix the navigation", "stub", "id"))
+        {
+            Changes = [new("main.css", null, [new("", ".navButton { color:blue }")], "", null)]
+        };
+        BrowserBox button = new(4, 5, 100, 40, "button", "a-0", "navButton");
+        var after = Frame();
+        var before = Frame(blank:true);
+        VisualMark[] Compare(BrowserBox[] nodes, BrowserBox[] previous, bool created = false) =>
+            VisualInspector.Compare(input, after, nodes, before, previous, created);
+        Assert.Empty(VisualInspector.Compare(input, after, [button], after, [button], false));
+        Assert.Equal("added", Assert.Single(Compare([button], [])).Kind);
+        Assert.Equal("removed", Assert.Single(Compare([], [button])).Kind);
+        var fix = Assert.Single(Compare([button], [button]));
+        Assert.Equal("fix", fix.Kind);
+        Assert.Equal("main.css", fix.Source);
+        Assert.Empty(Compare([button], [], true));
+        Assert.Equal("issue", Assert.Single(Compare([button with { Overflow = true }], [], true)).Kind);
+        Assert.Equal("Changed pixels", Assert.Single(Compare([], [])).Label);
+    }
+
+    [Fact]
+    public void Inspector_limits_routes_and_treats_new_and_modified_pages_separately()
+    {
+        var state = new CodingState(new("demo", false, "Make pages responsive", "stub", "req"));
+        state.Changes.Add(new("pages/a/index.html", "hash", [], "", null));
+        for (int n = 0; n < 7; n++) state.Changes.Add(new($"pages/b/page{n}.html", null, [], "", null));
+        var files = new Dictionary<string,string>();
+        var target = VisualChecks.Inspection(VisualChecks.Resolve(files, state), state, files);
+        Assert.Equal("pages/", target.Directory);
+        Assert.Equal("/a/index.html", target.Route);
+        Assert.Equal(6, target.Routes.Length);
+        Assert.Equal(2, target.Omitted);
+        Assert.False(target.IsNew(target.Route));
+        Assert.True(target.IsNew("/b/page1.html"));
+        Assert.True(target.Compare && target.Responsive);
+        Assert.False(target.Fullscreen);
+        Assert.Equal(target, JsonSerializer.Deserialize<VisualTarget>(JsonSerializer.Serialize(target)));
+        files["package.json"] = """{"scripts":{"dev":"next dev"}}""";
+        state.Changes = [new("src/app/settings/page.tsx", null, [], "", null),
+            new("src/app/orders/[id]/page.tsx", null, [], "", null), new("src/app/page.tsx", null, [], "", null)];
+        target = VisualChecks.Inspection(VisualChecks.Resolve(files, state), state, files);
+        Assert.Equal(new[] { "/settings", "/" }, target.Routes);
+        Assert.All(target.Routes, route => Assert.True(target.IsNew(route)));
+        Assert.False(target.Compare);
+    }
+
+    [Fact]
+    public void Gallery_transport_rejects_partial_unbounded_or_mixed_output()
+    {
+        BrowserFrame frame = new("/index.html", "page", Frame(), []);
+        string Pack(BrowserFrame[] frames) => "AGCTOR_GALLERY:" + JsonSerializer.Serialize(frames, JsonSerializerOptions.Web);
+        var payload = Pack([frame]);
+        Assert.Equal(frame.Jpeg, Assert.Single(VisualBrowser.Decode(0, payload).Frames!).Jpeg);
+        Assert.Null(VisualBrowser.Decode(0, "log" + payload).Frames);
+        Assert.Null(VisualBrowser.Decode(0, payload[..^1]).Frames);
+        Assert.Null(VisualBrowser.Decode(0, Pack(Enumerable.Repeat(frame,10).ToArray())).Frames);
+        Assert.Null(VisualBrowser.Decode(0, Pack([frame with { Boxes = new BrowserBox[161] }])).Frames);
+        Assert.Null(VisualBrowser.Decode(43, payload).Frames);
+    }
+
+    private static byte[] Frame(bool blank = false, int width = 1280, int height = 800, bool red = false)
     {
         using var image = new Image<Rgb24>(width, height);
         if (!blank)
             for (int i = 0; i < width / 2; i++)
-            for (int j = 0; j < 100; j++) image[i, j] = new Rgb24(20, 50, 190);
+            for (int j = 0; j < 100; j++) image[i, j] = red ? new Rgb24(190, 50, 20) : new Rgb24(20, 50, 190);
         using var buffer = new MemoryStream();
         image.SaveAsPng(buffer);
         return buffer.ToArray();
@@ -442,10 +623,10 @@ public sealed class VisualCheckTests : IDisposable
             if (user.TryGetProperty("images", out _)) Images.Add(user);
             var schema = body.GetProperty("format").GetProperty("properties");
             object answer = schema.TryGetProperty("files", out _)
-                ? new CodingPlan("Create button", [new FileTask("index.html", "Add button", "create")])
+                ? new CodingPlan("Create button", [new FileTask("index.html", "Add button", scenario == "comparison" ? "edit" : "create")])
                 : schema.TryGetProperty("edits", out _)
-                    ? new Patch([new Edit("", "<button>Hello</button>")])
-                    : new VisualFinding(scenario, "Blue button at top left");
+                    ? new Patch([new Edit(scenario == "comparison" ? "<h1>Greeting</h1>" : "", "<button>Hello</button>")])
+                    : new VisualFinding(scenario is "interaction" or "missing" or "comparison" ? "passed" : scenario, "Blue button at top left");
             return Ok(new { message = new { content = JsonSerializer.Serialize(answer, JsonSerializerOptions.Web) } });
         }
     }

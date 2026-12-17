@@ -4,9 +4,71 @@ namespace AgctorSDK.Host.Services.Coding;
 
 public sealed record CodingReview(string Summary, int Files, int SyntaxChecks, int Deletions, string[] Notes);
 
+internal sealed class DraftConflictException(string path, string reason)
+    : IOException($"{path} {reason} No files were written.");
+
 /// <summary>Replay the entire proposal against current sources before offering it for approval.</summary>
 public static class CodingReviewer
 {
+    // Only before approval. Never substitute a new version during sandbox execution or a write.
+    internal static string[] Refresh(string root, CodingState state, CancellationToken ct)
+    {
+        if (state.Applied || state.Disposition is not (null or "proposed"))
+            throw new InvalidOperationException("Only an unmerged draft can be refreshed.");
+        var candidate = new CodingState(state.Input) { Plan = state.Plan, Changes = [.. state.Changes] };
+        var refreshed = new List<string>();
+        for (var i = 0; i < candidate.Changes.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var change = candidate.Changes[i];
+            var path = change.Path;
+            state.Input.Target(path);
+            var source = CodingWorkspace.Original(root, path);
+            var hash = source == null ? null : SourceFiles.Hash(source);
+            if (hash == change.Hash) continue;
+            if (source == null) throw new DraftConflictException(path, "is missing.");
+            if (change.Hash == null) throw new DraftConflictException(path, "already exists.");
+            if (change.Delete) throw new DraftConflictException(path, "changed since the deletion was proposed.");
+            if (hash == change.ResultHash) throw new DraftConflictException(path, "already contains the proposed change.");
+            if (HasConflictMarker(source)) throw new DraftConflictException(path, "has unresolved merge conflicts.");
+            try
+            {
+                var result = CodingWorkspace.Render(source, change.Edits, out var undo);
+                // A retained anchor can still match after an insertion has already been applied.
+                var newline = source.Contains("\r\n") ? "\r\n" : "\n";
+                foreach (var edit in change.Edits)
+                {
+                    var replacement = edit.Replace.ReplaceLineEndings(newline);
+                    if (replacement.Contains(edit.Search.ReplaceLineEndings(newline), StringComparison.Ordinal) &&
+                        source.Contains(replacement, StringComparison.Ordinal))
+                        throw new DraftConflictException(path, "already contains a proposed insertion.");
+                }
+                if (change.Undo == null || change.ResultHash == null ||
+                    !change.Undo.Select(u => u.Original.ReplaceLineEndings(newline)).SequenceEqual(undo.Select(u => u.Original)))
+                    throw new DraftConflictException(path, "no longer matches the original edit sequence.");
+                candidate.Changes[i] = change with
+                {
+                    Hash = hash, ResultHash = SourceFiles.Hash(result), Undo = undo,
+                    Check = CodingWorkspace.Check(path, result)
+                };
+                refreshed.Add(path);
+            }
+            catch (Exception e) when (e is ArgumentException or System.Text.Json.JsonException or System.Xml.XmlException)
+            {
+                throw new DraftConflictException(path, "changed and the edit could not be replayed safely.");
+            }
+        }
+
+        if (refreshed.Count == 0) return [];
+        // Publish hashes and rollback offsets together, only after the entire batch passes review.
+        var review = Inspect(root, candidate, ct);
+        ct.ThrowIfCancellationRequested();
+        state.Changes = candidate.Changes;
+        state.Review = review with { Notes = [.. review.Notes, "Refreshed against newer source files."] };
+        state.Visual = null;
+        return refreshed.ToArray();
+    }
+
     public static CodingReview Inspect(string root, CodingState state, CancellationToken ct)
     {
         var plan = state.Plan ?? throw new InvalidOperationException("Missing change plan.");

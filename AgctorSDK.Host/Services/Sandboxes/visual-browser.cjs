@@ -118,30 +118,127 @@ async function capture() {
     const {targetId} = await send('Target.createTarget', {url:'about:blank'});
     const {sessionId} = await send('Target.attachToTarget', {targetId,flatten:true});
     const call = (method, params = {}) => send(method, params, sessionId);
-    const {width, height, route} = target;
-    const url = origin + route;
-    await call('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:width<600});
-    stage = 'render';
-    const nav = await call('Page.navigate', {url});
-    if (nav.errorText) throw Error();
-    for (let i=0; i<100; i++) {
-        await sleep(125);
-        const ready = target.app === 'diagram'
-            ? "!!document.querySelector('.pm-diagram-visual svg') && !!document.querySelector('.pm-diagram-toolbar')"
-            : "!!(document.body?.childElementCount || document.body?.innerText.trim())";
-        const {result} = await call('Runtime.evaluate', {
-            expression: "document.readyState === 'complete' && document.fonts.status === 'loaded' && " + ready
-        }).catch(() => ({}));
-        if (!result?.value) continue;
-        await sleep(600);
+    const evaluate = async expression => {
+        const response = await call('Runtime.evaluate', {expression, returnByValue:true});
+        if (response.exceptionDetails) throw Error();
+        return response.result.value;
+    };
+    const frames = [];
+    let size = 0;
+    async function verifyLocation(url) {
         const {frameTree} = await call('Page.getFrameTree');
         if (frameTree.frame.url !== url || frameTree.frame.mimeType !== 'text/html') throw Error();
+    }
+    async function shot(route, step, success) {
+        await verifyLocation(origin + route);
+        const boxes = target.inspect ? await evaluate('(' + inspect.toString() + ')()') : [];
         const {data} = await call('Page.captureScreenshot', {format:'jpeg', quality:88, fromSurface:true});
-        if (!data || data.length > 2800000) throw Error();
-        await new Promise(resolve => process.stdout.write('AGCTOR_SCREEN:' + data + '\n', resolve));
+        await verifyLocation(origin + route);
+        if (!data || data.length > 2796200) throw Error();
+        const frame = {route, step, jpeg:data, boxes, success};
+        size += JSON.stringify(frame).length + 1;
+        if (size > 7900000) throw Error();
+        frames.push(frame);
+        return boxes;
+    }
+    async function open(route, width, height, step) {
+        const url = origin + route;
+        if (route !== target.route) {
+            const response = await fetch(url, {redirect:'manual', signal:AbortSignal.timeout(2500)});
+            await response.body?.cancel();
+            if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw Error();
+        }
+        await call('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:width<600});
+        const nav = await call('Page.navigate', {url});
+        if (nav.errorText) throw Error();
+        for (let i=0; i<100; i++) {
+            await sleep(125);
+            const ready = target.app === 'diagram'
+                ? "!!document.querySelector('.pm-diagram-visual svg') && !!document.querySelector('.pm-diagram-toolbar')"
+                : "!!(document.body?.childElementCount || document.body?.innerText.trim())";
+            if (!await evaluate("document.readyState === 'complete' && document.fonts.status === 'loaded' && " + ready).catch(() => false)) continue;
+            await sleep(500);
+            return shot(route, step);
+        }
+        throw Error();
+    }
+    async function exercise(box) {
+        const point = {x:box.x + box.width/2, y:box.y + box.height/2};
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+        const measure = () => evaluate('(' + fullscreenState.toString() + ')(' + point.x + ',' + point.y + ')');
+        const start = await measure();
+        if (!start.hit || start.full) return;
+        await verifyLocation(origin + target.route);
+        for (const type of ['mousePressed','mouseReleased'])
+            await call('Input.dispatchMouseEvent', {...point,type,button:'left',clickCount:1});
+        await sleep(450);
+        const expanded = await measure();
+        await shot(target.route, 'fullscreen', expanded.full);
+        for (const type of ['keyDown','keyUp'])
+            await call('Input.dispatchKeyEvent', {type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        await sleep(450);
+        const restored = await measure();
+        await shot(target.route, 'escape', expanded.full && !restored.full && restored.hit &&
+            start.rect.every((v,i) => Math.abs(v-restored.rect[i]) <= 3));
+    }
+    stage = 'render';
+    const boxes = await open(target.route, target.width, target.height, 'page');
+    if (!target.inspect) {
+        await new Promise(resolve => process.stdout.write('AGCTOR_SCREEN:' + frames[0].jpeg + '\n', resolve));
         return;
     }
-    throw Error();
+    // No selectors, JavaScript or action sequences from the model. Only exercise a
+    // unique visible fullscreen control. Missing states are reported by the host.
+    const toggles = boxes.filter(b => b.toggle);
+    if (target.fullscreen && toggles.length === 1) await exercise(toggles[0]).catch(() => {});
+    if (target.responsive) {
+        const mobile = target.width !== 390;
+        await open(target.route, mobile ? 390 : 1280, mobile ? 844 : 800, 'alternate').catch(() => {});
+    }
+    for (const route of target.extraRoutes.split(',').filter(Boolean))
+        await open(route, target.width, target.height, 'page').catch(() => {});
+    await new Promise(resolve => process.stdout.write('AGCTOR_GALLERY:' + JSON.stringify(frames) + '\n', resolve));
+}
+
+// These functions are serialized into the page. Never copy field values, HTML,
+// accessible text or URLs into the output. Match labels via opaque fingerprints.
+function inspect() {
+    const out = [], seen = new Map();
+    const nodes = document.querySelectorAll('button,[role="button"],a[href],input,select,textarea,label,h1,h2,h3,p,img,svg,nav,header,footer,dialog,section,[role="toolbar"],[data-testid]');
+    for (const el of nodes) {
+        if (out.length === 160) break;
+        const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top));
+        const width = Math.min(innerWidth, Math.ceil(r.right))-x, height = Math.min(innerHeight, Math.ceil(r.bottom))-y;
+        if (width < 4 || height < 4 || style.visibility !== 'visible' || style.opacity === '0' || el.closest('[hidden]')) continue;
+        const tag = el.matches('[role="button"]') ? 'button' : el.localName;
+        const label = [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText?.slice(0,80)].filter(Boolean);
+        const hook = [el.id, el.getAttribute('data-testid'), ...el.classList].find(s => s && /^[a-zA-Z][\w-]{1,63}$/.test(s));
+        const toggle = tag === 'button' && !el.disabled && !el.closest('form,a') &&
+            label.some(s => /^(?:(?:enter|toggle|open|view|show|expand to)\s+)?(?:diagram\s+)?full[\s-]?screen(?:\s+(?:diagram|mode|view))?$/i.test(s.trim()));
+        const id = tag + '|' + (el.id || el.getAttribute('data-testid') || label[0] || hook || '');
+        let hash = 2166136261;
+        for (const c of id.slice(0,120)) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+        const number = seen.get(hash) || 0;
+        seen.set(hash, number+1);
+        out.push({x,y,width,height,tag,key:(hash>>>0).toString(16)+'-'+number,hook,toggle,
+            overflow: r.right > innerWidth+3 && document.documentElement.scrollWidth > innerWidth+3 &&
+                !el.closest('[aria-hidden="true"]') && !['svg','img'].includes(tag)});
+    }
+    return out;
+}
+
+function fullscreenState(x,y) {
+    const hit = document.elementFromPoint(x,y)?.closest('button,[role="button"]');
+    const rect = hit?.getBoundingClientRect();
+    const control = hit && [hit.innerText, hit.title, hit.getAttribute('aria-label')].some(s => s && /full[\s-]?screen/i.test(s));
+    const full = !!document.fullscreenElement || Array.from(document.querySelectorAll('body *')).some(el => {
+        const style = getComputedStyle(el);
+        if (style.position !== 'fixed' || style.visibility !== 'visible' || style.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return Math.abs(r.left) <= 5 && Math.abs(r.top) <= 5 && r.width >= innerWidth*.96 && r.height >= innerHeight*.96;
+    });
+    return {full, hit:!!control && !hit.closest('form,a') && !hit.disabled, rect:rect ? [rect.x,rect.y,rect.width,rect.height] : []};
 }
 
 capture().then(() => process.exit(0), () => process.exit(stage === 'browser' ? 41 : stage === 'app' ? 42 : 43));

@@ -17,15 +17,27 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
     public SandboxApproval? Prepare(string agent, string project, string suite, CodingState? draft, CancellationToken ct) =>
         Plan(agent, project, suite, draft, ct).Approval;
 
-    public Task<SandboxResult> ExecuteAsync(SandboxApproval approval, CodingState? draft, CancellationToken ct)
+    public async Task<SandboxResult> ExecuteAsync(SandboxApproval approval, CodingState? draft, CancellationToken ct)
     {
-        var (current, job, provider, settings) = Plan(approval.Agent, approval.Project, approval.Suite, draft, ct);
+        var (current, job, provider, settings, baseline) = Plan(approval.Agent, approval.Project, approval.Suite, draft, ct);
         if (current != approval)
             throw new InvalidOperationException("Project, test command or sandbox policy changed. Request fresh approval.");
-        return sandbox.RunAsync(provider, settings, job, approval, ct);
+        var result = await sandbox.RunAsync(provider, settings, job, approval, ct);
+        if (result.Code != 0 || baseline == null) return result;
+        // Never expose the pre-edit files to the edited application or reuse its running processes.
+        try
+        {
+            var before = await sandbox.RunAsync(provider, settings, baseline, approval, ct);
+            return result with { Before = before };
+        }
+        catch (InvalidOperationException) when (!ct.IsCancellationRequested)
+        {
+            // Preserve the actual screenshot when the original app cannot launch.
+            return result;
+        }
     }
 
-    private (SandboxApproval? Approval, SandboxJob Job, ISandboxProvider Provider, SandboxSettings Settings)
+    private (SandboxApproval? Approval, SandboxJob Job, ISandboxProvider Provider, SandboxSettings Settings, SandboxJob? Baseline)
         Plan(string agent, string project, string suite, CodingState? draft, CancellationToken ct)
     {
         var visual = suite == "visual" ? draft : null;
@@ -58,13 +70,17 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         {
             if (draft.Input.Multi || draft.Input.Project != project || draft.Disposition != "proposed" || draft.Applied)
                 throw new InvalidOperationException("Select an unmerged proposal for this project.");
-            CodingReviewer.Inspect(root, draft, ct);
             foreach (var change in draft.Changes)
             {
                 if (Excluded(change.Path)) throw new InvalidOperationException("This draft includes a sandbox-excluded file.");
                 files.TryGetValue(change.Path, out var source);
                 if ((source == null ? null : SourceFiles.Hash(source)) != change.Hash)
-                    throw new InvalidOperationException("The draft is stale. Retry the edit.");
+                    throw new InvalidOperationException($"{change.Path} changed. Request fresh approval.");
+            }
+            CodingReviewer.Inspect(root, draft, ct);
+            foreach (var change in draft.Changes)
+            {
+                files.TryGetValue(change.Path, out var source);
                 if (source != null) bytes -= Encoding.UTF8.GetByteCount(source);
                 if (change.Delete) files.Remove(change.Path);
                 else
@@ -79,6 +95,7 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         }
 
         VisualTarget? browser = null;
+        SandboxJob? baseline = null;
         if (visual != null)
         {
             foreach (var change in visual.Changes)
@@ -88,6 +105,8 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
                     throw new InvalidOperationException("The visual change is stale or excluded from the sandbox. Review the files again.");
             }
             browser = VisualChecks.Resolve(files, visual);
+            var original = browser;
+            var sourceFiles = files;
             var image = policy.Settings.Image;
             if (image == VisualBrowser.ImageName && browser.App == "dotnet")
             {
@@ -95,11 +114,31 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
                     throw new InvalidOperationException("For a full ASP.NET app, set a local browser image under Visual checks in Overview. It needs the .NET SDK, cached packages, Chromium and Node.js. Your test toolchain can stay unchanged.");
                 (browser, files) = DiagramPreview.Create(browser, files, host?.WebRootFileProvider);
             }
+            browser = VisualChecks.Inspection(browser, visual, files);
+            if (browser.Compare)
+            {
+                var previous = Previous(sourceFiles, visual);
+                if (previous != null && browser.App == "diagram")
+                {
+                    try { previous = DiagramPreview.Create(original, previous, host?.WebRootFileProvider).Item2; }
+                    catch (InvalidOperationException) { previous = null; }
+                    catch (KeyNotFoundException) { previous = null; }
+                }
+                if (previous == null) browser = browser with { Compare = false };
+                else
+                {
+                    var routes = browser.Routes.Where(r => !browser.IsNew(r)).ToArray();
+                    var prior = browser with { Route = routes[0], ExtraRoutes = string.Join(',', routes.Skip(1)),
+                        Fullscreen = false, Responsive = browser.Responsive && routes[0] == browser.Route };
+                    previous.Add(VisualBrowser.DriverPath, VisualBrowser.Driver.Value);
+                    baseline = new(previous, [VisualBrowser.Command(prior)]) { Browser = browser };
+                }
+            }
         }
         string[][] commands = browser == null ? Commands(files, suite).ToArray() : [VisualBrowser.Command(browser)];
         if (commands.Length > 64) throw new InvalidOperationException("Too many test projects. Choose a smaller project.");
         var job = new SandboxJob(files, commands) { Browser = browser };
-        if (commands.Length == 0) return (null, job, provider, policy.Settings);
+        if (commands.Length == 0) return (null, job, provider, policy.Settings, null);
         var description = string.Join(" && ", commands.Select(parts => string.Join(' ', parts.Select(p =>
             p.Any(c => char.IsWhiteSpace(c) || !char.IsAsciiLetterOrDigit(c) && !"./:_-".Contains(c)) ? JsonSerializer.Serialize(p) : p))));
         var fileCount = files.Count;
@@ -107,20 +146,49 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         {
             files.Add(VisualBrowser.DriverPath, VisualBrowser.Driver.Value);
             var page = browser.App == "diagram" ? "Mermaid component · sample diagram" : $"{browser.App} · {browser.Directory}{browser.Entry}";
-            description = $"{page} → {browser.Route} · {browser.Width}×{browser.Height}";
+            description = $"{page} → {string.Join(", ", browser.Routes)} · {browser.Width}×{browser.Height}" +
+                (browser.Responsive ? " + alternate viewport" : "") + (browser.Fullscreen ? " · Fullscreen & Escape" : "") +
+                (browser.Omitted > 0 ? $" · {browser.Omitted} more pages outside this check" : "");
         }
         // Bind the approval to the actual filtered inputs, argument boundaries and provider settings.
         var fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
         {
             policy, commands, files = files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
         }));
+        if (baseline != null)
+            fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
+            {
+                fingerprint, baseline.Commands, files = baseline.Files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
+            }));
         var approval = new SandboxApproval(agent, project, suite, description, fingerprint, provider.Name,
             policy.Settings.Image, policy.Revision, fileCount)
         {
             Browser = browser,
             PrepareBrowser = browser != null && provider is MicrosandboxProvider && policy.Settings.Image == VisualBrowser.ImageName
         };
-        return (approval, job, provider, policy.Settings);
+        return (approval, job, provider, policy.Settings, baseline);
+    }
+
+    private static SortedDictionary<string,string>? Previous(SortedDictionary<string,string> current, CodingState state)
+    {
+        var files = new SortedDictionary<string,string>(current, StringComparer.Ordinal);
+        foreach (var change in state.Changes)
+        {
+            if (change.Hash == null) { files.Remove(change.Path); continue; }
+            string source;
+            if (change.Delete) source = change.Edits.Single().Search;
+            else
+            {
+                if (change.Undo == null) return null;
+                source = files[change.Path];
+                foreach (var range in change.Undo.Reverse())
+                    source = source.Remove(range.Offset, range.Length).Insert(range.Offset, range.Original);
+            }
+            if (SourceFiles.Hash(source) != change.Hash) return null;
+            files[change.Path] = source;
+        }
+        if (files.Count > 5000 || files.Values.Sum(v => (long)Encoding.UTF8.GetByteCount(v)) > 32 * 1024 * 1024) return null;
+        return files;
     }
 
     private static bool Excluded(string relative) =>

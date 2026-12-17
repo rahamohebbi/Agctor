@@ -65,7 +65,7 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
         run.DueAt = DateTimeOffset.UtcNow;
         run.State = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
         var failed = run.Status == "failed" ||
-            (role is "VisualCheck" or "VisualReview" && state.Visual?.Status is "failed" or "unavailable");
+            (role is "VisualCheck" or "VisualReview" or "BrowserCapture" or "VisualInspect" && state.Visual?.Status is "failed" or "unavailable" or "conflict");
         await workspace.Store.SaveAsync(lease, mailbox, run.Status, summary, ct,
             new(mailbox, run.Coordinator, role, exchange, Operation: role, Outcome: failed ? "failed" : "completed"));
     }

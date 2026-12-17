@@ -23,6 +23,8 @@ public sealed record SandboxJob(IReadOnlyDictionary<string, string> Files, strin
 public sealed record SandboxResult(int Code, string Output)
 {
     public byte[]? Screenshot { get; init; }
+    public BrowserFrame[]? Frames { get; init; }
+    internal SandboxResult? Before { get; init; }
 }
 public sealed record SandboxSettings(string Provider = "off", string Image = "python:3.12-slim",
     int Cpus = 2, int MemoryMiB = 2048, int TimeoutSeconds = 120, bool Tester = true, bool Reviewer = false)

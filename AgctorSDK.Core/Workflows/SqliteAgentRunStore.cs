@@ -280,7 +280,7 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         using var tx = db.BeginTransaction();
         var run = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
         // Stopping a post-edit browser check leaves the underlying proposal/merge intact.
-        var stoppedCheck = run.Workflow == "coding" && run.Phase is "VisualCheck" or "VisualReview"
+        var stoppedCheck = run.Workflow == "coding" && run.Phase is "VisualCheck" or "VisualReview" or "BrowserCapture" or "VisualInspect"
             && run.Status is "cancelled" or "failed";
         if ((!stoppedCheck && run.Status != "completed") || run.Revision != revision)
             throw new InvalidOperationException("This proposal has changed. Refresh the conversation.");

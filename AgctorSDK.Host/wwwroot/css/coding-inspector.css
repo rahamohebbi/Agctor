@@ -1,0 +1,77 @@
+/* Visual changes use the coding workspace's theme, including in the top layer. */
+.vi-gallery,.vi-strip { display:flex; gap:10px; overflow-x:auto; padding:4px 2px 9px }
+.vi-thumb { flex:0 0 165px; display:grid; text-align:left; gap:5px; position:relative; padding:6px 6px 8px; background:var(--paper); color:var(--ink); border-radius:10px; border:1px solid var(--border); font:500 12px/1.35 system-ui }
+.vi-thumb img { width:100%; height:94px; object-fit:contain; background:var(--soft); border-radius:6px }
+.vi-thumb>span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; padding-inline:4px; max-width:150px }
+.vi-thumb b { position:absolute; top:9px; right:9px; font-size:10px; font-weight:600; background:#272547e8; padding:3px 6px; border-radius:5px; color:white }
+.vi-thumb:is(:hover,[aria-current=true]) { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) }
+.vi-verdict { color:var(--muted); font-size:11px; font-weight:600; white-space:nowrap }
+.vi-verdict[data-status=passed] { color:var(--green) }
+.vi-verdict[data-status=failed] { color:var(--red) }
+.vi-dialog { margin:0; padding:0; position:fixed; inset:0; width:100vw; max-width:none; height:100dvh; max-height:none; color:var(--ink); background:var(--paper); border:0; overflow:hidden; font:13px/1.5 system-ui }
+.vi-dialog[open] { display:flex; flex-direction:column }
+.vi-dialog header,.vi-toolbar,.vi-tabs,.vi-test,.vi-status,.vi-share { display:flex; align-items:center; gap:8px }
+.vi-dialog header,.vi-toolbar { padding:9px 18px; border-bottom:1px solid var(--border) }
+.vi-dialog header b { font-size:16px; letter-spacing:-.03em; white-space:nowrap }
+.vi-route { flex:1; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--muted); padding-left:8px }
+.vi-toolbar { flex-wrap:wrap; gap:5px }
+.vi-tabs { margin-right:auto; background:var(--soft); gap:2px; border-radius:9px; padding:3px; overflow-x:auto }
+.vi-action,.vi-row { background:transparent; color:var(--ink); border-radius:7px; padding:7px 11px; font:550 12px/1.4 system-ui; white-space:nowrap; border:0 }
+.vi-action:hover:not(:disabled),.vi-row:hover { background:var(--soft) }
+.vi-action[aria-pressed=true],.vi-row[aria-pressed=true] { background:var(--tint); color:var(--accent) }
+.vi-tabs .vi-action[aria-pressed=true] { background:var(--paper); box-shadow:0 1px 4px #18213a1a }
+.vi-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,21%); flex:1; min-height:0 }
+.vi-stage { display:flex; flex-direction:column; min-height:0; background:radial-gradient(circle,color-mix(in srgb,var(--muted) 13%,transparent) 1px,transparent 1px) 0 0 / 16px 16px,var(--soft); overflow:hidden }
+.vi-scroll { flex:1; min-height:0; overflow:auto; display:flex; touch-action:none; overscroll-behavior:contain; user-select:none; cursor:crosshair }
+.vi-scroll:active { cursor:grabbing }
+.vi-views { display:flex; gap:12px; flex:none; margin:auto; padding:16px; --split:50% }
+.vi-panel { width:var(--w); min-width:0 }
+.vi-panel small { display:block; color:var(--muted); margin-bottom:6px; font-weight:550 }
+.vi-layer { position:relative; background:var(--paper); box-shadow:0 0 0 1px var(--border),0 6px 22px #1b203111 }
+.vi-layer>img,.vi-layer>canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+.vi-reveal { clip-path:inset(0 calc(100% - var(--split)) 0 0) }
+.vi-line { position:absolute; left:var(--split); inset-block:0; width:2px; background:var(--accent); box-shadow:0 0 0 1px white }
+.vi-slider { align-self:center; accent-color:var(--accent); width:min(410px,75%); margin:8px 0 }
+.vi-message { text-align:center; font-size:12px; color:var(--muted); margin:6px 12px 12px }
+.vi-dialog aside { padding:20px 16px; overflow:auto; border-left:1px solid var(--border); overflow-wrap:anywhere }
+.vi-dialog aside h3 { margin:20px 0 8px; font:600 11px/1.5 system-ui; letter-spacing:.08em; text-transform:uppercase; color:var(--muted) }
+.vi-dialog aside p { margin:10px 0; color:var(--muted) }
+.vi-status,.vi-test { justify-content:space-between }
+.vi-status b { font-size:15px }
+.vi-test { padding:8px 0; border-top:1px solid var(--border); font-size:12px }
+.vi-share { font-size:12px; color:var(--muted); cursor:pointer; margin-top:10px }
+.vi-share input { accent-color:var(--accent) }
+.vi-action.vi-refine { background:var(--ui-brand,#5347db); color:white; width:100%; margin-top:15px; padding:10px }
+.vi-action.vi-refine:hover:not(:disabled) { background:#4032bf }
+.vi-row,.vi-mark { --mark:#2961db }
+.vi-row { display:flex; align-items:center; gap:8px; width:100%; padding:8px; text-align:left; white-space:normal }
+.vi-row small { margin-left:auto; color:var(--muted); font-weight:450 }
+.vi-dialog [data-kind=added] { --mark:#07835e }
+.vi-dialog [data-kind=removed] { --mark:#cb2349 }
+.vi-mark[data-kind=removed] { border-style:dashed }
+.vi-dialog [data-kind=fix] { --mark:#8442cc }
+.vi-dialog [data-kind=issue] { --mark:#c95a00 }
+.vi-mark { position:absolute; border:2px solid var(--mark); background:color-mix(in srgb,var(--mark) 7%,transparent); box-shadow:0 0 0 1px #fffe; padding:0; border-radius:6px; min-height:0 }
+.vi-mark:hover,.vi-picked { background:color-mix(in srgb,var(--mark) 19%,transparent); box-shadow:0 0 0 2px white,0 0 0 4px var(--mark); z-index:2 }
+.vi-row>span,.vi-mark>span { display:grid; place-items:center; border-radius:50%; width:20px; height:20px; flex:none; background:var(--mark); color:#fff; font:650 11px/1 system-ui }
+.vi-mark>span { position:absolute; top:-11px; left:-11px; box-shadow:0 0 0 2px white }
+.vi-strip { flex:none; border-top:1px solid var(--border); padding:10px 18px }
+.vi-strip .vi-thumb { grid-template-columns:76px minmax(0,1fr); flex-basis:202px; align-items:center; gap:0 4px; padding:6px }
+.vi-strip .vi-thumb img { grid-row:span 2; height:47px }
+.vi-strip .vi-thumb b { display:none }
+@media(max-width:800px) {
+    .vi-body { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) minmax(120px,32%) }
+    .vi-dialog aside { border-left:0; border-top:1px solid var(--border); padding:10px 14px }
+    .vi-toolbar,.vi-dialog header { padding:6px 10px }
+    .vi-action { padding:6px 8px }
+    .vi-tabs { max-width:100% }
+    .vi-strip { padding:6px 10px }
+    .vi-message { margin:3px 8px; font-size:11px }
+}
+@media(max-width:560px) {
+    .vi-route { font-size:11px; padding:0 }
+    .vi-dialog header b { font-size:13px }
+    .vi-tabs { flex-basis:100% }
+    .vi-tabs .vi-action { flex:1; font-size:11px; padding:6px }
+    .vi-toolbar>.vi-action:first-of-type { margin-right:auto }
+}

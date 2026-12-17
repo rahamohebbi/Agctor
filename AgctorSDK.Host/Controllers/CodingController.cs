@@ -266,7 +266,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         var run = await workspace.Store.GetAsync(id, ct);
         if (run?.Workflow != "coding") return NotFound();
         var state = CodingState.Read(run);
-        if (state.Visual?.Screenshot != capture || run.WorkspaceId != CodingFlow.Key(workspace.Project(state.Input.Project)))
+        if (state.Visual is not { } check ||
+            check.Screenshot != capture && !check.Frames.Any(f => f.Capture == capture || f.Before == capture) ||
+            run.WorkspaceId != CodingFlow.Key(workspace.Project(state.Input.Project)))
             return NotFound();
         var bytes = workspace.Screenshots.Read(id, capture);
         return bytes == null ? NotFound() : Ok(new { jpeg = bytes });

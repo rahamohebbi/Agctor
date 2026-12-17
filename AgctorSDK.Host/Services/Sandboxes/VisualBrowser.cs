@@ -6,10 +6,28 @@ using SixLabors.ImageSharp.PixelFormats;
 
 namespace AgctorSDK.Host.Services.Sandboxes;
 
-public sealed record VisualTarget(string App, string Directory, string Entry, string Route, int Width, int Height);
+public sealed record VisualTarget(string App, string Directory, string Entry, string Route, int Width, int Height)
+{
+    // Scalar fields preserve value equality across approval serialization. Commas are forbidden in routes.
+    public bool Inspect { get; init; }
+    public string ExtraRoutes { get; init; } = "";
+    public string NewRoutes { get; init; } = "";
+    public int Omitted { get; init; }
+    public bool Compare { get; init; }
+    public bool Fullscreen { get; init; }
+    public bool Responsive { get; init; }
+    internal string[] Routes => [Route, .. ExtraRoutes.Split(',', StringSplitOptions.RemoveEmptyEntries)];
+    internal bool IsNew(string route) => NewRoutes.Split(',').Contains(route);
+    internal VisualTarget Alternate() => Width == 390 ? this with { Width = 1280, Height = 800 } : this with { Width = 390, Height = 844 };
+}
+
+public sealed record BrowserBox(int X, int Y, int Width, int Height, string Tag, string Key, string? Hook = null,
+    bool Overflow = false, bool Toggle = false);
+public sealed record BrowserFrame(string Route, string Step, byte[] Jpeg, BrowserBox[] Boxes, bool? Success = null);
 
 internal static class VisualBrowser
 {
+    internal const int OutputLimit = 8_000_000;
     internal const string ImageName = "mcr.microsoft.com/playwright:v1.66.0-noble";
     internal const string DriverPath = ".agctor-visual.cjs";
     internal static readonly Lazy<string> Driver = new(() =>
@@ -35,6 +53,18 @@ internal static class VisualBrowser
         const string prefix = "AGCTOR_SCREEN:";
         if (code != 0) return new(code, Failure(code));
         var frame = output.Trim();
+        const string gallery = "AGCTOR_GALLERY:";
+        if (frame.StartsWith(gallery, StringComparison.Ordinal) && frame.Length <= OutputLimit)
+        {
+            try
+            {
+                var frames = JsonSerializer.Deserialize<BrowserFrame[]>(frame.AsSpan(gallery.Length), JsonSerializerOptions.Web);
+                if (frames is { Length: > 0 and <= 9 } && frames.All(f => f is { Boxes.Length: <= 160, Jpeg.Length: > 0 and <= 2_097_152 }))
+                    return new(0, "") { Frames = frames, Screenshot = frames[0].Jpeg };
+            }
+            catch (JsonException) { }
+            return new(43, Failure(43));
+        }
         if (frame.StartsWith(prefix, StringComparison.Ordinal) && frame.Length <= 2_800_020)
         {
             try { return new(0, "") { Screenshot = Convert.FromBase64String(frame[prefix.Length..]) }; }

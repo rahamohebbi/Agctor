@@ -16,7 +16,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
     // A cold visual run can take ten minutes to cache the image before the
     // separately bounded offline VM starts. The worker keeps renewing the lease.
     private static TimeSpan TurnTimeout(AgentRun run) =>
-        TimeSpan.FromMinutes(run.Phase == "VisualCheck" && run.Reply?.Choice == "capture" ? 15 : 6);
+        TimeSpan.FromMinutes(run.Phase == "BrowserCapture" ? 20 : 6);
 
     private sealed class TechLead(InMemoryActorRuntime runtime, CodingFlow flow) : BaseActor(LeadId, "Tech Lead")
     {

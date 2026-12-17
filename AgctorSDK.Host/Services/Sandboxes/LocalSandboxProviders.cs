@@ -195,7 +195,7 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
             try { process.Kill(entireProcessTree: true); }
             catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
         });
-        var stdout = Tail(process.StandardOutput, ct, screenshot ? 2_800_032 : 6000);
+        var stdout = Tail(process.StandardOutput, ct, screenshot ? VisualBrowser.OutputLimit + 1 : 6000);
         var stderr = Tail(process.StandardError, ct);
         IOException? inputError = null;
         try

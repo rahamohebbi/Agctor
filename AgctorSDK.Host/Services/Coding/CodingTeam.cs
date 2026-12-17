@@ -20,7 +20,9 @@ internal static class CodingTeam
         new("Coder", "Edits files", ["Code", "Apply", "Revert"], work => work.Code()),
         new("Reviewer", "Reviews code", ["Critique", "CheckDraft", "Inspect", "Review", "Ignore"], work => work.Review()),
         new("Tester", "Runs approved tests", ["Verify"], work => work.Test()),
-        new("Visual QA", "Runs the UI and captures evidence", ["VisualCheck"], work => work.CheckVisual())
+        new("Visual QA", "Scopes checks and requests sandbox approval", ["VisualCheck"], work => work.CheckVisual()),
+        new("Browser Agent", "Captures pages and exercises approved controls", ["BrowserCapture"], work => work.CaptureVisual()),
+        new("Visual Inspector", "Compares screenshots and marks changes", ["VisualInspect"], work => work.InspectVisual())
     ];
 
     private static readonly Dictionary<string, CodingSpecialist> Routes =
@@ -179,6 +181,23 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         if (!await workspace.Store.RenewAsync(lease, TimeSpan.FromMinutes(1), ct))
             throw new OperationCanceledException();
         var revert = Run.Phase == "Revert";
+        if (!revert && state.Input.Mode != null && state.Disposition == "proposed")
+        {
+            try
+            {
+                if (CodingReviewer.Refresh(SourceRoot, state, ct).Length > 0)
+                {
+                    Run.Status = "completed";
+                    return "Refreshed the draft against newer files. Review and merge again. No files were written.";
+                }
+            }
+            catch (DraftConflictException e)
+            {
+                state.Visual = null;
+                Run.Status = "completed";
+                return e.Message + " Resolve the conflict or retry this message.";
+            }
+        }
         editor.Write(Run, root, state, revert);
         state.Applied = !revert;
         if (state.Input.Mode != null)
@@ -211,7 +230,8 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         }
         if (Run.Phase == "Inspect")
         {
-            var report = CodingReviewer.Inspect(SourceRoot, state, ct);
+            var report = CodingReviewer.Refresh(SourceRoot, state, ct).Length > 0
+                ? state.Review! : CodingReviewer.Inspect(SourceRoot, state, ct);
             state.Review = report;
             if (state.Input.Mode != null)
             {

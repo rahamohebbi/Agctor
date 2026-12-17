@@ -96,7 +96,7 @@
 .cc-visual summary span { margin-left:auto; color:var(--muted); font-weight:450; font-size:12px }
 .cc-visual strong { color:var(--accent); font-size:12px; font-weight:580; border-radius:6px; padding:2px 8px; background:var(--tint); text-transform:capitalize }
 .cc-visual[data-status=passed] strong { color:var(--green); background:color-mix(in srgb,var(--green) 10%,transparent) }
-.cc-visual[data-status=failed] strong { color:var(--red); background:color-mix(in srgb,var(--red) 10%,transparent) }
+.cc-visual:is([data-status=failed],[data-status=conflict]) strong { color:var(--red); background:color-mix(in srgb,var(--red) 10%,transparent) }
 .cc-visual small { display:block; margin-top:10px; color:var(--muted); font-size:12px }
 .cc-visual p { margin:7px 0 }
 .cc-visual a { color:var(--accent); font-weight:550 }

@@ -6,6 +6,8 @@
     const phases = {
         Vision: ['Vision', 'Reading attached images'],
         VisualCheck: ['Visual QA', 'Preparing the visual check'],
+        BrowserCapture: ['Browser Agent', 'Capturing approved sandbox views'],
+        VisualInspect: ['Visual Inspector', 'Locating visual changes'],
         VisualReview: ['Vision', 'Comparing the screenshot with your request'],
         Discuss: ['Discussion', 'Reading project context'],
         Ignore: ['Reviewer', 'Closing proposal'],
@@ -107,7 +109,7 @@
                 previous.text = 'Drafted ' + (++previous.files) + ' files for review.';
                 continue;
             }
-            const text = retry ? 'Requested a correction.' : failed ? 'Could not complete this step.' :
+            const text = retry ? 'Requested a correction.' : failed && !['VisualCheck','VisualReview','BrowserCapture','VisualInspect'].includes(role) ? 'Could not complete this step.' :
                 event.message.length > 200 ? event.message.slice(0, 197) + '…' : event.message;
             steps.push({ role, text, ms, failed, files: role === 'Code' && !retry && !failed ? 1 : 0 });
         }
@@ -520,22 +522,50 @@
     }
     function visualResult(run) {
         const check = run.state.visual;
-        const interrupted = ['failed', 'cancelled'].includes(run.status) && ['VisualReview', 'VisualCheck'].includes(run.phase);
-        const status = interrupted ? 'stopped' : check.status;
+        const interrupted = ['failed', 'cancelled'].includes(run.status) && ['VisualReview', 'VisualCheck', 'BrowserCapture', 'VisualInspect'].includes(run.phase);
+        // Older saved checks reported source drift as a sandbox configuration error.
+        const expired = check.status === 'unavailable' &&
+            /changed during drafting|draft is stale|request fresh approval/i.test(check.detail);
+        const status = interrupted ? 'stopped' : expired ? 'outdated' : check.status;
         const card = make('details', '', 'cc-visual');
         card.dataset.status = status;
         const summary = make('summary', 'Visual QA');
         summary.append(make('strong', status), make('span', check.screenshot ? 'View screenshot' : check.draft ? 'Draft' : 'Saved files'));
         card.append(summary);
         if (check.approval) card.append(make('small', check.approval.command + ' · ' + check.approval.provider));
-        if (status !== 'ready') card.append(make('p', interrupted ? 'The check stopped before verification.' : check.detail));
+        if (check.refreshedFiles?.length)
+            card.append(make('small', 'Draft refreshed against newer files · ' + check.refreshedFiles.join(', ')));
+        if (status === 'outdated') {
+            card.append(make('p', check.draft
+                ? 'Files changed. Select Recheck UI to refresh the draft and request a new check.'
+                : 'Check inputs changed. Select Recheck UI for a new approval.'));
+        } else if (status !== 'ready') card.append(make('p', interrupted ? 'The check stopped before verification.' : check.detail));
+        if (status === 'conflict') {
+            const regenerate = button('Regenerate draft', () => retryMessage(run));
+            regenerate.classList.add('cc-decision');
+            regenerate.dataset.run = run.id;
+            card.append(make('p', 'Resolve the conflict and select Recheck UI, or regenerate from the current files.'), regenerate);
+        }
         if (status === 'unavailable') {
             const link = make('a', 'Visual check settings ↗');
             link.href = '/Dashboard#sandbox-visual';
             card.append(link);
         }
-        card.open = ['ready', 'unavailable', 'failed', 'inconclusive'].includes(status);
-        if (check.screenshot) {
+        card.open = ['ready', 'outdated', 'conflict', 'unavailable', 'failed', 'inconclusive'].includes(status);
+        if (check.frames?.length && window.codingInspector) {
+            card.open = false;
+            window.codingInspector({ card, summary, run, make, button, api, refine: (text, file) => {
+                if (busy || watching || el('messages').querySelector('.cc-edit-message')) return 'Finish the current turn before refining.';
+                if (!selection.projects.includes(check.approval.project)) return 'Reattach this project to the chat first.';
+                if (file && (!photos || photos.count >= 4)) return 'Remove a photo or use text only.';
+                const next = [goal.value.trim(), text].filter(Boolean).join('\n\n');
+                if (next.length > 4000) return 'Shorten the current message before adding this selection.';
+                prompt(next, 'edit');
+                if (file) photos.attach([file]);
+                goal.dispatchEvent(new Event('input', { bubbles: true }));
+                return '';
+            }, focus: () => goal.focus() });
+        } else if (check.screenshot) {
             const image = make('div', '', 'cc-snapshot');
             card.append(image);
             card.ontoggle = async () => {
@@ -669,15 +699,16 @@
             if (run.question.kind !== 'visual') decide('Cancel', 'cancel', {});
         }
         const editable = run.status === 'completed' ||
-            (run.isTerminal && ['VisualCheck', 'VisualReview'].includes(run.phase));
+            (run.isTerminal && ['VisualCheck', 'VisualReview', 'BrowserCapture', 'VisualInspect'].includes(run.phase));
         const visual = () => {
             if (home?.team?.some(member => member.name === 'Visual QA') &&
                 (scope.length === 1 || new Set(s.changes.map(change => change.path.split('/')[0])).size === 1))
                 decide(s.visual ? 'Recheck UI' : 'Check UI', 'changes', { choice: 'visual' });
         };
         if (editable && s.disposition === 'proposed') {
-            decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
-            if (run.id === head && scope.length === 1) {
+            const conflict = s.visual?.status === 'conflict';
+            if (!conflict) decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
+            if (!conflict && run.id === head && scope.length === 1) {
                 const test = button('Test draft', () => {
                     if (run.id !== head) return error('Choose the latest unmerged draft.');
                     if (goal.value.trim() || photos?.count) return error('Finish your current message before testing this draft.');
