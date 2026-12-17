@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
@@ -366,20 +367,25 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 call.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.CallTimeoutSeconds, 0.05, 600)));
                 try
                 {
-                    using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat", new
+                    body = await SceneVideoTrace.CheckSceneAsync(model, number, total, continuity,
+                        validationRepairs > 0, coverageReviewed, SendAsync);
+                    async Task<JsonElement> SendAsync()
                     {
-                        model, stream = false, think = false, keep_alive = "10m", format = schema,
-                        messages,
-                        // Chat-model defaults may discourage repetition, which is harmful for repeated JSON keys,
-                        // existing entity IDs and the same relationship on multiple characters.
-                        // Keep num_ctx fixed at 16384 (matching all other AGCTOR planners) so Ollama never kills
-                        // and cold-reloads llama-server between initial extraction and coverage/repair passes.
-                        options = new { temperature = validationRepairs == 0 ? 0.0 : 0.15, repeat_penalty = 1, presence_penalty = 0, frequency_penalty = 0,
-                            num_ctx = 16384, num_predict = 3000 }
-                    }, call.Token);
-                    if (!response.IsSuccessStatusCode)
-                        throw new HttpRequestException($"Ollama could not interpret this prompt (HTTP {(int)response.StatusCode}). Choose an installed chat model that supports structured output.", null, response.StatusCode);
-                    body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: call.Token);
+                        using var response = await http.PostAsJsonAsync(OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat", new
+                        {
+                            model, stream = false, think = false, keep_alive = "10m", format = schema,
+                            messages,
+                            // Chat-model defaults may discourage repetition, which is harmful for repeated JSON keys,
+                            // existing entity IDs and the same relationship on multiple characters.
+                            // Keep num_ctx fixed at 16384 (matching all other AGCTOR planners) so Ollama never kills
+                            // and cold-reloads llama-server between initial extraction and coverage/repair passes.
+                            options = new { temperature = validationRepairs == 0 ? 0.0 : 0.15, repeat_penalty = 1, presence_penalty = 0, frequency_penalty = 0,
+                                num_ctx = 16384, num_predict = 3000 }
+                        }, call.Token);
+                        if (!response.IsSuccessStatusCode)
+                            throw new HttpRequestException($"Ollama could not interpret this prompt (HTTP {(int)response.StatusCode}). Choose an installed chat model that supports structured output.", null, response.StatusCode);
+                        return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: call.Token);
+                    }
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new ScenePromptCallTimeoutException(); }
             }

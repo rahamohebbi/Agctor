@@ -50,7 +50,9 @@ public sealed record AgentQuestion(string Id, string Kind, string Prompt, IReadO
 public sealed record AgentReply(string QuestionId, string? Choice, string? Text);
 public sealed record AgentMessageRoute(string From, string To, string Phase, string ExchangeId,
     string FromKind = "agent", string ToKind = "agent", string? FromDetail = null, string? ToDetail = null,
-    string? Operation = null, string? Outcome = null, long? DurationMs = null);
+    string? Operation = null, string? Outcome = null, long? DurationMs = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Brief = null);
 public sealed record AgentGraphNode(string Id, string Kind, string? Detail);
 public sealed record AgentGraphEdge(string From, string To, string? Operation, string? Outcome, long Count, DateTimeOffset LastAt);
 public sealed record AgentActiveCall(string ExchangeId, string From, string To, string Operation, DateTimeOffset StartedAt, DateTimeOffset ConfirmedUntil, string FromKind, string ToKind);

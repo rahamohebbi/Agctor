@@ -101,8 +101,13 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         run.Status = "running"; run.DueAt = DateTimeOffset.UtcNow;
         var polling = run.Reply == null && run.Phase == "poll";
         var dispatchedPhase = run.Phase; var exchangeId = Guid.NewGuid().ToString("N");
+        var index = dispatchedPhase == "plan-review" ? state.ReviewIndex : state.Current;
+        var slotAtDispatch = state.Input != null && index >= 0 && index < state.Clips.Count
+            ? ClipFilmSlot(state, index) : null;
+        var operation = DescribeStep(dispatchedPhase);
         await runs.ActivityAsync(lease, "Director", $"Routing to {role}: {DescribeStep(run.Phase)}", ct,
-            role == "Director" ? null : new("Director", role, dispatchedPhase, exchangeId, Operation: DescribeStep(run.Phase), Outcome: "started"));
+            role == "Director" ? null : new("Director", role, dispatchedPhase, exchangeId, Operation: operation, Outcome: "started",
+                Brief: SceneExchangeBrief.Request(dispatchedPhase, slotAtDispatch, state, run.Reply != null, operation)));
         string summary;
         try
         {
@@ -245,7 +250,9 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
         run.State = JsonSerializer.SerializeToElement(state);
         await runs.SaveAsync(lease, role, polling && run.Status == "running" ? "observation" : run.Status,
-            run.Status == "waiting" ? run.Question?.Prompt ?? summary : summary, ct, role == "Director" ? null : new(role, "Director", dispatchedPhase, exchangeId));
+            run.Status == "waiting" ? run.Question?.Prompt ?? summary : summary, ct, role == "Director" ? null :
+                new(role, "Director", dispatchedPhase, exchangeId,
+                    Brief: SceneExchangeBrief.Reply(dispatchedPhase, slotAtDispatch, index, state, run)));
     }
 
     private const string RetryCheckLabel = "Retry failed check · keep checked sections";

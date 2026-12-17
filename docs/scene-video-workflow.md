@@ -225,6 +225,10 @@ Narration verification (2026-11-08): 69 AGCTOR workflow/API/audio-engineer tests
 
 ### Live agent activity graph
 
+During plan review, an individual run GET includes the serving host’s `sceneCheckTiming` metadata. The window, per-call budget and checkpoint ceiling use the runtime configuration. These values are computed on read and do not rewrite older runs. A waiting question still requires an explicit reply.
+
+An optional `route.brief` describes one side of an exchange. The Director records the task at dispatch and the Planner reports progress for that same shot. A scene interpretation request identifies the section and pass. Its response reports counts from the structured proposal before validation. The summary uses fixed labels and numbers only. No additional inference is required. If an exchange lacks a summary, the existing event message remains available.
+
 Cynelo's sequence status card opens **Agent activity**, a read-only modal. AGCTOR records explicit sender, recipient, phase and exchange IDs on workflow request/report events. Human questions and answers also have directions. Routes are stored transactionally in an additive SQLite table; older events remain readable with no guessed arrows. Exchange IDs are independent of work-lease credentials. All poll requests/reports are recorded, while the ordinary status view suppresses repetitive observations.
 
 The modal draws the **same conversation flow** as Agctor Edit flow (Your idea → Director ↔ Audio Engineer → Finished video), animates newly received messages on those nodes/edges, and keeps the latest 100 events readable. It polls the existing authorized, cursor-paginated event API about once a second while open, reusing Cynelo's single serial refresh loop. Opening or reconnecting does not replay old history as live traffic. Pausing animation and reduced-motion settings preserve message updates. Closing the modal neither cancels the run nor changes approvals. Project changes clear the graph; connection failures and delayed updates are visible.

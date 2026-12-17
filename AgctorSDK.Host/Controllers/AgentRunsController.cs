@@ -1,9 +1,11 @@
 using System.Text.Json;
 using AgctorSDK.Core.Workflows;
+using AgctorSDK.Host.Services;
 using AgctorSDK.Host.Services.Scenarios;
 using AgctorSDK.Host.Services.Stage3DWorkflow;
 using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace AgctorSDK.Host.Controllers;
 
@@ -15,7 +17,9 @@ public sealed class AgentRunsController(
     ISceneVideoStoryGateway stories,
     IScenarioCatalog catalog,
     SceneStage3DScenario? stage3dScenario = null,
-    IGraphBridge? graphBridge = null) : ControllerBase
+    IGraphBridge? graphBridge = null,
+    IOptionsMonitor<SceneVideoOptions>? videoOptions = null,
+    IOptions<ScenePromptRuntimeOptions>? promptOptions = null) : ControllerBase
 {
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
     public sealed record ReplyRequest(long Revision, string QuestionId, string? Choice, string? Text);
@@ -74,7 +78,26 @@ public sealed class AgentRunsController(
     [HttpGet("api/agent-runs/stories")]
     public Task<IActionResult> Stories(CancellationToken ct) => Guard(async () => Ok(await stories.ListAsync(ct)));
     [HttpGet("api/agent-runs/{id}")]
-    public async Task<IActionResult> Get(string id, CancellationToken ct) => await runs.GetAsync(id, ct) is { } run ? Ok(run) : NotFound();
+    public async Task<IActionResult> Get(string id, CancellationToken ct)
+    {
+        if (await runs.GetAsync(id, ct) is not { } run) return NotFound();
+        if (run.ScenarioId != "scene-video-chain" || run.Phase != "plan-review" || run.IsTerminal)
+            return Ok(run);
+
+        // Advertise this host's capability even for a pause saved by an older worker.
+        // Never stamp the durable run or imply that the previous attempt used this timer.
+        var options = videoOptions?.CurrentValue ?? new SceneVideoOptions();
+        var limits = ScenePlanDeadline.Budgets(options.PlanCheckTimeoutSeconds, promptOptions?.Value ?? new());
+        var view = JsonSerializer.SerializeToNode(run, WebJson)!.AsObject();
+        view["sceneCheckTiming"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["adaptive"] = options.WorkerEnabled,
+            ["windowSeconds"] = limits.Window,
+            ["callSeconds"] = limits.Call,
+            ["checkpointLimitSeconds"] = limits.Ceiling
+        };
+        return Ok(view);
+    }
     [HttpGet("api/agent-runs/{id}/events")]
     public async Task<IActionResult> Events(string id, [FromQuery] long after, CancellationToken ct) =>
         await runs.GetAsync(id, ct) == null ? NotFound() : Ok(await runs.EventsAsync(id, Math.Max(0, after), ct));

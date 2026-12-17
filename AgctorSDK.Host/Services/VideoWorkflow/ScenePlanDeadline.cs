@@ -16,18 +16,24 @@ internal sealed class ScenePlanDeadline : IDisposable
     private long milestone;
     private TimeSpan expires;
 
+    internal static (double Window, double Ceiling, double Call) Budgets(double seconds, ScenePromptRuntimeOptions limits)
+    {
+        var ceiling = Math.Clamp(double.IsFinite(limits.TotalTimeoutSeconds) ? limits.TotalTimeoutSeconds : 900, 1, 540);
+        var call = Math.Clamp(double.IsFinite(limits.CallTimeoutSeconds) ? limits.CallTimeoutSeconds : 180, .05, 600);
+        return (Math.Clamp(double.IsFinite(seconds) ? seconds : 420, .05, ceiling), ceiling, call);
+    }
+
     internal ScenePlanDeadline(double seconds, ScenePromptRuntimeOptions limits, ScenePromptCheckpoint? saved,
         TimeProvider clock, CancellationToken cancellation)
     {
         this.clock = clock;
         start = clock.GetTimestamp();
-        var total = double.IsFinite(limits.TotalTimeoutSeconds) ? limits.TotalTimeoutSeconds : 900;
-        var call = double.IsFinite(limits.CallTimeoutSeconds) ? limits.CallTimeoutSeconds : 180;
-        ceiling = TimeSpan.FromSeconds(Math.Clamp(total, 1, 540));
-        window = TimeSpan.FromSeconds(Math.Clamp(double.IsFinite(seconds) ? seconds : 420, .05, ceiling.TotalSeconds));
+        var budgets = Budgets(seconds, limits);
+        ceiling = TimeSpan.FromSeconds(budgets.Ceiling);
+        window = TimeSpan.FromSeconds(budgets.Window);
         // Leave room for one more inference and a short queue wait. A small custom
         // budget must still allow work in the first half of a turn.
-        reserve = TimeSpan.FromSeconds(Math.Min(ceiling.TotalSeconds / 2, Math.Max(.05, call) + 15));
+        reserve = TimeSpan.FromSeconds(Math.Min(ceiling.TotalSeconds / 2, budgets.Call + 15));
         milestone = Position(saved);
         expires = window;
         timer = new CancellationTokenSource(window, clock);

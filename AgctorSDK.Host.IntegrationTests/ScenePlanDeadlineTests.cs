@@ -103,6 +103,7 @@ public sealed partial class SceneVideoWorkflowTests
     [InlineData(4, 8)] // Four sections checked after 362s. All five had taken 418s.
     [InlineData(5, 7)] // Fourth first pass at 358s. Four sections had taken 382s.
     [InlineData(6, 5)] // A renewed window allows the third first pass to finish at 424s.
+    [InlineData(8, 7)] // Clip 5 at 16:08. Save the first pass at 397s before coverage.
     [InlineData(7, 10)] // Only continuity remains at the handoff.
     public async Task AdaptiveDeadline_continues_long_shots_without_replaying_checked_work(int scenario, int handoff)
     {
@@ -114,6 +115,7 @@ public sealed partial class SceneVideoWorkflowTests
             4 => [179, 19, 17, 14, 46, 19, 49, 19, 44, 12, 104],
             5 => [71, 19, 74, 18, 75, 20, 81, 24, 78, 25, 91],
             6 => [125, 41, 100, 46, 112, 30, 67, 14, 45, 18, 81],
+            8 => [109, 19, 74, 18, 76, 20, 81, 25, 73, 21, 75],
             _ => [50, 20, 50, 20, 50, 20, 50, 20, 60, 20, 150]
         };
         int calls = 0;
@@ -161,7 +163,10 @@ public sealed partial class SceneVideoWorkflowTests
         Assert.Null(state.PlanCheckpoint);
         Assert.Null(state.PlanProblem);
         Assert.Null(run.Question);
-        Assert.Contains(await runs.EventsAsync(run.Id), e => e.Message.Contains("Scene check time extended"));
+        var events = await runs.EventsAsync(run.Id);
+        Assert.Contains(events, e => e.Message.Contains("Scene check time extended"));
+        Assert.Contains(events, e => e.Route?.Brief?.Contains("Section 4/5 · Check for missing") == true);
+        Assert.Contains(events, e => e.Route?.Brief?.Contains("checked · 1/") == true);
         run = await ActorTick(run.Id);
         Assert.Equal("review", run.Question?.Kind);
         Assert.Empty(renderer.Requests);

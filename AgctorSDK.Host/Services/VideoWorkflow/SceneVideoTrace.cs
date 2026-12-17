@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Workflows;
 
 namespace AgctorSDK.Host.Services.VideoWorkflow;
@@ -7,9 +8,11 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 /// <summary>Invocation-scoped diagnostics. No authoritative actor state, prompts, credentials or URLs.</summary>
 public static class SceneVideoTrace
 {
-    private sealed record Context(IAgentRunStore Store, AgentRunLease Lease, string Role, string Phase, ILogger Log);
+    private sealed record Context(IAgentRunStore Store, AgentRunLease Lease, string Role, string Phase, ILogger Log,
+        bool TracingSceneCall = false);
     private static readonly AsyncLocal<Context?> Current = new();
     public static bool IsActive => Current.Value != null;
+    internal static bool TracingSceneCall => Current.Value?.TracingSceneCall == true;
     public static string? CurrentRole => Current.Value?.Role;
     public static IDisposable Begin(IAgentRunStore store, AgentRunLease lease, string role, ILogger log)
     {
@@ -29,8 +32,28 @@ public static class SceneVideoTrace
         return new Scope(() => Current.Value = previous);
     }
     private sealed class Scope(Action close) : IDisposable { public void Dispose() => close(); }
+    // Own the exchange through the JSON read. The HTTP observer must not log
+    // another exchange for the same request, or consume a streaming response.
+    internal static async Task<JsonElement> CheckSceneAsync(string model, int part, int total,
+        bool continuity, bool repair, bool coverage, Func<Task<JsonElement>> send)
+    {
+        var context = Current.Value;
+        if (context == null) return await send();
+        var section = continuity ? "Continuity" : $"Section {part}/{total}";
+        var task = repair ? "Correct invalid scene details"
+            : continuity ? "Check relationships across the shot"
+            : coverage ? "Check for missing objects, places and changes"
+            : "Identify cast, places and actions";
+        return await InvokeAsync("Ollama · " + model, "llm", model, "Request model response", async () =>
+        {
+            Current.Value = context with { TracingSceneCall = true };
+            try { return await send(); }
+            finally { Current.Value = context; }
+        }, requestBrief: $"{section} · {task}", replyBrief: body => SceneExchangeBrief.ModelReply(section, body));
+    }
+
     public static async Task<T> InvokeAsync<T>(string target, string kind, string detail, string operation,
-        Func<Task<T>> action, Func<T,string>? outcome = null)
+        Func<Task<T>> action, Func<T,string>? outcome = null, string? requestBrief = null, Func<T,string?>? replyBrief = null)
     {
         var context = Current.Value;
         if (context == null) return await action();
@@ -41,13 +64,21 @@ public static class SceneVideoTrace
 
         var exchange = Guid.NewGuid().ToString("N"); var watch = Stopwatch.StartNew();
         await Write(context, operation, new(context.Role, target, context.Phase, exchange,
-            ToKind: kind, ToDetail: detail, Operation: operation, Outcome: "started"));
+            ToKind: kind, ToDetail: detail, Operation: operation, Outcome: "started", Brief: requestBrief));
         try {
             var result = await action();
             var status = outcome?.Invoke(result) ?? "completed";
+            string? brief = null;
+            try
+            {
+                brief = result is SceneWorkspace workspace
+                    ? $"Story memory · {workspace.Entities.Count} entities · {workspace.History.Count} facts"
+                    : replyBrief?.Invoke(result);
+            }
+            catch (Exception) { /* An optional summary cannot change an operation's result. */ }
             await Write(context, status == "completed" ? operation + " completed." : operation + " returned an error.",
                 new(target, context.Role, context.Phase, exchange, FromKind: kind, FromDetail: detail,
-                    Operation: operation, Outcome: status, DurationMs: watch.ElapsedMilliseconds));
+                    Operation: operation, Outcome: status, DurationMs: watch.ElapsedMilliseconds, Brief: brief));
             return result;
         } catch (Exception ex) {
             await Write(context, operation + (ex is OperationCanceledException ? " was interrupted." : " failed."),
@@ -95,7 +126,8 @@ public sealed class SceneVideoTraceHandler(string category) : DelegatingHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        if (!SceneVideoTrace.IsActive) return await base.SendAsync(request, ct);
+        if (!SceneVideoTrace.IsActive || (category == "ollama" && SceneVideoTrace.TracingSceneCall))
+            return await base.SendAsync(request, ct);
         var path = request.RequestUri?.AbsolutePath ?? "";
         string target, kind, detail, operation;
         if (category == "ollama") {

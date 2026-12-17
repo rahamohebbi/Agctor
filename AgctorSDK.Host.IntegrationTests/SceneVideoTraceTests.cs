@@ -23,6 +23,64 @@ public sealed class SceneVideoTraceTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => send(request);
     }
     [Fact]
+    public async Task Scene_calls_emit_one_pair_with_only_measured_details()
+    {
+        var lease = await Lease("counts");
+        const string content = """{"entities":[{"kind":"Character","name":"private name"},{"kind":"Object"}],"changes":[{"value":"private value"}],"events":[],"questions":[]}""";
+        var reply = JsonSerializer.Serialize(new { message = new { content, thinking = "private reasoning" } });
+        using var http = new HttpClient(new SceneVideoTraceHandler("ollama") { InnerHandler = new Handler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply) })) });
+        using (SceneVideoTrace.Begin(Store, lease, SceneVideoRoles.Planner, NullLogger.Instance))
+        {
+            var body = await SceneVideoTrace.CheckSceneAsync("local", 4, 5, false, false, true, async () =>
+            {
+                using var response = await http.PostAsync("http://private/api/chat", new StringContent("""{"model":"local","prompt":"private prompt"}"""));
+                return JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
+            });
+            Assert.Equal(content, body.GetProperty("message").GetProperty("content").GetString());
+            Assert.False(SceneVideoTrace.TracingSceneCall);
+        }
+        var events = (await Store.EventsAsync(lease.Run.Id)).Where(e => e.Route != null).ToArray();
+        Assert.Equal(2, events.Length);
+        Assert.Equal(events[0].Route!.ExchangeId, events[1].Route!.ExchangeId);
+        Assert.Equal("Section 4/5 · Check for missing objects, places and changes", events[0].Route!.Brief);
+        Assert.Equal("Section 4/5 · 1 character · 1 prop · 1 change", events[1].Route!.Brief);
+        Assert.DoesNotContain("private", JsonSerializer.Serialize(events));
+    }
+
+    [Fact]
+    public async Task Missing_summary_keeps_the_response_and_does_not_guess()
+    {
+        var lease = await Lease("unknown");
+        using var scope = SceneVideoTrace.Begin(Store, lease, SceneVideoRoles.Planner, NullLogger.Instance);
+        var original = JsonSerializer.SerializeToElement(new { message = new { error = "private" } });
+        var result = await SceneVideoTrace.CheckSceneAsync("local", 1, 3, false, true, false, () => Task.FromResult(original));
+        Assert.Equal(original, result);
+        var events = (await Store.EventsAsync(lease.Run.Id)).Where(e => e.Route != null).ToArray();
+        Assert.Equal("Section 1/3 · Correct invalid scene details", events[0].Route!.Brief);
+        Assert.Null(events[1].Route!.Brief);
+        Assert.DoesNotContain("private", JsonSerializer.Serialize(events));
+    }
+
+    [Fact]
+    public async Task Runtime_timing_is_live_and_does_not_modify_a_legacy_pause()
+    {
+        var run = await Store.CreateAsync(new AgentRun { ScenarioId = "scene-video-chain", RequestId = "legacy", RequestHash = "legacy",
+            Phase = "plan-review", Status = "waiting", State = JsonSerializer.SerializeToElement(new { ReviewIndex = 4 }) });
+        var controller = new Controllers.AgentRunsController(null!, Store, null!, null!, null!);
+        var result = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.Get(run.Id, default));
+        var json = JsonSerializer.SerializeToElement(result.Value);
+        var timing = json.GetProperty("sceneCheckTiming");
+        Assert.True(timing.GetProperty("adaptive").GetBoolean());
+        Assert.Equal(420, timing.GetProperty("windowSeconds").GetDouble());
+        Assert.Equal(180, timing.GetProperty("callSeconds").GetDouble());
+        Assert.Equal("waiting", json.GetProperty("status").GetString());
+        var saved = await Store.GetAsync(run.Id);
+        Assert.Equal(run.Revision, saved!.Revision);
+        Assert.DoesNotContain("sceneCheckTiming", JsonSerializer.Serialize(saved));
+    }
+
+    [Fact]
     public async Task Actual_model_is_paired_with_response_without_recording_prompt_or_url()
     {
         var lease = await Lease("one");
