@@ -58,6 +58,7 @@ public sealed class CodingState(CodingRequest input)
     public string? Disposition { get; set; }
     public string? Suite { get; set; }
     public CodingTurn[] History { get; set; } = [];
+    public ChatRecall? Recall { get; set; }
     public CodingReview? Review { get; set; }
     public CodingPlan? Plan { get; set; }
     public List<Proposal> Changes { get; set; } = [];

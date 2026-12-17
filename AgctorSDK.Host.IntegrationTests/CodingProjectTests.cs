@@ -79,6 +79,11 @@ public sealed class CodingProjectTests : IDisposable
         Assert.DoesNotContain("app-marker", stub.Last);
         Assert.DoesNotContain("earlier reply", stub.Last);
         Assert.Contains("api-marker", stub.Last);
+        var memory = await client.GetStringAsync($"/api/coding/runs/{next.Id}/memory");
+        Assert.DoesNotContain(combined.Id, memory);
+        Assert.DoesNotContain(draft.Id, memory);
+        Assert.DoesNotContain(independent.Id, memory);
+        Assert.Contains(next.Id, memory);
         var history = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{next.Id}/conversation?project=api");
         Assert.Equal(new[] { first.Id, combined.Id, draft.Id, next.Id }, history!.Select(r => r.GetProperty("id").GetString()));
         Assert.Equal(new[] { "api" }, await Selected(first));

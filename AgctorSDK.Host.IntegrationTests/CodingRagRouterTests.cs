@@ -1,4 +1,5 @@
 using AgctorSDK.Core.Rag;
+using AgctorSDK.Core.Retrieval;
 using AgctorSDK.Host.Services.Coding;
 using Microsoft.Extensions.Configuration;
 using Moq;
@@ -10,6 +11,33 @@ public sealed class CodingRagRouterTests
     private readonly Mock<IRagProviderAdapterFactory> _factory = new();
     private readonly Mock<IRagProviderAdapter> _adapter = new();
     private readonly CodingRagRouter _router;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Chat_retrieval_is_bounded_and_only_accepts_authorized_turns(bool offline)
+    {
+        var provider = new Mock<IRetrievalProvider<RagPassageQuery, RagQueryResult>>();
+        provider.SetupGet(p => p.ProviderId).Returns("Other provider");
+        provider.Setup(p => p.QueryAsync(It.IsAny<RagPassageQuery>(), It.IsAny<CancellationToken>()))
+            .Returns<RagPassageQuery, CancellationToken>((query, _) =>
+            {
+                if (offline) throw new HttpRequestException();
+                return Task.FromResult(new RagQueryResult([
+                    new("untrusted", SourcePath: "foreign"), new("untrusted", SourcePath: "9"), new("untrusted", SourcePath: "9")]));
+            });
+        var state = new CodingState(new("demo", false, "Find my decision", "test", "id"));
+        var candidates = Enumerable.Range(0, 10).Select(i =>
+            (i.ToString(), new CodingTurn("question " + i, new string('س', 2000)))).ToList();
+        await new CodingMemory(provider.Object).RecallAsync(state, candidates, default);
+        var turns = state.Recall!.Turns;
+        Assert.Equal(6, turns.Length);
+        Assert.Equal("0", turns.Last().Id);
+        Assert.Equal(!offline, turns.Any(t => t.Id == "9"));
+        Assert.DoesNotContain(turns, t => t.Id == "foreign");
+        Assert.All(state.History, t => Assert.DoesNotContain("untrusted", t.Assistant));
+        Assert.True(turns.Sum(t => t.Tokens) <= CodingMemory.TokenBudget);
+    }
 
     public CodingRagRouterTests()
     {

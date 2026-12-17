@@ -35,6 +35,26 @@ public sealed class SourceIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task Ui_search_follows_assets_and_favors_runtime_code_over_documentation()
+    {
+        var index = new SourceIndex();
+        const string page = "Chat.cshtml";
+        File.WriteAllText(Path.Combine(_root, page),
+            """<script src="~/js/chat-ui.js"></script><link href="/css/view.css?v=1">""");
+        Directory.CreateDirectory(Path.Combine(_root, "js"));
+        Directory.CreateDirectory(Path.Combine(_root, "css"));
+        File.WriteAllText(Path.Combine(_root, "js/chat-ui.js"), "toolbar.append(button('Download SVG'));");
+        File.WriteAllText(Path.Combine(_root, "css/view.css"), ".toolbar { display:flex }");
+        File.WriteAllText(Path.Combine(_root, "README.md"), "Toolbar button download SVG toolbar button download SVG");
+        var result = await index.SearchAsync(_root, "toolbar button Download SVG", default, 6, preferUi: true);
+        Assert.Equal("js/chat-ui.js", result.Hits[0].Path);
+        Assert.Contains(page, result.Hits[0].Related);
+        Assert.Contains("css/view.css", result.Hits.Single(h => h.Path == page).Related);
+        File.WriteAllText(Path.Combine(_root, page), "no references");
+        Assert.Empty((await index.SearchAsync(_root, "toolbar", default)).Hits.Single(h => h.Path == page).Related);
+    }
+
+    [Fact]
     public async Task Links_cannot_escape_the_project()
     {
         if (OperatingSystem.IsWindows()) return;

@@ -17,14 +17,15 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
         if (!home?.contextWindow) return;
         button.hidden = false;
         const recent = Array.from(turns.values()).reverse();
-        const last = recent.find(t => t.usage);
+        const selected = getProjects();
+        const attached = t => t.projects.every(name => selected.includes(name));
+        const last = recent.find(t => t.usage && attached(t));
         const usage = last?.usage;
         const limit = usage?.window || home.contextWindow;
-        const selected = getProjects();
-        // Match the server's order: cap the lookback first, then exclude detached projects.
-        const eligible = recent.filter(t => t.complete).slice(0, home.historyLimit)
-            .filter(t => t.projects.every(name => selected.includes(name)));
-        const history = eligible.reduce((n, t, i) => n + (i ? t.tokens.older : t.tokens.latest), 0);
+        const eligible = recent.slice(0, home.historyLookback || home.historyLimit).filter(t => t.complete && attached(t));
+        const count = Math.min(eligible.length, home.historyLimit);
+        const history = Math.min(home.historyBudget || Infinity, eligible.slice(0, count)
+            .reduce((n, t, i) => n + (i ? t.tokens.older : t.tokens.latest) + 1, 0));
         const draft = Math.ceil(new Blob([goal.value.trim()]).size / 4);
         const next = history + draft;
         const input = usage?.promptTokens ?? next;
@@ -35,6 +36,11 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
         const share = (approximate ? '≈' : '') + (percent > 0 && percent < 1 ? '<1' : Math.round(percent)) + '%';
         button.dataset.level = percent >= 90 ? 'full' : percent >= 75 ? 'high' : 'normal';
         part('arc').style.strokeDashoffset = String(100 - percent);
+        if (part('output')) {
+            const start = Math.min(percent, input * 100 / limit);
+            part('output').style.strokeDasharray = (percent - start) + ' 100';
+            part('output').style.strokeDashoffset = String(-start);
+        }
         part('percent').textContent = share;
         button.title = 'Context window · ' + share + ' used · ' + (usage ? 'Last model request' : 'Chat text only');
         button.setAttribute('aria-label', button.title);
@@ -50,14 +56,22 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
         part('breakdown').hidden = !usage;
         part('in').textContent = fmt(input);
         part('out').textContent = fmt(output);
+        if (part('recall')) {
+            const data = last?.recall;
+            part('recall').hidden = !data;
+            part('recall').textContent = data ? (usage.agent === 'Vision' ? 'Chat agents · ' : '') +
+                data.count + ' of ' + data.eligible + ' earlier turns selected · ≈' + fmt(data.tokens) + ' tokens' +
+                (data.relevant ? ' · ' + data.relevant + ' by relevance' : '') : '';
+        }
+        if (part('map')) part('map').hidden = !turns.size || !window.createCodingMemory;
         const tests = ['test', 'unit', 'integration', 'draft'].includes(mode.value);
         part('estimate').textContent = tests ? 'No model call' : (next ? '≈' : '') + fmt(next) + ' tokens';
-        part('history').textContent = tests ? 'Test commands run directly in the project.' :
-            eligible.length + (eligible.length === 1 ? ' recent turn' : ' recent turns') +
+        part('history').textContent = tests ? 'Test commands require sandbox approval.' :
+            (count < eligible.length ? 'Up to ' + count + ' of ' + eligible.length + ' eligible turns' :
+                count + (count === 1 ? ' earlier turn' : ' earlier turns')) +
             (draft ? ' + draft' : '') + (photoCount() ? ' · Images excluded' : '');
         part('note').hidden = tests;
-        part('note').textContent = 'Text estimate before instructions and source code. Up to ' +
-            home.historyLimit + ' recent turns are included.';
+        part('note').textContent = 'Estimate based on recent text. Relevance, code and instructions can change the final input.';
     }
     button.onclick = () => {
         if (!panel.hidden) return close();
@@ -81,7 +95,7 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
         refresh,
         record(run) {
             const s = run.state;
-            turns.set(run.id, { usage: s.usage, model: s.input.model, projects: s.input.projects || [s.input.project],
+            turns.set(run.id, { usage: s.usage, recall: s.recall, model: s.input.model, projects: s.input.projects || [s.input.project],
                 complete: run.isTerminal && !!s.historyTokens, tokens: s.historyTokens });
         },
         reset() { turns.clear(); close(); }

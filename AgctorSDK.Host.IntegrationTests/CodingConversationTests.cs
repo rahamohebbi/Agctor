@@ -59,6 +59,10 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Empty(CodingState.Read(intro).Changes);
         var diagram = await Send("Draw a Mermaid diagram", intro.Id, "ask");
         Assert.Contains("It greets Ada.", stub.Messages.Last());
+        var map = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{diagram.Id}/memory");
+        Assert.Contains(map.GetProperty("links").EnumerateArray(), l => l.GetProperty("relation").GetString() == "Recent");
+        Assert.Contains(map.GetProperty("nodes").EnumerateArray(), n => n.GetProperty("kind").GetString() == "source");
+        Assert.DoesNotContain("Demo greeting application", map.ToString());
         Assert.Contains("```mermaid", CodingState.Read(diagram).Answer);
         var thread = await client.GetFromJsonAsync<JsonElement[]>($"/api/coding/runs/{diagram.Id}/conversation?project=demo");
         Assert.Equal(2, thread!.Length);
@@ -178,6 +182,19 @@ public sealed class CodingConversationTests : IDisposable
         var compactMemory = await client.GetStringAsync($"/api/coding/runs/{memoryTurn.Id}?compact=true");
         Assert.Contains("memory excerpts", compactMemory);
         Assert.DoesNotContain("name tags", compactMemory);
+        var knowledge = await client.GetStringAsync($"/api/coding/runs/{memoryTurn.Id}/memory");
+        Assert.Contains("rules.md", knowledge);
+        Assert.DoesNotContain("name tags", knowledge);
+        Assert.DoesNotContain("outside-marker", knowledge);
+        var prior = await Send("Preserve our zirconium design decision", mode: "ask");
+        var head = prior;
+        for (int i = 0; i < 7; i++) head = await Send("Show another example " + i, head.Id, "ask");
+        var recall = CodingState.Read(await Send("What about zirconium?", head.Id, "ask"));
+        Assert.Equal(8, recall.Recall!.Eligible);
+        Assert.Equal(6, recall.History.Length);
+        Assert.Contains(recall.Recall.Turns, t => t.Id == prior.Id && t.Reason == "relevant");
+        Assert.Equal(head.Id, recall.Recall.Turns.Last().Id);
+        Assert.Contains("Preserve our zirconium design decision", stub.Messages.Last());
 
         async Task<AgentRun> Send(string goal, string? parent = null, string mode = "auto", string expected = "completed")
         {

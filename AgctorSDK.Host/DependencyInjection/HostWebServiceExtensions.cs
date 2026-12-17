@@ -1,5 +1,9 @@
 using AgctorSDK.Core.Interfaces;
 using AgctorSDK.Core.Registry;
+using AgctorSDK.Core.Rag;
+using AgctorSDK.Core.Retrieval;
+using AgctorSDK.Extensions.Rag.Providers;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using AgctorSDK.Core.Sessions;
 using AgctorSDK.Core.Streaming;
 using AgctorSDK.Extensions.DependencyInjection;
@@ -89,6 +93,8 @@ public static class HostWebServiceExtensions
         services.AddSingleton<AgctorSDK.CodeGraph.Workspace.SourceIndex>();
         services.AddSingleton<Services.Coding.CodingWorkspace>();
         services.AddSingleton<Services.Coding.CodingRetrieval>();
+        services.TryAddSingleton<IRetrievalProvider<RagPassageQuery, RagQueryResult>, LocalPassageRetriever>();
+        services.AddSingleton<Services.Coding.CodingMemory>();
         services.AddSingleton<Services.Coding.ICodingModel, Services.Coding.CodingModel>();
         services.AddSingleton<Services.Coding.CodingFileAgent>();
         services.AddSingleton<Services.Sandboxes.MicrosandboxProvider>();

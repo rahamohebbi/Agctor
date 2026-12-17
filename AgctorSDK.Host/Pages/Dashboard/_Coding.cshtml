@@ -11,6 +11,11 @@
             <button id="cc-menu" class="cc-btn" aria-label="Show recent chats" aria-controls="cc-sidebar" aria-expanded="false">☰</button>
             <select id="cc-project" aria-label="Add project to this chat"><option value="">Choose a project</option></select>
             <input id="cc-name" placeholder="New folder name" aria-label="New project folder name" maxlength="160" hidden />
+            <button id="cc-memory" type="button" class="cc-btn" aria-label="Chat memory graph" title="Chat memory graph" disabled>
+                <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+                    <ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10c0 4 14 4 14 0V5M3 10c0 4 14 4 14 0"/>
+                </svg><span>Memory</span>
+            </button>
             <button id="cc-graph" class="cc-btn" disabled>
                 <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
                     <path d="M6 6l8 8M6 14l8-8"/><circle cx="4" cy="4" r="2.5"/><circle cx="16" cy="16" r="2.5"/>
@@ -61,6 +66,8 @@
                             <circle cx="12" cy="12" r="9" stroke="var(--border)" />
                             <circle id="cc-context-arc" cx="12" cy="12" r="9" stroke="currentColor" pathLength="100"
                                     stroke-dasharray="100" stroke-dashoffset="100" stroke-linecap="round" transform="rotate(-90 12 12)" />
+                            <circle id="cc-context-output" cx="12" cy="12" r="9" stroke="var(--generated,#9273e6)" pathLength="100"
+                                    stroke-dasharray="0 100" transform="rotate(-90 12 12)" />
                         </svg>
                         <span id="cc-context-percent"></span>
                     </button>
@@ -73,6 +80,8 @@
                             <div class="cc-context-row"><span>Input</span><b id="cc-context-in"></b></div>
                             <div class="cc-context-row"><span>Generated</span><b id="cc-context-out"></b></div>
                         </div>
+                        <p id="cc-context-recall"></p>
+                        <button type="button" class="cc-btn" id="cc-context-map" hidden>Explore memory ↗</button>
                         <div class="cc-context-row cc-context-next"><strong>Next message</strong><b id="cc-context-estimate"></b></div>
                         <p id="cc-context-history"></p>
                         <p id="cc-context-note"></p>
@@ -86,6 +95,13 @@
             <p class="cc-hint">Edits stay in review until you merge. Shift + Enter adds a line.</p>
         </div>
     </section>
+    <dialog id="cc-memory-dialog" aria-labelledby="cc-memory-title">
+        <header class="cc-bar">
+            <h2 id="cc-memory-title">Chat memory</h2>
+            <button type="button" class="cc-btn" id="cc-memory-close">Close</button>
+        </header>
+        <div id="cc-memory-body"></div>
+    </dialog>
     <dialog id="cc-model-dialog" aria-label="Ollama server and model">
         <partial name="_OllamaPicker" model="true" />
         <button class="cc-btn cc-primary" type="button" id="cc-done">Done</button>

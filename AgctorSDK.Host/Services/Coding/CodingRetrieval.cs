@@ -37,7 +37,7 @@ public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory client
             }
             if (context == null)
             {
-                var direct = await index.SearchAsync(root, query, ct, perProject);
+                var direct = await index.SearchAsync(root, query, ct, perProject, CodingRagRouter.TargetsUiChange(input, null));
                 context = direct with { Ranking = hybrid ? "CodeGraph · terms and file links"
                     : route.Source == CodingRagRouter.Direct ? "CodeGraph · exact lookup"
                     : "GraphRAGZero unavailable or no matches · CodeGraph fallback" };

@@ -323,8 +323,8 @@ window.codingInspector = function ({card, summary, run, make, button, api, refin
                 try {
                     const before = m ? isOld(m) : mode === 'Before';
                     const position = m ? m.label + ' at x ' + m.x + ', y ' + m.y + ', ' + m.width + ' × ' + m.height : 'entire view';
-                    const source = m?.source || run.state.changes.map(c => c.path).join(', ').slice(0,500);
-                    const draft = check.draft ? 'Include the previous unmerged draft in the revised proposal. Original request: ' +
+                    const source = check.approval.previewWarning || m?.source || run.state.changes.map(c => c.path).join(', ').slice(0,500);
+                    const draft = check.draft ? 'Revisit the unmerged draft using the Visual QA findings. Original request: ' +
                         run.state.input.goal.slice(0,800) + '\n' : '';
                     const text = draft + 'Refine ' + check.approval.project + ' ' + frame.route + ' (' + frame.width + ' × ' +
                         frame.height + ', ' + (before ? 'before' : frame.step) + '). ' + position + '.\nRelated files: ' + source + '\nRequested change: ';

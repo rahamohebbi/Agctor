@@ -21,6 +21,7 @@ internal static class VisualInspector
             }};
         }).ToArray();
         var tests = new List<VisualTest>();
+        if (check.Approval.PreviewWarning != null) tests.Add(new("Changed assets outside preview", "inconclusive"));
         foreach (var route in target.Routes)
             if (!frames.Any(f => f.Route == route && f.Step == "page")) tests.Add(new("Missing page " + route, "inconclusive"));
         if (target.Omitted > 0) tests.Add(new($"{target.Omitted} more pages outside this check", "inconclusive"));

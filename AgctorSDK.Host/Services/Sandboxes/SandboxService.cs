@@ -44,6 +44,7 @@ public sealed record SandboxApproval(string Agent, string Project, string Suite,
 {
     public VisualTarget? Browser { get; init; }
     public bool PrepareBrowser { get; init; }
+    public string? PreviewWarning { get; init; }
 }
 
 public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, IConfiguration configuration)

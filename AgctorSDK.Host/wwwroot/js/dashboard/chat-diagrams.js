@@ -50,15 +50,63 @@
             toggle.setAttribute('aria-pressed', 'false');
             var out = button('−', function () { zoom(scale / 1.2); }); out.setAttribute('aria-label', 'Zoom out diagram');
             var plus = button('+', function () { zoom(scale * 1.2); }); plus.setAttribute('aria-label', 'Zoom in diagram');
-            var fit = button('Fit', function () { zoom(Math.min(1, Math.max(100, viewport.clientWidth - 32) / width)); });
+            var dialog, priorScale, autoFit = true, priorFit;
+            function fitDiagram() {
+                autoFit = true;
+                var horizontal = Math.max(100, viewport.clientWidth - 32) / width;
+                zoom(dialog ? Math.min(horizontal, (viewport.clientHeight - 32) / height) : Math.min(1, horizontal));
+            }
+            var fit = button('Fit', fitDiagram);
+            var expand = button('Fullscreen', function () {
+                if (dialog) { dialog.close(); return; }
+                // Move the live card into the top layer. Preserve its SVG, source and event handlers.
+                priorScale = scale; priorFit = autoFit;
+                dialog = document.createElement('dialog');
+                dialog.className = 'pm-diagram-focus';
+                dialog.setAttribute('aria-label', 'Fullscreen diagram');
+                var feed = card.closest('.pm-chat-feed, #cc-feed');
+                var scroll = feed?.scrollTop;
+                var offset = [viewport.scrollLeft, viewport.scrollTop];
+                card.before(dialog);
+                dialog.append(card);
+                dialog.addEventListener('close', function () {
+                    dialog.replaceWith(card);
+                    dialog = null;
+                    expand.textContent = 'Fullscreen';
+                    expand.setAttribute('aria-expanded', 'false');
+                    autoFit = priorFit;
+                    if (autoFit && !viewport.hidden) fitDiagram();
+                    else zoom(priorScale);
+                    viewport.scrollLeft = offset[0];
+                    viewport.scrollTop = offset[1];
+                    if (feed) feed.scrollTop = scroll;
+                    expand.focus({ preventScroll: true });
+                }, { once: true });
+                expand.textContent = 'Exit fullscreen';
+                expand.setAttribute('aria-expanded', 'true');
+                dialog.showModal();
+                if (!viewport.hidden) fitDiagram();
+                expand.focus({ preventScroll: true });
+            });
+            expand.setAttribute('aria-expanded', 'false');
+            expand.title = 'Fullscreen diagram (Esc to exit)';
+            [out, plus].forEach(function (b) { b.addEventListener('click', function () { autoFit = false; }); });
+            if (global.ResizeObserver) {
+                var lastWidth = 0;
+                new ResizeObserver(function () {
+                    if (!width || !viewport.clientWidth || viewport.clientWidth === lastWidth) return;
+                    lastWidth = viewport.clientWidth;
+                    if (autoFit) fitDiagram();
+                }).observe(viewport);
+            }
             var download = button('Download SVG', function () {
                 if (!svgText) return;
                 var url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
                 var a = document.createElement('a'); a.href = url; a.download = 'diagram.svg'; a.click();
                 setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
             });
-            [out, plus, fit, download].forEach(function (b) { b.disabled = true; });
-            toolbar.append(toggle, out, plus, fit, download);
+            [out, plus, fit, download, expand].forEach(function (b) { b.disabled = true; });
+            toolbar.append(toggle, out, plus, fit, expand, download);
             pre.replaceWith(card); card.append(toolbar, viewport, pre, status); pre.hidden = true;
             queue = queue.then(async function () {
                 if (!card.isConnected) return;
@@ -85,8 +133,8 @@
                     svg.setAttribute('aria-label', 'Diagram: ' + Array.from(svg.querySelectorAll('text')).map(function (text) { return text.textContent; }).filter(Boolean).join(', ').slice(0, 500));
                     var box = svg.viewBox.baseVal; width = box.width || 600; height = box.height || 400;
                     svgText = new XMLSerializer().serializeToString(svg);
-                    zoom(Math.min(1, Math.max(100, viewport.clientWidth - 32) / width));
-                    [out, plus, fit, download].forEach(function (b) { b.disabled = false; });
+                    fitDiagram();
+                    [out, plus, fit, download, expand].forEach(function (b) { b.disabled = false; });
                     status.textContent = ''; status.hidden = true;
                     if (followBottom) feed.scrollTop = feed.scrollHeight;
                 } catch (error) {

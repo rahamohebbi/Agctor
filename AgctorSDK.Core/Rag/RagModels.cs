@@ -22,6 +22,9 @@ public sealed record RagContextChunk(
     string? SourcePath = null,
     IReadOnlyDictionary<string, string>? Metadata = null);
 
+/// <summary>Rank only the supplied passages, without ingesting them into a shared collection.</summary>
+public sealed record RagPassageQuery(string Query, IReadOnlyList<RagContextChunk> Passages, int TopK);
+
 /// <summary>Document or corpus ingest request (optional in v1 dashboards).</summary>
 public sealed record RagIngestRequest(
     string SourcePath,

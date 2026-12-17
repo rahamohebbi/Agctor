@@ -69,6 +69,34 @@ public sealed class CodingFileAgentTests : IDisposable
     }
 
     [Fact]
+    public void Planner_requires_a_script_loaded_by_the_real_diagram_page()
+    {
+        const string owner = "App/wwwroot/js/dashboard/chat-diagrams.js";
+        const string unused = "App/wwwroot/js/dashboard/code-graph.js";
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "App/Pages/Dashboard"));
+        var page = Path.Combine(folder.FullName, "CodeGraph.cshtml");
+        File.WriteAllText(page, """<script src="~/js/dashboard/chat-diagrams.js"></script>""");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(_root, owner))!);
+        const string code = "toolbar.append(button('Fit'))";
+        File.WriteAllText(Path.Combine(_root, owner), code);
+        var state = new CodingState(new("demo", false, "Please fix it again", "test", "id", Mode: "edit"))
+        {
+            History = [new("Add a fullscreen button to Mermaid diagrams", "Visual QA failed")],
+            Context = new(2, 2, 0, 0, false, [new(owner, 1, SourceFiles.Hash(code), code, []), new(unused, 1, "", "", [])])
+        };
+        state.Context = DiagramPreview.Ground(_root, state, state.Context);
+        Assert.Equal(owner, state.Context.Hits[0].Path);
+        Assert.Contains("chat-diagrams.js", state.Context.Hits[1].Excerpt);
+        Assert.DoesNotContain(state.Context.Hits, h => h.Path == unused);
+        var plan = new CodingPlan("Add fullscreen", [new(unused, "add button")]);
+        var error = Assert.Throws<ArgumentException>(() => DiagramPreview.ValidatePlan(_root, state, plan));
+        Assert.Contains(owner, error.Message);
+        DiagramPreview.ValidatePlan(_root, state, new("Edit toolbar", [new(owner, "add button")]));
+        File.AppendAllText(page, """<script src="/js/dashboard/code-graph.js"></script>""");
+        DiagramPreview.ValidatePlan(_root, state, plan);
+    }
+
+    [Fact]
     public void Planner_reconciles_writes_in_order_without_relaxing_review()
     {
         var request = new CodingRequest("demo", false, "Add fullscreen", "m", "id");

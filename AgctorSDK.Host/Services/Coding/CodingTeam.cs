@@ -130,8 +130,10 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
     public async Task<string> Index()
     {
         workspace.ValidateProjects(ChatProjects.From(state.Input));
-        var query = state.Input.Goal + " " + state.Feedback + " " + state.History.LastOrDefault()?.User;
+        var query = state.Input.Goal + " " + state.Feedback;
+        if (DiagramPreview.Requested(state)) query = DiagramPreview.SearchTerms + " " + query;
         var filesRequested = RequestsFiles(state);
+        if (state.Input.Goal.Length < 60 || filesRequested) query += " " + state.History.LastOrDefault()?.User;
         if (filesRequested && state.History.Length > 0) query += " " + state.History[^1].Assistant.TakeText(1200);
         if (state.Vision != null) query += " " + state.Vision.SearchTerms;
         if (state.Input.Mode is "auto" or "ask" && !CodingRagRouter.TargetsUiChange(state.Input, state.Feedback) &&
@@ -141,6 +143,7 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         // Older runs can resume at Index without a routing checkpoint.
         var route = state.Route ??= index.Router.Decide(state.Input, state.Feedback);
         state.Context = await index.RetrieveAsync(workspace, state.Input, route, query, ct, state.Server?.Url);
+        state.Context = DiagramPreview.Ground(SourceRoot, state, state.Context);
         var memory = await index.Router.RetrieveMemoryAsync(state.Input, route, ct);
         state.Evidence = memory.Evidence;
         state.Retrieval = (state.Context.Ranking + " " + memory.Status).Trim();
@@ -182,7 +185,9 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
     public async Task<string> Plan()
     {
         var plan = await AskModel(() => model.PlanAsync(state, ct));
-        state.Plan = CodingWorkspace.PreparePlan(SourceRoot, plan, state.Input);
+        var prepared = CodingWorkspace.PreparePlan(SourceRoot, plan, state.Input);
+        DiagramPreview.ValidatePlan(SourceRoot, state, prepared);
+        state.Plan = prepared;
         Run.Phase = "Code";
         return plan.Summary;
     }

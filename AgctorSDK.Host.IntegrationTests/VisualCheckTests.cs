@@ -33,7 +33,8 @@ public sealed class VisualCheckTests : IDisposable
         const string before = "function enhance() {}";
         const string after = "function enhance() { toolbar.add('Fullscreen'); }";
         Add("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"/>");
-        Add(page, """<style>.toolbar{display:flex}</style><script src="~/js/dashboard/chat-diagrams.js"></script>""");
+        Add(page, """<link href="~/css/chat-diagrams.css"><style>.toolbar{display:flex}</style><script src="~/js/dashboard/chat-diagrams.js"></script>""");
+        Add("App/wwwroot/css/chat-diagrams.css", "dialog { position:fixed }");
         Add(script, before);
         Add("App/wwwroot/js/dashboard/code-graph.js", "unused();");
         Add("App/wwwroot/css/coding.css", ".toolbar{margin:1px}");
@@ -76,12 +77,24 @@ public sealed class VisualCheckTests : IDisposable
         Assert.Equal(after, files["js/dashboard/chat-diagrams.js"]);
         Assert.Contains("AgctorDiagrams.enhance", files["index.html"]);
         Assert.Contains(".toolbar{display:flex}", files["index.html"]);
+        Assert.Contains("css/chat-diagrams.css", files["index.html"]);
+        Assert.Equal("dialog { position:fixed }", files["css/chat-diagrams.css"]);
+        Assert.Null(approval.PreviewWarning);
         Assert.Contains("lib/mermaid/mermaid.tiny-12.2.0.js", files.Keys);
         Assert.DoesNotContain("js/dashboard/code-graph.js", files.Keys);
         Assert.DoesNotContain("appsettings.json", files.Keys);
         Assert.DoesNotContain("test_demo.py", files.Keys);
         Assert.Equal(before, File.ReadAllText(Path.Combine(project, script)));
         Assert.Equal(settings, service.Read().Settings);
+        const string disconnected = "App/wwwroot/js/dashboard/code-graph.js";
+        var originalPlan = state.Plan;
+        var originalChanges = state.Changes;
+        state.Plan = originalPlan with { Files = [new(disconnected, "Add fullscreen", "edit")] };
+        state.Changes = [new(disconnected, SourceFiles.Hash("unused();"), [new("unused();", after)], "Text",
+            SourceFiles.Hash(after), [new(0, after.Length, "unused();")])];
+        Assert.Contains(disconnected, Ask().PreviewWarning);
+        state.Plan = originalPlan;
+        state.Changes = originalChanges;
 
         service.Save(settings with { VisualImage = "local/aspnet:browser" });
         await Assert.ThrowsAsync<InvalidOperationException>(() => checks.ExecuteAsync(approval, state, default));

@@ -19,7 +19,11 @@ Use **Ask only** for a read-only conversation, or choose **Edit** or a test suit
 
 You can leave Coding during a run. AGCTOR Host continues processing while you use another tab, page or chat. Returning reconnects to the same run, including its elapsed time, live file preview and pending approvals. Each browser tab remembers its own conversation and unsent follow-up text for the session. Finish uploading photos before leaving. **Stop** explicitly cancels the selected task. No approval is granted by navigating away.
 
-**Recent chats** groups the latest 100 runs into threads. Opening a thread restores its project list and up to 30 turns. AGCTOR considers the last six turns when assembling model context, skipping turns that used any project no longer attached. This context can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
+**Recent chats** groups the latest 100 runs into threads. Opening a thread restores its project list and up to 30 turns. AGCTOR considers the preceding 30 turns on the current branch and excludes turns that used a detached project. It keeps the newest two eligible turns and selects up to four more by relevance, filling gaps with recent turns. The history budget is approximately 2,400 tokens. This context can include draft edits and Visual QA findings. Changing the model or server for a follow-up shares that context with the newly selected server.
+
+**Memory** opens the graph of evidence saved in this chat. Choose **Latest message** or **Chat history**, then select messages, source files, project memory or visual checks. Select an item to explore its connections and jump to its message. The index totals describe the most recent source scan. The graph covers retrieved evidence and excludes unqueried provider collections. It works offline from normalized turn records.
+
+The default chat retriever uses AGCTOR's local GraphRAG Zero ranking without embedding calls or a second index of the conversation. A host can replace the registered IRetrievalProvider for RagPassageQuery and RagQueryResult. Use a trusted implementation because it sees eligible messages. Only matching turn IDs can select text for the prompt. If retrieval fails, recent turns remain available.
 
 ## Edit or retry a message
 
@@ -31,7 +35,7 @@ A retry uses the original projects, model, mode and photos, and reads the curren
 
 Click the ring beside **Send** to see the last model request in this chat. The bar splits the configured context window into input, generated output and free space. Each agent gets a separate window. The meter uses Ollama’s reported token counts when available. An ≈ marks an estimate. If no counts are available for a chat, the ring shows the retained chat text and draft instead.
 
-**Next message** estimates the text of your draft and the eligible history from the last six turns. It excludes source excerpts, instructions and images. Text estimates use roughly four UTF-8 bytes per token and can vary by model and language. Changing projects updates this estimate without sending anything to Ollama.
+**Next message** estimates the text of your draft and recent eligible turns before relevance ranking. It excludes source excerpts, instructions and images. Text estimates use roughly four UTF-8 bytes per token and can vary by model and language. Changing projects updates this estimate without sending anything to Ollama.
 
 ## Share screenshots and photos
 
@@ -90,6 +94,8 @@ A comparison runs the original source separately in a second disposable sandbox 
 Each check includes up to six concrete routes, with the planner’s route first. Detection covers static HTML, Razor Pages, explicit Razor component routes and common file-based JavaScript page routes. Dynamic routes need a concrete path. The default viewport is 1280 × 800. Mobile, responsive and fullscreen requests also check the primary route at the alternate size of 390 × 844 or 1280 × 800. A fullscreen request exercises one unambiguous fullscreen button and Escape in the guest. Other actions, authenticated screens and pages that require prior navigation may still need manual review. No personal cookies, host browser session or host project directory is mounted.
 
 For AGCTOR CodeGraph diagram edits, the built-in browser runs the Mermaid component with a sample flowchart. It uses the selected draft or saved renderer, page styles and AGCTOR’s bundled Mermaid and DOMPurify libraries. The approval and report label this as a component check. This preview does not launch ASP.NET or read previous chats.
+
+The toolbar in chat-diagrams.js provides **Fullscreen**. Select **Exit fullscreen** or press Escape to return to the inline view. If a changed script or stylesheet is outside the component preview, Visual QA identifies the omitted asset and withholds a passing verdict.
 
 For full application checks, set **Custom browser image** under **Visual checks** and save settings. The image must already be cached. The browser probe verifies that a sample page can be captured. App-specific dependencies are checked when the app starts. Existing custom test images continue to serve both purposes unless you choose a separate browser image.
 

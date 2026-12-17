@@ -19,6 +19,8 @@ public sealed class SourceIndex
     private static readonly Regex Parts = new(@"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", RegexOptions.Compiled);
     private static readonly Regex Declaration = new(@"\b(?:class|record|interface|struct|enum|def|function|func|type|trait)\s+(\w+)", RegexOptions.Compiled);
     private static readonly Regex Import = new("""\b(?:from|import|require|use)\s*\(?\s*["']?(?:[./\w-]+/)?([\w-]+)""", RegexOptions.Compiled);
+    private static readonly Regex Asset = new("""\b(?:src|href)\s*=\s*["'](?:[~./\w-]+/)?([\w.-]+\.(?:js|mjs|css))(?:[?#"'])""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly HashSet<string> Common = new(StringComparer.OrdinalIgnoreCase)
         { "the", "and", "this", "for", "new", "var", "public", "private", "return", "string", "void", "from", "using", "with", "const", "class" };
 
@@ -60,17 +62,23 @@ public sealed class SourceIndex
             start = end;
         }
         var names = Declaration.Matches(text).Select(m => m.Groups[1].Value)
-            .Append("file:" + Path.GetFileNameWithoutExtension(path)).Distinct().Take(128).ToArray();
+            .Prepend("file:" + Path.GetFileNameWithoutExtension(path)).Prepend("asset:" + Path.GetFileName(path))
+            .Distinct().Take(128).ToArray();
+        var assets = Path.GetExtension(path) is ".html" or ".cshtml" or ".razor" or ".vue" or ".svelte"
+            ? Asset.Matches(text).Take(128).Select(m => "asset:" + m.Groups[1].Value) : [];
         var refs = Word.Matches(text).Select(m => m.Value).Where(t => t.Length > 2 && !Common.Contains(t))
             .Take(8192).Distinct().Take(1024)
-            .Concat(Import.Matches(text).Take(128).Select(m => "file:" + m.Groups[1].Value)).ToArray();
+            .Concat(Import.Matches(text).Take(128).Select(m => "file:" + m.Groups[1].Value)).Concat(assets).ToArray();
         return new(hash, names, refs, chunks);
     }
 
     public async Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits = 6)
+        => await SearchAsync(root, query, ct, maxHits, false);
+
+    public async Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits, bool preferUi)
     {
         await _gate.WaitAsync(ct);
-        try { return Search(root, query, ct, Math.Clamp(maxHits, 1, 24)); }
+        try { return Search(root, query, ct, Math.Clamp(maxHits, 1, 24), preferUi); }
         finally { _gate.Release(); }
     }
 
@@ -82,7 +90,7 @@ public sealed class SourceIndex
         finally { _gate.Release(); }
     }
 
-    private SourceContext Search(string root, string query, CancellationToken ct, int maxHits)
+    private SourceContext Search(string root, string query, CancellationToken ct, int maxHits, bool preferUi = false)
     {
         var snapshot = maxHits == 0 ? new Dictionary<string, string>() : null;
         var docs = new Dictionary<string, Document>();
@@ -158,6 +166,13 @@ public sealed class SourceIndex
                 foreach (var term in terms)
                     if (chunk.Terms.TryGetValue(term, out int tf))
                         score += weights[term] * (2.2 * tf / (tf + 1.2));
+                if (preferUi && score > 0)
+                {
+                    if (Path.GetExtension(path) is ".js" or ".ts" or ".mjs" or ".tsx" or ".jsx" or ".vue" or ".svelte"
+                        or ".cshtml" or ".html" or ".razor" or ".css" or ".scss")
+                        score *= links[path].Count > 0 ? 1.65 : 1.35;
+                    else if (path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) score *= .25;
+                }
                 ranked.Add((path, chunk, score));
             }
         }

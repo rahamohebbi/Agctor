@@ -95,6 +95,7 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         }
 
         VisualTarget? browser = null;
+        string? previewWarning = null;
         SandboxJob? baseline = null;
         if (visual != null)
         {
@@ -113,6 +114,11 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
                 if (!DiagramPreview.Matches(browser, visual, files))
                     throw new InvalidOperationException("For a full ASP.NET app, set a local browser image under Visual checks in Overview. It needs the .NET SDK, cached packages, Chromium and Node.js. Your test toolchain can stay unchanged.");
                 (browser, files) = DiagramPreview.Create(browser, files, host?.WebRootFileProvider);
+                var omitted = visual.Changes.Where(c => !c.Delete && Path.GetExtension(c.Path) is ".js" or ".mjs" or ".ts" or ".css")
+                    .Where(c => !files.Keys.Any(asset => c.Path == original.Directory + "wwwroot/" + asset))
+                    .Select(c => c.Path).ToArray();
+                if (omitted.Length > 0)
+                    previewWarning = $"The isolated diagram uses chat-diagrams.js. It does not load {string.Join(", ", omitted)}.";
             }
             browser = VisualChecks.Inspection(browser, visual, files);
             if (browser.Compare)
@@ -164,6 +170,7 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
             policy.Settings.Image, policy.Revision, fileCount)
         {
             Browser = browser,
+            PreviewWarning = previewWarning,
             PrepareBrowser = browser != null && provider is MicrosandboxProvider && policy.Settings.Image == VisualBrowser.ImageName
         };
         return (approval, job, provider, policy.Settings, baseline);

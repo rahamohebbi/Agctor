@@ -13,3 +13,9 @@
 .pm-diagram pre code { background:transparent!important; color:inherit!important; }
 .pm-diagram-status { padding:10px; font-size:12px; }
 .pm-diagram-error .pm-diagram-status { color:#b45309; background:#fffbeb; }
+dialog.pm-diagram-focus[open] { position:fixed; inset:0; margin:0; padding:0; border:0; border-radius:0; width:100vw; height:100dvh; max-width:none; max-height:none; overflow:hidden; background:white; color:inherit }
+dialog.pm-diagram-focus > .pm-diagram { display:grid; grid-template-rows:auto minmax(0,1fr); margin:0; border:none; border-radius:0; height:100% }
+dialog.pm-diagram-focus .pm-diagram :is(.pm-diagram-viewport,pre) { max-height:none!important; overscroll-behavior:contain }
+dialog.pm-diagram-focus .pm-diagram-visual { min-height:100%; align-items:center }
+dialog.pm-diagram-focus .pm-diagram-toolbar { padding:12px }
+body:has(.pm-diagram-focus[open]) { overflow:hidden }

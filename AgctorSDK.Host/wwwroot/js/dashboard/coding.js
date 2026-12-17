@@ -249,6 +249,7 @@
     let selection = { projects: [], create: false }, draftId = '';
     const drafts = new Map();
     const chosen = () => selection.projects[0];
+    const memory = window.createCodingMemory?.({ el, api, make, getHead: () => head });
     const contextMeter = window.createCodingContext?.({ el, goal, mode, getHome: () => home,
         getProjects: () => selection.projects, photoCount: () => photos?.count || 0 });
     const projectList = make('div', '', 'cc-project-list');
@@ -279,6 +280,7 @@
         el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
         el('stop').disabled = busy;
         el('graph').disabled = !head && !home?.team?.length;
+        if (memory) memory.disabled = !head;
         contextMeter?.refresh();
         project.disabled = busy || !!editor || !home;
         folder.disabled = busy;
@@ -542,6 +544,7 @@
         summary.append(make('strong', status), make('span', check.screenshot ? 'View screenshot' : check.draft ? 'Draft' : 'Saved files'));
         card.append(summary);
         if (check.approval) card.append(make('small', check.approval.command + ' · ' + check.approval.provider));
+        if (check.approval?.previewWarning) card.append(make('p', check.approval.previewWarning, 'cc-danger'));
         if (check.refreshedFiles?.length)
             card.append(make('small', 'Draft refreshed against newer files · ' + check.refreshedFiles.join(', ')));
         if (status === 'outdated') {
@@ -884,6 +887,7 @@
         watching = null;
         streamFile();
         contextMeter?.reset();
+        if (el('memory-dialog')?.open) el('memory-dialog').close();
         activity();
         el('status').textContent = '';
         error('');

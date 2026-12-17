@@ -32,7 +32,7 @@ internal sealed partial class CodingWork
                 var supported = await model.SupportsVisionAsync(state, ct);
                 var send = supported == true;
                 var target = state.Applied ? "saved files" : "unmerged draft";
-                var scope = plan.Browser.App == "diagram" ? "Check the Mermaid component with sample data, without launching the full dashboard. " : "";
+                var scope = plan.Browser.App == "diagram" ? "Check the Mermaid renderer (chat-diagrams.js) with sample data, without launching the full dashboard. " : "";
                 var prepare = plan.PrepareBrowser ? "Microsandbox will download the browser image from Microsoft if it isn't cached. " : "";
                 var pageCount = plan.Browser.Routes.Length + (plan.Browser.Responsive ? 1 : 0);
                 var count = pageCount == 1 ? "one screenshot" : $"up to {pageCount} page screenshots";

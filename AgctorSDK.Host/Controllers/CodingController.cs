@@ -9,9 +9,8 @@ using System.Security.Cryptography;
 namespace AgctorSDK.Host.Controllers;
 
 [ApiController, LocalDashboard, Route("api/coding"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients) : ControllerBase
+public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients, CodingMemory memory) : ControllerBase
 {
-    private const int HistoryLimit = 6;
     public sealed record Decision(long Revision, string QuestionId, string Choice, string? Text);
 
     public sealed record ProposalDecision(long Revision, string Choice);
@@ -29,7 +28,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         {
             workspace.Root, projects, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
             team = CodingTeam.Members.Select(m => new { m.Name, m.Purpose, m.Phases }),
-            stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = HistoryLimit,
+            stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = CodingMemory.Limit,
+            historyLookback = CodingMemory.Lookback, historyBudget = CodingMemory.TokenBudget,
             runs = visible.Select(x =>
             {
                 var threadId = x.State.ThreadId ?? x.Run.Id;
@@ -137,8 +137,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         var state = new CodingState(input) { Server = server, ThreadId = id, PhotoCount = photoCount };
         if (input.ParentId != null)
         {
-            var history = new List<CodingTurn>();
-            await foreach (var previous in Walk(input.ParentId, null, HistoryLimit, ct))
+            var history = new List<(string Id, CodingTurn Turn)>();
+            await foreach (var previous in Walk(input.ParentId, null, CodingMemory.Lookback, ct))
             {
                 var last = CodingState.Read(previous);
                 if (!previous.IsTerminal) return Conflict(new { error = "Finish or stop the current message first." });
@@ -151,10 +151,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
                 }
                 // Keep old turns visible, but do not feed removed projects' snippets or test logs to the model.
                 if (!ChatProjects.From(input).Includes(last.Input.ProjectNames)) continue;
-                history.Add(HistoryTurn(previous, last, history.Count == 0));
+                history.Add((previous.Id, HistoryTurn(previous, last, history.Count == 0)));
             }
-            history.Reverse();
-            state.History = history.ToArray();
+            await memory.RecallAsync(state, history, ct);
         }
         state.Suite = input.Mode switch
         {
@@ -214,6 +213,12 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     private static CodingTurn HistoryTurn(AgentRun previous, CodingState last, bool latest)
     {
         var answer = last.Answer ?? previous.Summary;
+        if (last.Visual is { } check && last.Disposition is "proposed" or "merged")
+        {
+            var failures = check.Tests.Where(t => t.Status != "passed").Select(t => t.Name).Take(4);
+            answer = $"Visual QA {check.Status} ({last.Disposition}). {check.Detail.TakeText(500)} " +
+                $"{check.Approval?.PreviewWarning} {string.Join(", ", failures)}\n" + answer;
+        }
         if (last.Changes.Count > 0)
         {
             answer += " " + (last.Disposition ?? previous.Status) + ": " + string.Join(", ",
@@ -228,7 +233,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     // The most recent eligible turn has a larger allowance. Expose lengths only so the
     // browser can update the estimate when a user attaches or removes a project.
     private static int TurnTokens(AgentRun run, CodingState state, bool latest) =>
-        CodingText.EstimateTokens(JsonSerializer.Serialize(HistoryTurn(run, state, latest), JsonSerializerOptions.Web));
+        CodingMemory.Tokens(HistoryTurn(run, state, latest));
 
     // Keep the source excerpts, undo data and historical model context out of routine chat polling.
     private static object Message(AgentRun run)
@@ -240,6 +245,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             state = new
             {
                 s.Usage, s.Review, s.Sandbox, s.Visual,
+                recall = s.Recall == null ? null : new { s.Recall.Provider, s.Recall.Eligible,
+                    count = s.Recall.Turns.Length, tokens = s.Recall.Turns.Sum(t => t.Tokens),
+                    relevant = s.Recall.Turns.Count(t => t.Reason == "relevant") },
                 historyTokens = run.IsTerminal ? new { latest = TurnTokens(run, s, true), older = TurnTokens(run, s, false) } : null,
                 s.Input, s.PhotoCount, s.Vision, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
                 changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits, c.Delete }),
@@ -254,10 +262,25 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     public async Task<IActionResult> Conversation(string id, [FromQuery] string project, CancellationToken ct)
     {
         var messages = new List<object>();
-        await foreach (var run in Walk(id, project, 30, ct))
+        await foreach (var run in Walk(id, project, CodingMemory.Lookback, ct))
             messages.Add(Message(run));
         messages.Reverse();
         return Ok(messages);
+    }
+
+    [HttpGet("runs/{id}/memory")]
+    public async Task<IActionResult> Memory(string id, CancellationToken ct)
+    {
+        var graph = new CodingMemoryGraph();
+        ChatProjects? selected = null;
+        await foreach (var run in Walk(id, null, CodingMemory.Lookback, ct))
+        {
+            var state = CodingState.Read(run);
+            var thread = state.ThreadId ?? run.Id;
+            selected ??= workspace.Selections.Read([thread]).GetValueOrDefault(thread) ?? ChatProjects.From(state.Input);
+            if (selected.Includes(state.Input.ProjectNames)) graph.Include(run, state);
+        }
+        return Ok(graph.Build(id));
     }
 
     [HttpGet("runs/{id}/screenshot/{capture}")]

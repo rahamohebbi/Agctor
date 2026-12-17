@@ -119,9 +119,10 @@
 .cc-sources { margin:12px 0 }
 .cc-vision-report p { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ink) }
 .cc-sources div { font-family:ui-monospace,monospace; margin-top:4px }
-#coding .pm-diagram-toolbar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; background:var(--soft); padding:8px; font-size:12px }
+#coding .pm-diagram-toolbar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; background:var(--soft); color:var(--ink); padding:8px; font-size:12px }
 #coding .pm-diagram-toolbar strong { margin-right:auto }
-#coding .pm-diagram-toolbar button { border:1px solid var(--border); border-radius:6px; background:var(--paper); padding:3px 8px }
+#coding .pm-diagram-toolbar button { border:1px solid var(--border); border-radius:6px; background:var(--paper); color:var(--ink); padding:4px 8px }
+#coding .pm-diagram-toolbar button:hover { color:var(--accent); border-color:var(--accent) }
 #coding .pm-diagram-viewport { background:white; max-height:460px; overflow:auto; padding:15px }
 .pm-diagram-visual svg { margin:auto }
 #cc-status:not(:empty),#cc-error { padding:8px 0; overflow-wrap:anywhere }
