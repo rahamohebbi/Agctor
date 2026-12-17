@@ -30,13 +30,15 @@ internal sealed partial class CodingWork
                 var supported = await model.SupportsVisionAsync(state, ct);
                 var send = supported == true;
                 var target = state.Applied ? "saved files" : "unmerged draft";
+                var scope = plan.Browser.App == "diagram" ? "Check the Mermaid component with sample data, without launching the full dashboard. " : "";
+                var prepare = plan.PrepareBrowser ? "Microsandbox will download the browser image from Microsoft if it isn't cached. " : "";
                 var share = send
                     ? $"Send one screenshot to {state.Input.Model} at {state.Server?.Url} for review?"
                     : $"Vision support for {state.Input.Model} is {(supported == false ? "unavailable" : "unconfirmed")}. Only a screenshot will be saved locally.";
                 state.Visual = new("ready", plan.Command, !state.Applied, plan, send);
                 Run.Status = "waiting";
                 Run.Question = new(Guid.NewGuid().ToString("N"), "visual",
-                    $"Run {plan.Project} ({target}, {plan.FileCount} files) in {plan.Provider} with {plan.Image} offline. {share}",
+                    $"{scope}{prepare}Run {plan.Project} ({target}, {plan.FileCount} files) in {plan.Provider} with {plan.Image} offline. {share}",
                     [new("capture", send ? "Run & verify" : "Capture only"), new("skip", "Skip")], false);
                 return state.Applied ? "Changes merged. Visual check ready." : "Visual check ready for the draft.";
             }
@@ -47,7 +49,9 @@ internal sealed partial class CodingWork
             Run.Question = null;
             Run.Reply = null;
             var exchange = Guid.NewGuid().ToString("N");
-            await workspace.Store.ActivityAsync(lease, Member.Name, "Opening " + targetPage.Route + " inside the sandbox.", ct,
+            var activity = approval.PrepareBrowser ? $"Preparing Chromium for {targetPage.Route} in Microsandbox."
+                : $"Opening {targetPage.Route} inside the sandbox.";
+            await workspace.Store.ActivityAsync(lease, Member.Name, activity, ct,
                 new(Member.Name, "Sandbox", Run.Phase, exchange, ToKind: "tool", ToDetail: approval.Provider,
                     Operation: "Screenshot", Outcome: "started"));
             var captured = false;

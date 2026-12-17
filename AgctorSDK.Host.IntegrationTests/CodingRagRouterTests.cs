@@ -27,6 +27,8 @@ public sealed class CodingRagRouterTests
     [Theory]
     [InlineData("Find SubmitOrder in Orders.cs", "CodeGraph", null)]
     [InlineData("Improve signup validation", "CodeGraph hybrid", null)]
+    [InlineData("We should add full screen button to Mermaid diagram renderer in the coding chat system.", "CodeGraph hybrid", null)]
+    [InlineData("Draw a Mermaid diagram of the architecture", "GraphRAGZero", null)]
     [InlineData("Trace dependencies of Orders.cs", "GraphRAGZero", null)]
     [InlineData("What changed in checkout?", "GraphRAGZero", "Graphiti")]
     [InlineData("Explain our previous decisions", "GraphRAGZero", "Cognee")]

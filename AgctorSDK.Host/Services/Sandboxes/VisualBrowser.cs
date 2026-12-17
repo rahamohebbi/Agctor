@@ -23,7 +23,7 @@ internal static class VisualBrowser
 
     internal static string Failure(int code) => code switch
     {
-        41 or 127 => "The sandbox needs Node.js and Chromium. Choose the visual toolchain or a compatible offline image in Overview.",
+        41 or 127 => "The browser image could not start Node.js or Chromium. Open Visual checks in Overview and verify the browser image.",
         42 => "The app did not serve the requested HTML page. Check its route, runtime and offline dependencies in the sandbox image.",
         43 => "The browser could not capture the requested page. Check for redirects, loading errors or a missing UI.",
         _ => $"Visual sandbox exited with code {code}. Check the image and resource limits in Overview."

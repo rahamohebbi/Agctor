@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace AgctorSDK.Host.Services.Sandboxes;
@@ -24,12 +25,23 @@ public sealed record SandboxResult(int Code, string Output)
     public byte[]? Screenshot { get; init; }
 }
 public sealed record SandboxSettings(string Provider = "off", string Image = "python:3.12-slim",
-    int Cpus = 2, int MemoryMiB = 2048, int TimeoutSeconds = 120, bool Tester = true, bool Reviewer = false);
+    int Cpus = 2, int MemoryMiB = 2048, int TimeoutSeconds = 120, bool Tester = true, bool Reviewer = false)
+{
+    // Existing policies with custom all-in-one images must keep using them.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VisualImage { get; init; }
+
+    internal SandboxSettings ForVisual() => this with
+    {
+        Image = VisualImage ?? (MicrosandboxSetup.Presets.Any(p => p.Image == Image) ? VisualBrowser.ImageName : Image)
+    };
+}
 public sealed record SandboxPolicy(SandboxSettings Settings, Guid Revision);
 public sealed record SandboxApproval(string Agent, string Project, string Suite, string Command, string Fingerprint,
     string Provider, string Image, Guid Revision, int FileCount)
 {
     public VisualTarget? Browser { get; init; }
+    public bool PrepareBrowser { get; init; }
 }
 
 public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, IConfiguration configuration)
@@ -56,8 +68,19 @@ public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, ICon
             throw new ArgumentException("Unknown sandbox provider.");
         if (settings.Cpus is < 1 or > 4 || settings.MemoryMiB is < 256 or > 4096 || settings.TimeoutSeconds is < 5 or > 240)
             throw new ArgumentException("Choose 1–4 CPUs, 256–4096 MiB of memory and a timeout of 5–240 seconds.");
-        if (settings.Image is not { Length: > 0 and <= 220 } ||
-            !Regex.IsMatch(settings.Image, @"\A[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*|@sha256:[0-9a-f]{64})\z",
+        ValidateImage(settings.Image);
+        if (settings.VisualImage is { } visual)
+        {
+            ValidateImage(visual);
+            if (visual != VisualBrowser.ImageName && MicrosandboxSetup.Presets.Any(p => p.Image == visual))
+                throw new ArgumentException("Choose a browser image for visual checks, or leave it blank for automatic selection.");
+        }
+    }
+
+    private static void ValidateImage(string image)
+    {
+        if (image is not { Length: > 0 and <= 220 } ||
+            !Regex.IsMatch(image, @"\A[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*|@sha256:[0-9a-f]{64})\z",
                 RegexOptions.CultureInvariant | RegexOptions.NonBacktracking))
             throw new ArgumentException("Use a trusted local OCI image with an explicit tag or sha256 digest.");
     }
@@ -104,25 +127,30 @@ public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, ICon
         return policy;
     }
 
-    internal (SandboxPolicy Policy, ISandboxProvider Provider) ForAgent(string agent)
+    internal (SandboxPolicy Policy, ISandboxProvider Provider) ForAgent(string agent, bool visual = false)
     {
         var policy = Read();
         var settings = policy.Settings;
         var provider = Resolve(settings.Provider);
         if (!(agent switch { "Tester" => settings.Tester, "Reviewer" => settings.Reviewer, _ => false }))
             throw new InvalidOperationException($"Sandbox access for {agent} is disabled in Overview.");
-        return (policy, provider);
+        return (visual ? policy with { Settings = settings.ForVisual() } : policy, provider);
     }
 
     // The only dashboard probe runs a fixed command with synthetic input and no project data.
-    public Task CheckAsync(SandboxSettings settings, CancellationToken ct) =>
-        ExclusiveAsync(async () => { await CheckInSlotAsync(settings, ct); return true; }, ct);
+    public Task CheckAsync(SandboxSettings settings, CancellationToken ct, bool visual = false) =>
+        ExclusiveAsync(async () =>
+        {
+            Validate(settings);
+            await CheckInSlotAsync(visual ? settings.ForVisual() : settings, ct, visual);
+            return true;
+        }, ct);
 
-    internal async Task CheckInSlotAsync(SandboxSettings settings, CancellationToken ct)
+    internal async Task CheckInSlotAsync(SandboxSettings settings, CancellationToken ct, bool visual = false)
     {
         Validate(settings);
         var provider = Resolve(settings.Provider);
-        if (settings.Image == VisualBrowser.ImageName)
+        if (visual || settings.Image == VisualBrowser.ImageName)
         {
             var target = new VisualTarget("static", "", "index.html", "/index.html", 390, 844);
             var sample = new SandboxJob(new Dictionary<string, string>
@@ -171,16 +199,26 @@ public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, ICon
         {
             if (approval != null)
             {
-                var current = ForAgent(approval.Agent);
-                if (current.Policy.Revision != approval.Revision || current.Policy.Settings != settings || current.Provider != provider)
+                var current = ForAgent(approval.Agent, approval.Suite == "visual");
+                if (current.Policy.Revision != approval.Revision || current.Policy.Settings != settings || current.Provider != provider ||
+                    approval.Image != settings.Image || approval.Browser != job.Browser)
                     throw new InvalidOperationException("Sandbox settings changed. Request fresh approval.");
             }
             revoked = _revoked.Token;
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, revoked);
-        deadline.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
         try
         {
+            if (approval?.PrepareBrowser == true)
+            {
+                if (provider is not MicrosandboxProvider micro || job.Browser == null ||
+                    approval.Suite != "visual" || settings.Image != VisualBrowser.ImageName)
+                    throw new InvalidOperationException("Only the approved Microsandbox browser can be prepared.");
+                // Registry access is limited to the fixed browser image. The VM still runs offline.
+                await MicrosandboxSetup.CacheAsync(micro, settings.Image, deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+            }
+            deadline.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
             var result = await provider.RunAsync(settings, job, deadline.Token);
             deadline.Token.ThrowIfCancellationRequested();
             return result;

@@ -116,21 +116,68 @@ public sealed class CodingWorkspace(IConfiguration configuration)
         }
     }
 
-    public static void ValidatePlan(string root, CodingPlan plan, CodingRequest? input = null)
+    internal const int MaxInstructionLength = 800;
+
+    // Reconcile only fresh model output. Reviews must still validate the exact checkpoint
+    // and reject a file that appeared or disappeared after planning.
+    internal static CodingPlan PreparePlan(string root, CodingPlan plan, CodingRequest input)
+    {
+        ValidatePlanShape(plan);
+        var groups = plan.Files.GroupBy(f => f.Path, StringComparer.Ordinal).ToArray();
+        var files = new List<FileTask>(groups.Length);
+        foreach (var group in groups)
+        {
+            var relative = group.Key;
+            input.Target(relative);
+            var path = SourceFiles.Resolve(root, relative);
+            var delete = group.Any(f => f.Operation == "delete");
+            if (delete && group.Any(f => f.Operation != "delete"))
+                throw new ArgumentException($"Conflicting operations for {relative}. Choose either delete or a single write.");
+
+            // An existing file always goes through the Coder's exact-match patch path.
+            var operation = delete ? "delete" : File.Exists(path) ? "edit" : "create";
+            if (operation == "create" && group.Any(f => f.Operation == "edit") && !group.Any(f => f.Operation == "create"))
+                throw new ArgumentException($"{relative} does not exist. Check the path or use create for a new file.");
+            var instruction = string.Join("\n", group.Select(f => f.Instruction?.Trim())
+                .Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal));
+            if (instruction.Length == 0 && !delete && groups.Length == 1)
+                instruction = input.Goal.Trim();
+            files.Add(new(relative, instruction, operation));
+        }
+        var prepared = plan with { Files = files.ToArray() };
+        ValidatePlan(root, prepared, input);
+        return prepared;
+    }
+
+    private static void ValidatePlanShape(CodingPlan plan)
     {
         if (string.IsNullOrWhiteSpace(plan.Summary) || plan.Summary.Length > 1500 || plan.Files is not { Length: >= 1 and <= 12 })
             throw new ArgumentException("Plan must include a summary and 1–12 files.");
+        for (var i = 0; i < plan.Files.Length; i++)
+        {
+            var file = plan.Files[i];
+            if (file == null || string.IsNullOrWhiteSpace(file.Path))
+                throw new ArgumentException($"Plan entry {i + 1} needs a relative source file path.");
+            if (file.Operation is not (null or "create" or "edit" or "delete"))
+                throw new ArgumentException("Choose create, edit or delete for " + file.Path);
+        }
+    }
+
+    public static void ValidatePlan(string root, CodingPlan plan, CodingRequest? input = null)
+    {
+        ValidatePlanShape(plan);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in plan.Files)
         {
-            if (file == null || string.IsNullOrWhiteSpace(file.Path) || string.IsNullOrWhiteSpace(file.Instruction)
-                || file.Instruction.Length > 800 || !seen.Add(file.Path.Normalize()))
-                throw new ArgumentException("Specify each source file once, with a short instruction.");
+            if (string.IsNullOrWhiteSpace(file.Instruction))
+                throw new ArgumentException($"Missing instruction for {file.Path}. Describe the change in one sentence.");
+            if (file.Instruction.Length > MaxInstructionLength)
+                throw new ArgumentException($"Shorten the combined instruction for {file.Path} to {MaxInstructionLength} characters or fewer. Omit code snippets.");
+            if (!seen.Add(file.Path.Normalize()))
+                throw new ArgumentException($"Duplicate path {file.Path}. Use the exact same spelling and casing for all edits to one file.");
             input?.Target(file.Path);
             var path = SourceFiles.Resolve(root, file.Path);
             // Older checkpoints have no operation. Only an explicit delete can remove a file.
-            if (file.Operation is not (null or "create" or "edit" or "delete"))
-                throw new ArgumentException("Choose create, edit or delete for " + file.Path);
             if (file.Operation == "create" && File.Exists(path))
                 throw new ArgumentException(file.Path + " exists. Use edit to modify it.");
             if (file.Operation is "edit" or "delete" && !File.Exists(path))

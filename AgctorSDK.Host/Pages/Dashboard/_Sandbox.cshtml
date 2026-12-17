@@ -39,9 +39,18 @@
                         <label>Timeout (seconds)<input type="number" id="sb-timeout" min="5" max="240" required /></label>
                     </div>
                 </details>
-                <details>
+                <details id="sandbox-visual">
                     <summary>Visual checks</summary>
-                    <p>Visual QA uses the same permissions as Tester for saved files and Reviewer for drafts. Choose Visual UI for static pages, or a local image with Chromium, Node.js and the app’s offline dependencies. Each run needs approval before a screenshot can go to the selected model.</p>
+                    <p id="sb-visual-note"></p>
+                    <label>Custom browser image (optional)
+                        <input id="sb-visual-image" data-preset="@AgctorSDK.Host.Services.Sandboxes.VisualBrowser.ImageName"
+                            type="text" maxlength="220" autocomplete="off" placeholder="Automatic · Chromium + Node" />
+                    </label>
+                    <p>Full ASP.NET apps need a cached image with the .NET SDK, offline packages, Node.js and Chromium. The Mermaid component can run separately with a sample diagram.</p>
+                    <div class="sb-actions">
+                        <button type="button" id="sb-visual-check">Prepare browser</button>
+                        <p id="sb-visual-plan"></p>
+                    </div>
                 </details>
             </div>
             <div class="sb-actions">

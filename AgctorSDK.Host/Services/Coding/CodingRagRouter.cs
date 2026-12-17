@@ -13,6 +13,16 @@ public sealed class CodingRagRouter(IConfiguration config, IRagProviderAdapterFa
     public const string Direct = "CodeGraph";
     public const string Hybrid = "CodeGraph hybrid";
 
+    // A request to change a diagram viewer needs the rendering code, even when
+    // the attached screenshot happens to show an architecture diagram.
+    internal static bool TargetsUiChange(CodingRequest input, string? feedback)
+    {
+        var goal = input.Goal + " " + feedback;
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        return Regex.IsMatch(goal, @"\b(buttons?|toolbar|renderer|viewer|controls?|full[ -]?screen|zoom|dropdown|modal|widget|layout|styling|css)\b", options)
+            && (input.Mode == "edit" || Regex.IsMatch(goal, @"\b(add|change|edit|fix|implement|improve|move|remove|replace|update)\b", options));
+    }
+
     private string? Collection(CodingRequest input, string id)
     {
         if (input.Multi || input.Project.Contains(':')) return null;
@@ -32,6 +42,7 @@ public sealed class CodingRagRouter(IConfiguration config, IRagProviderAdapterFa
         bool memory = Has(@"\b(remember|decisions?|agreed|prior|conventions?|last time|past discussions?)\b");
         bool docs = Has(@"\b(docs?|documentation|guides?|specifications?|requirements?|polic(y|ies)|standards?)\b");
         bool broad = input.Multi || input.Mode == "review" || history || memory || docs ||
+            !TargetsUiChange(input, feedback) &&
             Has(@"\b(architecture|overview|workflows?|flows?|dependencies|downstream|upstream|impact|across|codebase|repository|mermaid|diagram|trace|refactor|integrat(e|ion)|interact|end.to.end|review|project about|how does|how do|affected|callers?)\b");
 
         if (broad)

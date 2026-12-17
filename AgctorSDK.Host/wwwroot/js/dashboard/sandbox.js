@@ -3,6 +3,19 @@
     const el = id => document.getElementById('sb-' + id);
     const form = el('form'), controls = el('controls'), provider = el('provider');
     const preset = el('preset'), image = el('image');
+    const visual = el('visual-image'), visualButton = el('visual-check');
+    const visualPanel = document.getElementById('sandbox-visual');
+    let knownImages = [];
+    function browserImage(settings) {
+        return settings.visualImage || (knownImages.includes(settings.image) ? visual?.dataset.preset : settings.image);
+    }
+    function openVisual() {
+        if (visualPanel && location.hash === '#sandbox-visual') {
+            visualPanel.open = true;
+            visualPanel.scrollIntoView?.({ block: 'nearest' });
+        }
+    }
+    window.addEventListener('hashchange', openVisual);
     // A host still serving the previous Razor view only has manual checks.
     const micro = () => !!preset && provider.value === 'microsandbox';
     let providers = [], saved, runtime, release, operation, verified = false;
@@ -28,6 +41,7 @@
     }
     function resetProbe() {
         verified = false;
+        el('cache').querySelector('span').textContent = 'Toolchain';
         step('cache', '', preset.value || 'Local image');
         step('probe', '', 'Pending');
     }
@@ -48,8 +62,23 @@
         el('image-label').hidden = !active || !custom;
         el('manual').hidden = !custom;
         el('save').disabled = setup && !verified && (saved.provider !== provider.value || saved.image !== read().image);
+        if (visual && visualButton) {
+            const target = browserImage(read());
+            const automatic = target === visual.dataset.preset;
+            el('visual-note').textContent = automatic
+                ? 'Visual QA uses Chromium and Node separately from your test toolchain.'
+                : 'Visual QA uses ' + (target || 'the main image') + '. Test commands still use the main toolchain.';
+            visual.placeholder = automatic ? 'Automatic · Chromium + Node' : 'Use main image';
+            visualButton.disabled = setup && (!runtime || !!runtime.issue);
+            visualButton.textContent = job?.active && job.request.visual ? 'Checking browser…' :
+                setup && runtime?.canInstall ? 'Install & check browser' :
+                setup && automatic ? 'Prepare browser' : 'Check browser';
+            el('visual-plan').textContent = setup && automatic
+                ? 'Download if missing and verify a sample screenshot. Recheck UI can also prepare the browser.'
+                : 'Capture a sample with the cached image. No project files are used.';
+        }
         if (!setup) return;
-        if (job?.active || operation === 'setup') {
+        if (job?.active || operation === 'setup' || operation === 'visual') {
             el('setup').dataset.ready = 'false';
             el('install').textContent = 'Setting up…';
             el('plan').textContent = 'You can leave this page. Setup continues in the background.';
@@ -68,7 +97,8 @@
         return {
             provider: provider.value, image: micro() && preset.value || image.value.trim(), cpus: el('cpus').valueAsNumber,
             memoryMiB: el('memory').valueAsNumber, timeoutSeconds: el('timeout').valueAsNumber,
-            tester: el('tester').checked, reviewer: el('reviewer').checked
+            tester: el('tester').checked, reviewer: el('reviewer').checked,
+            visualImage: visual?.value.trim() || null
         };
     }
     function showRuntime() {
@@ -91,6 +121,7 @@
     function fill(settings) {
         provider.value = settings.provider;
         image.value = settings.image;
+        if (visual) visual.value = settings.visualImage || '';
         el('cpus').value = settings.cpus;
         el('memory').value = settings.memoryMiB;
         el('timeout').value = settings.timeoutSeconds;
@@ -99,6 +130,7 @@
     }
     function toolchains(data, selected) {
         release = data.release;
+        knownImages = data.toolchains.map(p => p.image);
         preset.replaceChildren(...data.toolchains.map(p => new Option(p.name, p.image)), new Option('Custom local image', ''));
         preset.value = selected;
     }
@@ -109,16 +141,21 @@
         const settings = request.settings;
         remember(request.id);
         fill(settings);
-        toolchains(data, request.pull ? settings.image : '');
+        const mainPreset = request.visual ? data.toolchains.some(t => t.image === settings.image) : request.pull;
+        toolchains(data, mainPreset ? settings.image : '');
+        const target = request.visual ? browserImage(settings) : settings.image;
+        if (request.visual && visualPanel) visualPanel.open = true;
         runtime = job.runtime;
-        verified = status === 'completed';
+        const passed = status === 'completed';
+        verified = passed && !request.visual;
         controls.disabled = active;
         el('cancel').hidden = !active;
         el('cancel').disabled = status === 'cancelling';
         step('runtime', runtime?.installed && !runtime.issue ? 'ok' : '', runtime?.version || 'Pending');
-        step('cache', stage === 'probe' ? 'ok' : '', stage !== 'probe' ? settings.image :
+        step('cache', stage === 'probe' ? 'ok' : '', stage !== 'probe' ? target :
             !request.pull ? 'Local image' : job.cached ? 'Already cached' : 'Downloaded');
-        step('probe', verified ? 'ok' : '', verified ? 'Passed · removed' : 'Pending');
+        step('probe', passed ? 'ok' : '', passed ? 'Passed · removed' : 'Pending');
+        el('cache').querySelector('span').textContent = request.visual ? 'Browser' : 'Toolchain';
         const current = stage === 'waiting' ? 'runtime' : stage;
         if (active) {
             const label = { waiting: 'Queued', runtime: request.install ? 'Installing…' : 'Checking…',
@@ -127,10 +164,16 @@
             message(status === 'cancelling' ? 'Stopping setup…' : {
                 waiting: 'Waiting for the current sandbox job to finish…',
                 runtime: request.install ? 'Installing and verifying Microsandbox…' : 'Checking the runtime…',
-                cache: 'Preparing ' + settings.image + '. The first download can take several minutes.',
+                cache: 'Preparing ' + target + '. The first download can take several minutes.',
                 probe: 'Checking a disposable VM with a sample file…'
             }[stage]);
             timer = setTimeout(refresh, 1200);
+        } else if (passed && request.visual) {
+            const next = settings.provider !== saved.provider || settings.image !== saved.image
+                ? 'Prepare your test toolchain and save settings to enable it.'
+                : (settings.visualImage || null) !== (saved.visualImage || null)
+                    ? 'Save your new browser image before rechecking.' : 'Return to Coding and choose Recheck UI.';
+            message('Browser verified with a sample screenshot. ' + next);
         } else if (verified) {
             message(Object.keys(settings).some(key => settings[key] !== saved[key]) ?
                 'Ready. Save settings to enable this sandbox.' : 'Sample check passed. Project files were excluded.');
@@ -205,9 +248,10 @@
                 message(saved.provider === 'off' ? 'Sandbox execution disabled.' : 'Settings saved. Each run requires approval.');
                 return;
             }
-            if (action === 'setup') {
+            if (action === 'setup' || action === 'visual' && micro()) {
                 resetProbe();
-                const request = { id: crypto.randomUUID(), settings, install: runtime.canInstall, pull: !!preset.value };
+                const request = { id: crypto.randomUUID(), settings, install: runtime.canInstall,
+                    visual: action === 'visual', pull: action === 'visual' ? browserImage(settings) === visual.dataset.preset : !!preset.value };
                 remember(request.id);
                 render();
                 message('Starting setup…');
@@ -216,10 +260,10 @@
                 return follow(data);
             }
             message('Checking with a sample file…');
-            await api('/check', 'POST', settings);
+            await api(action === 'visual' ? '/check?visual=true' : '/check', 'POST', settings);
             message('Sample check passed. Project files were excluded.');
         } catch (error) {
-            if (action === 'setup') {
+            if (action === 'setup' || action === 'visual' && micro()) {
                 // The response may have been lost after the server accepted the request.
                 const progress = await api(setupPath).catch(() => null);
                 if (progress?.job && (progress.job.active || progress.job.request.id === remembered())) {
@@ -254,10 +298,11 @@
         el('cancel').onclick = () => refresh(true);
     }
     el('check').onclick = () => perform('check');
+    if (visualButton) visualButton.onclick = () => perform('visual');
     form.oninput = event => {
         if (event.target === provider && preset) return;
         remember(null);
-        if (micro() && event.target.type !== 'checkbox') resetProbe();
+        if (micro() && event.target.type !== 'checkbox' && (event.target !== visual || job?.request.visual)) resetProbe();
         render();
         message('Unsaved settings');
     };
@@ -265,13 +310,19 @@
     api().then(data => {
         providers = data.providers;
         saved = data.settings;
+        knownImages = (data.progress?.toolchains || []).map(t => t.image);
         provider.add(new Option('Disabled', 'off'));
         for (const p of providers) provider.add(new Option(p.name, p.id));
         const latest = data.progress?.job;
-        if (preset && latest && (latest.active || latest.request.id === remembered())) return follow(data.progress);
+        if (preset && latest && (latest.active || latest.request.id === remembered())) {
+            follow(data.progress);
+            openVisual();
+            return;
+        }
         fill(saved);
         controls.disabled = false;
         render();
+        openVisual();
         if (micro()) perform('detect');
         if (data.error) message(data.error, true);
     }).catch(e => { el('current').textContent = 'Unavailable'; message(e.message, true); });

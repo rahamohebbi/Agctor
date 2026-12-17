@@ -64,7 +64,8 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
             Never claim that clicks, keyboard actions or tests ran based on a screenshot.
             """,
             JsonSerializer.Serialize(new { state.Input.Goal, expected = state.Plan?.Summary,
-                page = state.Visual?.Approval?.Browser?.Route }, JsonSerializerOptions.Web),
+                page = state.Visual?.Approval?.Browser?.Route,
+                scope = state.Visual?.Approval?.Browser?.App == "diagram" ? "Isolated Mermaid renderer with a sample diagram. Only the visible component can be assessed." : "Application page" }, JsonSerializerOptions.Web),
             new { type = "object", additionalProperties = false, required = new[] { "verdict", "evidence" },
                 properties = new { verdict = new { type = "string", @enum = new[] { "passed", "failed", "inconclusive" } },
                     evidence = Text } }, 700, [screenshot], ct);
@@ -72,7 +73,8 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
     public Task<ChatDecision> DiscussAsync(CodingState state, CancellationToken ct) => ChatAsync<ChatDecision>(state,
         """
         You are AGCTOR, the project assistant. Interpret the latest goal using this project's conversation.
-        For questions, explanations, brainstorming and diagrams use intent "answer".
+        For questions, explanations, brainstorming and requests to draw a diagram use intent "answer".
+        In auto mode, changing a diagram renderer or its controls is an edit to the application.
         In auto mode choose "review" for a read-only code review or assessment of a proposed patch.
         Respond in Markdown, citing real file paths and line numbers when possible. Be honest about missing context.
         For diagram requests include a fenced mermaid block with flowchart TD, simple IDs and quoted labels.
@@ -108,7 +110,8 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
         to create, edit or delete, dependencies before consumers. Use relative paths with forward slashes.
         For a confirmation, implement the changes requested in the preceding exchange.
         The Coder reads actual files by path. An omitted excerpt does not mean a file is missing.
-        Give each file a precise instruction including shared APIs, identifiers and tests. One entry per file.
+        List each file once. Combine all changes to it in one short instruction, without code snippets.
+        Use "edit" for existing source files, including files in the supplied context. Use "create" only for new files.
         For existing projects respect the structure and preserve unrelated work. No generated output.
         For a change a user can see in a web browser, set visualPath to the affected app-relative route,
         e.g. /Dashboard/CodeGraph, /settings, or / for the home page. No URL, query, command or fragment.
@@ -117,7 +120,9 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
         """,
         new { state.Input.Create, context = state.Context!.Hits.Select(h => new { h.Path, h.Line, h.Related, h.Excerpt }) },
         new { type = "object", additionalProperties = false, required = new[] { "summary", "files", "visualPath" },
-            properties = new { summary = Text, visualPath = Text, files = Items(new { path = Text, instruction = Text,
+            properties = new { summary = new { type = "string", minLength = 1, maxLength = 1500 }, visualPath = Text,
+                files = Items(new { path = new { type = "string", minLength = 1 },
+                instruction = new { type = "string", minLength = 1, maxLength = CodingWorkspace.MaxInstructionLength },
                 operation = new { type = "string", @enum = new[] { "create", "edit", "delete" } } }, "path", "instruction", "operation") } },
         1800, ct);
 

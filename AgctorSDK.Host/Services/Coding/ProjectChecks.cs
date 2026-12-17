@@ -12,7 +12,7 @@ public interface IAgentSandbox
     Task<SandboxResult> ExecuteAsync(SandboxApproval approval, CodingState? draft, CancellationToken ct);
 }
 
-public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sandbox) : IAgentSandbox
+public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sandbox, IWebHostEnvironment? host = null) : IAgentSandbox
 {
     public SandboxApproval? Prepare(string agent, string project, string suite, CodingState? draft, CancellationToken ct) =>
         Plan(agent, project, suite, draft, ct).Approval;
@@ -39,7 +39,7 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         }
         else if (suite is not ("unit" or "integration" or "test") || (agent == "Reviewer") != (draft != null))
             throw new ArgumentException("Unsupported sandbox request.");
-        var (policy, provider) = sandbox.ForAgent(agent);
+        var (policy, provider) = sandbox.ForAgent(agent, visual != null);
         var root = workspace.Project(project);
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
         int bytes = 0;
@@ -89,10 +89,12 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
             }
             browser = VisualChecks.Resolve(files, visual);
             var image = policy.Settings.Image;
-            if (image != VisualBrowser.ImageName && MicrosandboxSetup.Presets.Any(p => p.Image == image))
-                throw new InvalidOperationException(VisualBrowser.Failure(41));
             if (image == VisualBrowser.ImageName && browser.App == "dotnet")
-                throw new InvalidOperationException("This app needs a local image with the .NET SDK, cached dependencies, Node.js and Chromium.");
+            {
+                if (!DiagramPreview.Matches(browser, visual, files))
+                    throw new InvalidOperationException("For a full ASP.NET app, set a local browser image under Visual checks in Overview. It needs the .NET SDK, cached packages, Chromium and Node.js. Your test toolchain can stay unchanged.");
+                (browser, files) = DiagramPreview.Create(browser, files, host?.WebRootFileProvider);
+            }
         }
         string[][] commands = browser == null ? Commands(files, suite).ToArray() : [VisualBrowser.Command(browser)];
         if (commands.Length > 64) throw new InvalidOperationException("Too many test projects. Choose a smaller project.");
@@ -104,7 +106,8 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
         if (browser != null)
         {
             files.Add(VisualBrowser.DriverPath, VisualBrowser.Driver.Value);
-            description = $"{browser.App} · {browser.Directory}{browser.Entry} → {browser.Route} · {browser.Width}×{browser.Height}";
+            var page = browser.App == "diagram" ? "Mermaid component · sample diagram" : $"{browser.App} · {browser.Directory}{browser.Entry}";
+            description = $"{page} → {browser.Route} · {browser.Width}×{browser.Height}";
         }
         // Bind the approval to the actual filtered inputs, argument boundaries and provider settings.
         var fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
@@ -112,7 +115,11 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
             policy, commands, files = files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
         }));
         var approval = new SandboxApproval(agent, project, suite, description, fingerprint, provider.Name,
-            policy.Settings.Image, policy.Revision, fileCount) { Browser = browser };
+            policy.Settings.Image, policy.Revision, fileCount)
+        {
+            Browser = browser,
+            PrepareBrowser = browser != null && provider is MicrosandboxProvider && policy.Settings.Image == VisualBrowser.ImageName
+        };
         return (approval, job, provider, policy.Settings);
     }
 

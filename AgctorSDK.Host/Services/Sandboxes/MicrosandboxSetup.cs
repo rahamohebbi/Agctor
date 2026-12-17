@@ -50,7 +50,9 @@ public sealed class MicrosandboxSetup(MicrosandboxProvider provider, Microsandbo
     internal Task<bool> PrepareAsync(string image, CancellationToken ct) =>
         sandbox.ExclusiveAsync(() => PrepareInSlotAsync(image, ct), ct);
 
-    internal Task<bool> PrepareInSlotAsync(string image, CancellationToken ct)
+    internal Task<bool> PrepareInSlotAsync(string image, CancellationToken ct) => CacheAsync(provider, image, ct);
+
+    internal static Task<bool> CacheAsync(MicrosandboxProvider provider, string image, CancellationToken ct)
     {
         if (!Presets.Any(p => p.Image == image))
             throw new ArgumentException("Select a listed toolchain. Custom images must already be cached.");

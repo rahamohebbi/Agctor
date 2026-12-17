@@ -13,7 +13,10 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
     private sealed record Turn(AgentRunLease Lease, CancellationToken Cancellation);
     private sealed record SpecialistReply(string Summary, ExceptionDispatchInfo? Failure = null);
     private const string LeadId = "coding-Tech Lead";
-    private static readonly TimeSpan TurnTimeout = TimeSpan.FromMinutes(6);
+    // A cold visual run can take ten minutes to cache the image before the
+    // separately bounded offline VM starts. The worker keeps renewing the lease.
+    private static TimeSpan TurnTimeout(AgentRun run) =>
+        TimeSpan.FromMinutes(run.Phase == "VisualCheck" && run.Reply?.Choice == "capture" ? 15 : 6);
 
     private sealed class TechLead(InMemoryActorRuntime runtime, CodingFlow flow) : BaseActor(LeadId, "Tech Lead")
     {
@@ -27,7 +30,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
             async Task<string> Dispatch(CodingSpecialist member, CodingWork item)
             {
                 var reply = await runtime.SendMessageAsync<SpecialistReply>("coding-" + member.Name, item,
-                    TurnTimeout, senderId: Id, cancellationToken: work.Token);
+                    TurnTimeout(turn.Lease.Run), senderId: Id, cancellationToken: work.Token);
                 reply.Failure?.Throw();
                 return reply.Summary;
             }
@@ -81,7 +84,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
                     run.Phase = "Vision";
                 using var step = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 var task = runtime.SendMessageAsync<string>(LeadId, new Turn(lease, step.Token),
-                    TurnTimeout, cancellationToken: step.Token);
+                    TurnTimeout(run), cancellationToken: step.Token);
                 try
                 {
                     while (!task.IsCompleted)

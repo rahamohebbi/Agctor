@@ -8,6 +8,7 @@ using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Coding;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace AgctorSDK.Host.IntegrationTests;
 
@@ -15,6 +16,101 @@ public sealed class CodingFileAgentTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory().FullName;
     public void Dispose() => Directory.Delete(_root, true);
+
+    [Fact]
+    public async Task Diagram_toolbar_request_with_a_photo_finds_the_renderer_and_drafts_one_edit()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;
+        const string file = "chat-diagrams.js", original = "mermaid.render(); button('Fit');";
+        File.WriteAllText(Path.Combine(project, file), original);
+        for (var i = 0; i < 8; i++)
+        {
+            var docs = Directory.CreateDirectory(Path.Combine(project, $"sample{i}")).FullName;
+            File.WriteAllText(Path.Combine(docs, "README.md"), "Architecture overview");
+        }
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agctor:Coding:Root"] = _root, ["Agctor:Coding:StorePath"] = Path.Combine(_root, "test.db")
+        }).Build();
+        var workspace = new CodingWorkspace(config);
+        var index = new CodingRetrieval(new SourceIndex(), new Mock<IHttpClientFactory>(MockBehavior.Strict).Object, config);
+        var model = new Mock<ICodingModel>(MockBehavior.Strict);
+        model.Setup(m => m.InspectAsync(It.IsAny<CodingState>(), It.IsAny<byte[][]>(), default))
+            .ReturnsAsync(new VisionReport("Diagram toolbar", "Architecture Diagram Fit Download SVG"));
+        model.Setup(m => m.DiscussAsync(It.IsAny<CodingState>(), default)).ReturnsAsync(new ChatDecision("edit", ""));
+        model.Setup(m => m.PlanAsync(It.IsAny<CodingState>(), default)).ReturnsAsync(new CodingPlan("Add fullscreen",
+            [new(file, "Add button", "create"), new(file, "Handle Escape", "edit")]));
+        model.Setup(m => m.DraftAsync(It.IsAny<CodingState>(), new FileTask(file, "Add button\nHandle Escape", "edit"),
+            original, It.IsAny<Action<string>>(), default)).ReturnsAsync(new Patch([new("button('Fit');", "button('Fit'); button('Fullscreen');")]));
+
+        var flow = new CodingFlow(workspace, index, model.Object, new CodingFileAgent(), new Mock<IAgentSandbox>(MockBehavior.Strict).Object);
+        var input = new CodingRequest("demo", false, "Add a full screen button to the Mermaid diagram renderer", "stub", "id", Mode: "auto");
+        var run = await workspace.Store.CreateWithAttachmentsAsync(new AgentRun
+        {
+            Id = "test", RequestId = input.RequestId, RequestHash = "hash", Workflow = "coding", ScenarioId = "coding",
+            WorkspaceId = CodingFlow.Key(project), Phase = "Vision",
+            State = JsonSerializer.SerializeToElement(new CodingState(input) { PhotoCount = 1 }, JsonSerializerOptions.Web)
+        }, [new byte[] { 1 }]);
+        for (int step = 0; !run.IsTerminal && step < 8; step++)
+        {
+            var lease = await workspace.Store.ClaimAsync(TimeSpan.FromMinutes(1));
+            Assert.NotNull(lease);
+            await flow.StepAsync(lease, default);
+            run = lease.Run;
+        }
+        Assert.True(run.Status == "completed", run.Summary);
+        var state = CodingState.Read(run);
+        Assert.Equal(file, state.Context!.Hits[0].Path);
+        Assert.Equal("proposed", state.Disposition);
+        Assert.Equal(file, Assert.Single(state.Changes).Path);
+        model.Verify(m => m.PlanAsync(It.IsAny<CodingState>(), default), Times.Once);
+        Assert.Equal(original, File.ReadAllText(Path.Combine(project, file)));
+    }
+
+    [Fact]
+    public void Planner_reconciles_writes_in_order_without_relaxing_review()
+    {
+        var request = new CodingRequest("demo", false, "Add fullscreen", "m", "id");
+        var path = Path.Combine(_root, "viewer.js");
+        File.WriteAllText(path, "original");
+        var raw = new CodingPlan("Update viewer", [
+            new("viewer.js", "Add button", "create"), new("ui.css", "Style it", "create"),
+            new("viewer.js", " Add button ", "edit"), new("viewer.js", "Handle Escape", "edit")
+        ]) { VisualPath = "/viewer" };
+        var plan = CodingWorkspace.PreparePlan(_root, raw, request);
+        Assert.Equal("/viewer", plan.VisualPath);
+        Assert.Equal(new FileTask("viewer.js", "Add button\nHandle Escape", "edit"), plan.Files[0]);
+        Assert.Equal("ui.css", plan.Files[1].Path);
+        Assert.Equal(2, plan.Files.Length);
+        Assert.Throws<ArgumentException>(() => CodingWorkspace.ValidatePlan(_root, raw, request));
+        File.WriteAllText(Path.Combine(_root, "ui.css"), "concurrent change");
+        Assert.Throws<ArgumentException>(() => CodingWorkspace.ValidatePlan(_root, plan, request));
+        var single = CodingWorkspace.PreparePlan(_root, new("Update viewer", [new("viewer.js", "", "edit")]), request);
+        Assert.Equal(request.Goal, Assert.Single(single.Files).Instruction);
+    }
+
+    [Fact]
+    public void Planner_rejects_ambiguous_destructive_or_out_of_scope_operations()
+    {
+        var request = new CodingRequest("demo", false, "Update viewer", "m", "id");
+        File.WriteAllText(Path.Combine(_root, "viewer.js"), "original");
+        string Reject(params FileTask[] files) => Assert.Throws<ArgumentException>(() =>
+            CodingWorkspace.PreparePlan(_root, new("Update", files), request)).Message;
+
+        var edit = new FileTask("viewer.js", "Update", "edit");
+        Assert.Contains("Conflicting", Reject(edit, edit with { Operation = "delete" }));
+        Assert.Contains("Missing instruction", Reject(new FileTask("viewer.js", "", "delete")));
+        Assert.Contains("800", Reject(edit, edit with { Instruction = new string('x', 799) }));
+        Assert.Contains("Duplicate", Reject(edit, edit with { Path = "VIEWER.js", Operation = "create" }));
+        Reject(edit, edit with { Operation = "copy" });
+        Reject(edit with { Path = "../viewer.js", Operation = "create" });
+        Reject(edit with { Path = "missing.js" });
+        Reject(edit with { Path = "" });
+        Reject(Enumerable.Repeat(edit, 13).ToArray());
+        Assert.Throws<ArgumentException>(() => CodingWorkspace.PreparePlan(_root, new("Update", [edit]),
+            request with { Projects = ["demo", "other"] }));
+    }
 
     [Fact]
     public void Review_replays_the_whole_draft_and_rejects_conflicts_stale_sources_and_invalid_rollback()
@@ -89,6 +185,7 @@ public sealed class CodingFileAgentTests : IDisposable
         var state = CodingState.Read(proposal);
         Assert.Equal("proposed", state.Disposition);
         Assert.Equal(3, state.Changes.Count);
+        Assert.Equal(new FileTask("main.py", "Change greeting\nPrint the new value", "edit"), state.Plan!.Files[1]);
         Assert.True(state.Changes[2].Delete);
         Assert.Equal(2, model.Drafts);
         Assert.Equal(1, model.Discussions);
@@ -189,9 +286,14 @@ public sealed class CodingFileAgentTests : IDisposable
                 Discussions++;
                 return Answer(new ChatDecision("answer", "Update main.py, add lib/greet.py and delete obsolete.txt."));
             }
-            if (fields.TryGetProperty("files", out _))
+            if (fields.TryGetProperty("files", out var files))
+            {
+                var instruction = files.GetProperty("items").GetProperty("properties").GetProperty("instruction");
+                Assert.Equal(800, instruction.GetProperty("maxLength").GetInt32());
                 return Answer(new CodingPlan("Update greeting", [new("lib/greet.py", "Add greeting", "create"),
-                    new("main.py", "Change greeting", "edit"), new("obsolete.txt", "Remove obsolete file", "delete")]));
+                    new("main.py", "Change greeting", "create"), new("obsolete.txt", "Remove obsolete file", "delete"),
+                    new("main.py", "Print the new value", "edit")]));
+            }
             Assert.True(body.GetProperty("stream").GetBoolean());
             if (++Drafts == 1)
             {

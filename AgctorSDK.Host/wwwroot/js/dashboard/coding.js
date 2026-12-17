@@ -530,8 +530,8 @@
         if (check.approval) card.append(make('small', check.approval.command + ' · ' + check.approval.provider));
         if (status !== 'ready') card.append(make('p', interrupted ? 'The check stopped before verification.' : check.detail));
         if (status === 'unavailable') {
-            const link = make('a', 'Sandbox settings ↗');
-            link.href = '/Dashboard#sandbox';
+            const link = make('a', 'Visual check settings ↗');
+            link.href = '/Dashboard#sandbox-visual';
             card.append(link);
         }
         card.open = ['ready', 'unavailable', 'failed', 'inconclusive'].includes(status);

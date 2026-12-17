@@ -75,11 +75,15 @@ Only validated changes enter the proposal. The live preview stays in memory and 
 
 When you merge a visible change in Coding, AGCTOR uses the planner’s suggested page and the changed files to decide whether to offer a visual check. For a draft, select **Check UI** before merging. The sandbox uses the **Tester** grant for saved files and **Reviewer** for drafts. A chat can have multiple projects attached, but a visual check needs a change confined to one project.
 
-1. On [Overview](http://localhost:5274/Dashboard#sandbox), choose **Microsandbox → Visual UI · Chromium + Node** and verify the image. This preset opens a synthetic page and validates the screenshot before you save. For a framework app, use a trusted local image with the app’s offline dependencies.
+1. Keep your normal test toolchain selected. With a built-in toolchain, Visual QA uses Chromium and Node in a separate browser image. On Microsandbox the first approved visual run downloads this image if missing. To prepare it in advance, select **Prepare browser** under [Visual checks](http://localhost:5274/Dashboard#sandbox-visual). The probe uses a sample page without project data. Docker requires a locally cached image.
 2. Review the project, route, viewport, image and Ollama destination. **Run & verify** approves one isolated launch and sends the screenshot to this turn’s vision model. **Capture only** is offered when vision support is missing or unknown. **Skip** leaves files unchanged. Source or policy changes invalidate approval.
 3. Open **Visual QA** below the diff to see the verdict and enlarge the screenshot. **Recheck UI** requests fresh approval. Failed or stopped checks leave the original merge and revert controls available. Screenshots are kept separately from attachments in the local coding database without encryption. A new capture replaces the previous screenshot for that turn.
 
 The browser opens a clean session at a local route. A request mentioning mobile or phone uses 390 × 844, otherwise 1280 × 800. Describe the relevant route in the request. A screenshot can show a missing button, clipped text or a layout problem. It cannot prove that clicking the button works. A page behind authentication or a UI state requiring previous actions may be inconclusive. No browser session, personal cookies or host project directory is mounted.
+
+For AGCTOR CodeGraph diagram edits, the built-in browser runs the Mermaid component with a sample flowchart. It uses the selected draft or saved renderer, page styles and AGCTOR’s bundled Mermaid library. The approval and report label this as a component check. It does not launch ASP.NET, read previous chats or test keyboard interactions.
+
+For full application checks, set **Custom browser image** under **Visual checks** and save settings. The image must already be cached. The browser probe verifies that a sample page can be captured. App-specific dependencies are checked when the app starts. Existing custom test images continue to serve both purposes unless you choose a separate browser image.
 
 | App | Guest requirements |
 | --- | --- |

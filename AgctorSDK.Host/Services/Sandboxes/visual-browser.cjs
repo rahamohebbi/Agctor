@@ -34,7 +34,8 @@ function serve() {
         '.html':'text/html', '.json':'application/json', '.txt':'text/plain' };
     server = http.createServer((req, res) => {
         try {
-            const name = decodeURIComponent(new URL(req.url, origin).pathname);
+            let name = decodeURIComponent(new URL(req.url, origin).pathname);
+            if (target.app === 'diagram' && name === target.route) name = '/index.html';
             const file = path.resolve(root, '.' + (name.endsWith('/') ? name + 'index.html' : name));
             if (!file.startsWith(root + '/') || !fs.statSync(file).isFile()) throw Error();
             const body = fs.readFileSync(file);
@@ -46,7 +47,7 @@ function serve() {
 }
 
 async function launch() {
-    if (target.app === 'static') serve();
+    if (target.app === 'static' || target.app === 'diagram') serve();
     else {
         const dotnet = target.app === 'dotnet';
         const args = dotnet ? ['run','--project','./' + target.entry,'--no-launch-profile','--','--urls',origin]
@@ -125,8 +126,11 @@ async function capture() {
     if (nav.errorText) throw Error();
     for (let i=0; i<100; i++) {
         await sleep(125);
+        const ready = target.app === 'diagram'
+            ? "!!document.querySelector('.pm-diagram-visual svg') && !!document.querySelector('.pm-diagram-toolbar')"
+            : "!!(document.body?.childElementCount || document.body?.innerText.trim())";
         const {result} = await call('Runtime.evaluate', {
-            expression: "document.readyState === 'complete' && document.fonts.status === 'loaded' && !!(document.body?.childElementCount || document.body?.innerText.trim())"
+            expression: "document.readyState === 'complete' && document.fonts.status === 'loaded' && " + ready
         }).catch(() => ({}));
         if (!result?.value) continue;
         await sleep(600);

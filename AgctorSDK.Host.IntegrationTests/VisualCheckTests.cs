@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services.Coding;
 using AgctorSDK.Host.Services.Sandboxes;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using SixLabors.ImageSharp;
@@ -15,6 +17,171 @@ public sealed class VisualCheckTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory().FullName;
     public void Dispose() => Directory.Delete(_root, true);
+
+    [Fact]
+    public async Task Python_policy_checks_the_CodeGraph_draft_with_the_real_renderer_and_preserves_regular_tests()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName;
+        void Add(string path, string content)
+        {
+            var file = Path.Combine(project, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, content);
+        }
+        const string page = "App/Pages/Dashboard/CodeGraph.cshtml";
+        const string script = "App/wwwroot/js/dashboard/chat-diagrams.js";
+        const string before = "function enhance() {}";
+        const string after = "function enhance() { toolbar.add('Fullscreen'); }";
+        Add("App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"/>");
+        Add(page, """<style>.toolbar{display:flex}</style><script src="~/js/dashboard/chat-diagrams.js"></script>""");
+        Add(script, before);
+        Add("App/wwwroot/js/dashboard/code-graph.js", "unused();");
+        Add("App/wwwroot/css/coding.css", ".toolbar{margin:1px}");
+        Add("test_demo.py", "pass");
+        Add("appsettings.json", "private");
+        var state = new CodingState(new("demo", false, "Add a fullscreen button to the Mermaid diagram", "stub", "req"))
+        {
+            Plan = new CodingPlan("Update diagram", [new(script, "Update", "edit")]) { VisualPath = "/Dashboard/CodeGraph" },
+            Disposition = "proposed",
+            Changes = [new(script, SourceFiles.Hash(before), [new(before, after)], "Text", SourceFiles.Hash(after),
+                [new(0, after.Length, before)])]
+        };
+        using var factory = new AgctorWebApplicationFactory();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agctor:Sandbox:SettingsPath"] = Path.Combine(_root, "settings.json"), ["Agctor:Coding:Root"] = _root
+        }).Build();
+        var provider = new TestSandboxProvider();
+        var service = new SandboxService([provider], config);
+        var settings = new SandboxSettings(provider.Id, Reviewer: true);
+        service.Save(settings);
+        var checks = new ProjectChecks(new CodingWorkspace(config), service, factory.Services.GetRequiredService<IWebHostEnvironment>());
+        SandboxApproval Ask() => checks.Prepare("Reviewer", "demo", "visual", state, default)!;
+        var approval = Ask();
+        Assert.Equal("diagram", approval.Browser!.App);
+        Assert.Equal(VisualBrowser.ImageName, approval.Image);
+        Assert.Equal("python:3.12-slim", checks.Prepare("Tester", "demo", "test", null, default)!.Image);
+        Assert.Empty(provider.Jobs);
+        await checks.ExecuteAsync(approval, state, default);
+        var files = Assert.Single(provider.Jobs).Files;
+        Assert.Equal(after, files["js/dashboard/chat-diagrams.js"]);
+        Assert.Contains("AgctorDiagrams.enhance", files["index.html"]);
+        Assert.Contains(".toolbar{display:flex}", files["index.html"]);
+        Assert.Contains("lib/mermaid/mermaid.tiny-12.2.0.js", files.Keys);
+        Assert.DoesNotContain("js/dashboard/code-graph.js", files.Keys);
+        Assert.DoesNotContain("appsettings.json", files.Keys);
+        Assert.DoesNotContain("test_demo.py", files.Keys);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(project, script)));
+        Assert.Equal(settings, service.Read().Settings);
+
+        service.Save(settings with { VisualImage = "local/aspnet:browser" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => checks.ExecuteAsync(approval, state, default));
+        var full = Ask();
+        Assert.Equal("local/aspnet:browser", full.Image);
+        Assert.Equal("dotnet", full.Browser!.App);
+        Assert.False(full.PrepareBrowser);
+        service.Save(settings with { Reviewer = false });
+        Assert.Throws<InvalidOperationException>(() => Ask());
+        Assert.Single(provider.Jobs);
+    }
+
+    private string FakeMicrosandbox(byte[] screenshot)
+    {
+        var cli = Path.Combine(_root, "msb");
+        File.WriteAllText(cli, """
+            #!/bin/sh
+            set -eu
+            base=$(dirname "$0")
+            echo "$*" >> "$base/log"
+            case "$*" in
+              "--version") echo "msb 0.8.5" ;;
+              "doctor"|"--local rm "*) exit 0 ;;
+              "image inspect --format json "*) test -f "$base/cached" ;;
+              "image pull --quiet "*) touch "$base/cached" ;;
+              "--local run "*) tar -tf - > "$base/files"; cat "$base/shot" ;;
+              *) exit 1 ;;
+            esac
+            """);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        File.WriteAllText(Path.Combine(_root, "shot"), "AGCTOR_SCREEN:" + Convert.ToBase64String(screenshot));
+        return cli;
+    }
+
+    [Fact]
+    public async Task Approved_Microsandbox_visual_runs_cache_only_the_browser_and_reuse_it()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var cli = FakeMicrosandbox(Frame());
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agctor:Sandbox:Executables:microsandbox"] = cli,
+            ["Agctor:Sandbox:SettingsPath"] = Path.Combine(_root, "policy.json"), ["Agctor:Coding:Root"] = _root
+        }).Build();
+        var service = new SandboxService([new MicrosandboxProvider(config)], config);
+        var checks = new ProjectChecks(new CodingWorkspace(config), service);
+        var settings = new SandboxSettings("microsandbox");
+        service.Save(settings);
+        const string page = "<h1>Demo</h1>";
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "demo")).FullName, "index.html"), page);
+        var state = new CodingState(new("demo", false, "Style page", "stub", "req"))
+        {
+            Plan = new("Style", [new("index.html", "Style")]), Applied = true, Disposition = "merged",
+            Changes = [new("index.html", null, [new("", page)], "", SourceFiles.Hash(page))]
+        };
+        SandboxApproval Ask() => checks.Prepare("Tester", "demo", "visual", state, default)!;
+        var approval = Ask();
+        Assert.True(approval.PrepareBrowser);
+        var log = Path.Combine(_root, "log");
+        Assert.False(File.Exists(log));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            checks.ExecuteAsync(approval with { PrepareBrowser = false }, state, default));
+        Assert.False(File.Exists(log));
+        for (var i = 0; i < 2; i++)
+            Assert.NotNull((await checks.ExecuteAsync(Ask(), state, default)).Screenshot);
+        var calls = File.ReadAllLines(log);
+        Assert.Equal("image pull --quiet " + VisualBrowser.ImageName, Assert.Single(calls, c => c.StartsWith("image pull ")));
+        Assert.Equal(2, calls.Count(c => c.StartsWith("--local run ") && c.Contains("--no-net") &&
+            c.Contains("--pull never") && c.Contains(VisualBrowser.ImageName)));
+        Assert.Equal(settings, service.Read().Settings);
+    }
+
+    [Fact]
+    public async Task Overview_can_prepare_the_browser_without_replacing_the_Python_toolchain()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var cli = FakeMicrosandbox(Frame(width: 390, height: 844));
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Sandbox:Executables:microsandbox"] = cli,
+                ["Agctor:Sandbox:SettingsPath"] = Path.Combine(_root, "policy.json")
+            })));
+        using var client = app.CreateClient();
+        var service = app.Services.GetRequiredService<SandboxService>();
+        var policy = service.Save(new("microsandbox"));
+        var page = await client.GetStringAsync("/Dashboard");
+        Assert.Contains("sb-visual-image", page);
+        Assert.Contains("sb-visual-check", page);
+        client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        const string url = "/api/sandbox/microsandbox/setup";
+        var request = new MicrosandboxRequest(Guid.NewGuid(), policy.Settings, false, true, Visual: true);
+        var invalid = request with { Settings = request.Settings with { VisualImage = "custom/app:browser" } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(url, invalid)).StatusCode);
+        Assert.False(File.Exists(Path.Combine(_root, "log")));
+        (await client.PostAsJsonAsync(url, request)).EnsureSuccessStatusCode();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (app.Services.GetRequiredService<MicrosandboxJobs>().Latest!.Active)
+            await Task.Delay(30, timeout.Token);
+        var job = (await client.GetFromJsonAsync<JsonElement>(url)).GetProperty("job");
+        Assert.Equal("completed", job.GetProperty("status").GetString());
+        Assert.True(job.GetProperty("request").GetProperty("visual").GetBoolean());
+        Assert.Equal(policy, service.Read());
+        var calls = File.ReadAllLines(Path.Combine(_root, "log"));
+        Assert.Contains("image pull --quiet " + VisualBrowser.ImageName, calls);
+        Assert.DoesNotContain(calls, line => line.Contains("python:"));
+        Assert.Contains("index.html", File.ReadAllText(Path.Combine(_root, "files")));
+    }
 
     [Fact]
     public void Planner_hints_and_edits_identify_UI_and_only_allow_local_page_paths()
@@ -251,11 +418,11 @@ public sealed class VisualCheckTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
-    private static byte[] Frame(bool blank = false)
+    private static byte[] Frame(bool blank = false, int width = 1280, int height = 800)
     {
-        using var image = new Image<Rgb24>(1280, 800);
+        using var image = new Image<Rgb24>(width, height);
         if (!blank)
-            for (int i = 0; i < 640; i++)
+            for (int i = 0; i < width / 2; i++)
             for (int j = 0; j < 100; j++) image[i, j] = new Rgb24(20, 50, 190);
         using var buffer = new MemoryStream();
         image.SaveAsPng(buffer);

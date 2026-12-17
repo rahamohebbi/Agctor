@@ -65,6 +65,7 @@ public sealed class SandboxTests : IDisposable
         Assert.Contains("docker", providers);
         Assert.Equal("off", data.GetProperty("settings").GetProperty("provider").GetString());
         foreach (var invalid in new[] { settings with { Image = "--privileged" }, settings with { Provider = "host" },
+                     settings with { VisualImage = "--privileged" }, settings with { VisualImage = "python:3.12-slim" },
                      settings with { Image = "file:///tmp/disk" }, settings with { Cpus = 0 }, settings with { TimeoutSeconds = 500 } })
             Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url, invalid)).StatusCode);
         Assert.Empty(fake.Jobs);

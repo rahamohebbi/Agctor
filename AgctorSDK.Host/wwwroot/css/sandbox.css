@@ -39,4 +39,7 @@
 .sb-actions #sb-start,.sb-actions #sb-install { background:#315aca; border-color:#315aca; color:white }
 #sb-setup[data-ready=true] #sb-install { color:var(--sb-accent); background:var(--sb-bg); border-color:var(--sb-edge) }
 .sb-panel select,.sb-grid label { min-width:0 }
+#sandbox-visual { margin-top:8px; scroll-margin-top:90px }
+#sandbox-visual label { display:block; margin-top:12px }
+#sb-visual-plan { flex:1 1 175px; font-size:12px; overflow-wrap:anywhere }
 @media(max-width:660px){ .sb-steps { grid-template-columns:1fr } .sb-steps li { grid-template-columns:20px 1fr 1fr } .sb-steps li::before { grid-row:span 1 } .sb-steps small { text-align:right } }

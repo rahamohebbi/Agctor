@@ -111,7 +111,7 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         var filesRequested = RequestsFiles(state);
         if (filesRequested && state.History.Length > 0) query += " " + state.History[^1].Assistant.TakeText(1200);
         if (state.Vision != null) query += " " + state.Vision.SearchTerms;
-        if (state.Input.Mode is "auto" or "ask" &&
+        if (state.Input.Mode is "auto" or "ask" && !CodingRagRouter.TargetsUiChange(state.Input, state.Feedback) &&
             Regex.IsMatch(state.Input.Goal, @"\b(project|architecture|overview|mermaid|codebase|repository)\b",
                 RegexOptions.IgnoreCase))
             query += " README.md Program.cs package.json main.py";
@@ -159,8 +159,7 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
     public async Task<string> Plan()
     {
         var plan = await AskModel(() => model.PlanAsync(state, ct));
-        CodingWorkspace.ValidatePlan(SourceRoot, plan, state.Input);
-        state.Plan = plan;
+        state.Plan = CodingWorkspace.PreparePlan(SourceRoot, plan, state.Input);
         Run.Phase = "Code";
         return plan.Summary;
     }

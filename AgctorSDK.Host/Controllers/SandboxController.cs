@@ -53,9 +53,9 @@ public sealed class SandboxController(SandboxService service, MicrosandboxSetup 
     public IActionResult Save(SandboxSettings settings) => Ok(service.Save(settings).Settings);
 
     [HttpPost("check")]
-    public async Task<IActionResult> Check(SandboxSettings settings, CancellationToken ct)
+    public async Task<IActionResult> Check(SandboxSettings settings, CancellationToken ct, [FromQuery] bool visual = false)
     {
-        await service.CheckAsync(settings, ct);
+        await service.CheckAsync(settings, ct, visual);
         return NoContent();
     }
 }

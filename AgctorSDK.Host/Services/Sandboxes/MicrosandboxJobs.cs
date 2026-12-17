@@ -1,6 +1,9 @@
 namespace AgctorSDK.Host.Services.Sandboxes;
 
-public sealed record MicrosandboxRequest(Guid Id, SandboxSettings Settings, bool Install, bool Pull);
+public sealed record MicrosandboxRequest(Guid Id, SandboxSettings Settings, bool Install, bool Pull, bool Visual = false)
+{
+    internal SandboxSettings Target => Visual ? Settings.ForVisual() : Settings;
+}
 public sealed record MicrosandboxJob(MicrosandboxRequest Request, string Stage = "waiting", string Status = "running",
     MicrosandboxStatus? Runtime = null, bool? Cached = null, string? Error = null)
 {
@@ -24,7 +27,7 @@ public sealed class MicrosandboxJobs(SandboxService sandbox, MicrosandboxSetup s
         if (request.Id == Guid.Empty || request.Settings?.Provider != "microsandbox")
             throw new ArgumentException("Select Microsandbox and supply a setup ID.");
         sandbox.Validate(request.Settings);
-        if (request.Pull && !MicrosandboxSetup.Presets.Any(p => p.Image == request.Settings.Image))
+        if (request.Pull && !MicrosandboxSetup.Presets.Any(p => p.Image == request.Target.Image))
             throw new ArgumentException("Custom images must already be cached.");
         lock (_gate)
         {
@@ -95,11 +98,11 @@ public sealed class MicrosandboxJobs(SandboxService sandbox, MicrosandboxSetup s
         if (request.Pull)
         {
             lock (_gate) _latest = _latest! with { Stage = "cache" };
-            var cached = await setup.PrepareInSlotAsync(request.Settings.Image, ct);
+            var cached = await setup.PrepareInSlotAsync(request.Target.Image, ct);
             lock (_gate) _latest = _latest! with { Cached = cached };
         }
         lock (_gate) _latest = _latest! with { Stage = "probe" };
-        await sandbox.CheckInSlotAsync(request.Settings, ct);
+        await sandbox.CheckInSlotAsync(request.Target, ct, request.Visual);
         return true;
     }
 }
