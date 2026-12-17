@@ -91,7 +91,13 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.Coding.CodingRetrieval>();
         services.AddSingleton<Services.Coding.ICodingModel, Services.Coding.CodingModel>();
         services.AddSingleton<Services.Coding.CodingFileAgent>();
-        services.AddSingleton<Services.Sandboxes.ISandboxProvider, Services.Sandboxes.MicrosandboxProvider>();
+        services.AddSingleton<Services.Sandboxes.MicrosandboxProvider>();
+        services.AddSingleton<Services.Sandboxes.ISandboxProvider>(sp => sp.GetRequiredService<Services.Sandboxes.MicrosandboxProvider>());
+        services.AddHttpClient<Services.Sandboxes.MicrosandboxInstaller>(client => client.Timeout = TimeSpan.FromMinutes(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddTransient<Services.Sandboxes.MicrosandboxSetup>();
+        services.AddSingleton<Services.Sandboxes.MicrosandboxJobs>();
+        services.AddHostedService(sp => sp.GetRequiredService<Services.Sandboxes.MicrosandboxJobs>());
         services.AddSingleton<Services.Sandboxes.ISandboxProvider, Services.Sandboxes.DockerSandboxProvider>();
         services.AddSingleton<Services.Sandboxes.SandboxService>();
         services.AddSingleton<Services.Coding.IAgentSandbox, Services.Coding.ProjectChecks>();

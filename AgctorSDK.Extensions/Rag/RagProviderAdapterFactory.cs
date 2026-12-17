@@ -18,7 +18,8 @@ public sealed class RagProviderAdapterFactory : IRagProviderAdapterFactory
         [RagProviderIds.None] = typeof(NullRagProviderAdapter),
         [RagProviderIds.LightRag] = typeof(LightRagProviderAdapter),
         [RagProviderIds.Graphiti] = typeof(GraphitiProviderAdapter),
-        [RagProviderIds.Cognee] = typeof(CogneeProviderAdapter)
+        [RagProviderIds.Cognee] = typeof(CogneeProviderAdapter),
+        [RagProviderIds.GraphRagZero] = typeof(GraphRagZeroProviderAdapter)
     };
 
     private readonly IServiceProvider _serviceProvider;

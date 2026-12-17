@@ -17,6 +17,8 @@ With **Auto** selected, press Enter to send each message. Shift + Enter adds a l
 
 Use **Ask only** for a read-only conversation, or choose **Edit** or a test suite to specify the action yourself. Use **Agent graph** to see the latest turn's agents and the messages they exchanged. Open the graph on an earlier reply to inspect that turn. This view shows workflow activity. The architecture diagram in chat is the model's interpretation of the selected source excerpts.
 
+You can leave Coding during a run. AGCTOR Host continues processing while you use another tab, page or chat. Returning reconnects to the same run, including its elapsed time, live file preview and pending approvals. Each browser tab remembers its own conversation and unsent follow-up text for the session. Finish uploading photos before leaving. **Stop** explicitly cancels the selected task. No approval is granted by navigating away.
+
 **Recent chats** groups the latest 100 runs into threads. Opening a thread restores its project list and up to 30 turns. AGCTOR considers the last six turns when assembling model context, skipping turns that used any project no longer attached. This context can include draft edits and test results. Changing the model or server for a follow-up shares that context with the newly selected server.
 
 ## Edit or retry a message
@@ -47,7 +49,7 @@ The activity button beside **Graph** shows the current agent, task and elapsed t
 
 ## Arrange the agent graph
 
-Open **Agent graph** to see the coding team, even before sending your first message. The **Tech Lead** delegates work through seven local actor mailboxes. **Vision** reads attachments, **Indexer** finds source excerpts, and **Discussion** answers questions or identifies the next task. **Planner** defines file changes, **Coder** drafts them, **Reviewer** checks the proposal, and **Tester** detects and runs approved test commands. The worker saves each handoff and runs one model request at a time.
+Open **Agent graph** to see the coding team, even before sending your first message. The **Tech Lead** delegates work through nine local actor mailboxes. **Vision** reads attachments, **RAG Router** chooses how to retrieve evidence, **Indexer** finds source excerpts, and **Discussion** answers questions or identifies the next task. **Planner** defines file changes, **Coder** drafts them, **Reviewer** checks the proposal, and **Tester** detects and runs approved test commands. **Visual QA** launches a browser in the sandbox and hands the screenshot to **Vision** through the Tech Lead. The worker saves each handoff and runs one model request at a time.
 
 The **Coding team** view dims specialists that have no activity in this turn. Select **Conversation flow** to see just the recorded routes, including Ollama requests. Open **Graph** on an earlier reply to inspect that turn. Each view saves its own layout. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
 
@@ -69,15 +71,35 @@ Only validated changes enter the proposal. The live preview stays in memory and 
 - **Ignore** closes a proposal without applying it.
 - **Revert** restores edited and deleted files and removes files created by that change. It checks all affected paths first and refuses if any changed or a deleted file was recreated. Empty directories can remain.
 
+## Verify a UI change
+
+When you merge a visible change in Coding, AGCTOR uses the planner’s suggested page and the changed files to decide whether to offer a visual check. For a draft, select **Check UI** before merging. The sandbox uses the **Tester** grant for saved files and **Reviewer** for drafts. A chat can have multiple projects attached, but a visual check needs a change confined to one project.
+
+1. On [Overview](http://localhost:5274/Dashboard#sandbox), choose **Microsandbox → Visual UI · Chromium + Node** and verify the image. This preset opens a synthetic page and validates the screenshot before you save. For a framework app, use a trusted local image with the app’s offline dependencies.
+2. Review the project, route, viewport, image and Ollama destination. **Run & verify** approves one isolated launch and sends the screenshot to this turn’s vision model. **Capture only** is offered when vision support is missing or unknown. **Skip** leaves files unchanged. Source or policy changes invalidate approval.
+3. Open **Visual QA** below the diff to see the verdict and enlarge the screenshot. **Recheck UI** requests fresh approval. Failed or stopped checks leave the original merge and revert controls available. Screenshots are kept separately from attachments in the local coding database without encryption. A new capture replaces the previous screenshot for that turn.
+
+The browser opens a clean session at a local route. A request mentioning mobile or phone uses 390 × 844, otherwise 1280 × 800. Describe the relevant route in the request. A screenshot can show a missing button, clipped text or a layout problem. It cannot prove that clicking the button works. A page behind authentication or a UI state requiring previous actions may be inconclusive. No browser session, personal cookies or host project directory is mounted.
+
+| App | Guest requirements |
+| --- | --- |
+| Static HTML | Visual UI preset. The embedded Node server serves the changed page or index.html. |
+| Node web app | An npm dev or start script that listens on port 4173. Supply dependencies in the image, for example through a global toolchain and a configured NODE_PATH. |
+| ASP.NET Core | A web SDK project, a compatible .NET SDK, an offline package cache accessible to UID 65534 and any required runtime assets. The runner uses dotnet run without launch profiles. |
+
+Custom browser images need Node.js 22 or newer and Chromium at `/usr/bin/chromium`, `/usr/bin/chromium-browser`, `/usr/bin/google-chrome` or the standard Playwright browser directory. Use a writable temporary directory and provide any application assets omitted by the source filter. Docker runs with an empty temporary filesystem, so use preinstalled global tools or dependencies outside that filesystem. Only use trusted projects and images. Chromium runs with its internal sandbox disabled inside the unprivileged guest. Prefer Microsandbox for VM isolation. Nothing falls back to a host browser or host app.
+
 ## Configure the coding sandbox
 
 Execution starts disabled. On [Overview](http://localhost:5274/Dashboard#sandbox), open **Coding sandbox** and select **Microsandbox** for a local Linux microVM or **Docker** for a local Linux container. Docker shares its host kernel. Prefer a VM for unfamiliar projects. Keep the host, runtime and images patched.
 
-1. Install a trusted runtime outside the repository. The Microsandbox adapter targets the [msb 0.8.5 CLI](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.5). It requires hardware virtualization. Docker uses the local Docker socket or Windows named pipe. Administrators can set an absolute CLI path through `Agctor:Sandbox:Executables:microsandbox` or `Agctor:Sandbox:Executables:docker`.
-2. Preload a trusted Linux image in the selected runtime. For Python standard library tests, for example, use `msb pull python:3.12-slim` in a local context or `docker pull python:3.12-slim` before selecting `python:3.12-slim`. Prefer an immutable image digest for repeatable approvals. A tag can be retargeted locally. The image needs `/bin/sh`, `mkdir`, `tar`, `cat`, writable `/tmp` for UID 65534, and your test tools. Prepare offline dependencies in the image. A bare SDK image will often lack the packages for your project.
-3. Choose **Check sandbox**. This launches a disposable guest with one synthetic text file. A successful probe verifies file transfer and basic command execution. Test your project's toolchain separately.
+1. Open **Set up Microsandbox** on the host's localhost dashboard. Choose Python, .NET, Node.js, Go, Rust or Visual UI. **Install & verify** downloads the official [Microsandbox 0.8.5 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.5) for Apple silicon, Linux x64/ARM64 or Windows x64/ARM64. AGCTOR verifies the archive against its pinned SHA-256, then installs the CLI and firmware together in the current account’s private `~/.agctor/msb-0.8.5` folder. No admin privileges, installer scripts or PATH edits are used. Existing installations are reused by **Prepare & verify**.
+2. Setup checks the host with `msb doctor`, caches the selected public image if missing, then creates and removes a test VM with synthetic input. Visual UI captures a sample page and other language presets check the toolchain version. AGCTOR Host keeps the setup running when you leave Overview. Return to see the current step or result, including the unsaved image and resource limits. **Cancel setup** explicitly stops the job. Restarting the host ends it. A retry reuses completed downloads. Hardware virtualization must be available to the AGCTOR process. OS-level permissions and features such as Linux KVM access or Windows Hypervisor Platform may require an administrator. The portal does not change those settings.
+3. The presets include the language tools. Tests run offline, so project-specific packages must already be available in the image. For a prepared image, choose **Custom local image** and enter a cached tag or digest. The managed CLI uses its installation folder as `MSB_HOME`, including its own image cache. Custom images are never downloaded by AGCTOR. Prefer an immutable digest for repeatable approvals. Docker users need an existing local Docker installation and a preloaded image, then **Check sandbox**. Both providers require a Linux image with `/bin/sh`, `mkdir`, `tar`, `cat` and writable `/tmp` for UID 65534.
 4. Grant **Tester** permission to run saved files and optionally **Reviewer** permission to check unmerged changes. Set resource limits and select **Save settings**. Settings are stored in the user's local application data under `Agctor/sandbox.json`. Set `Agctor:Sandbox:SettingsPath` to change this location. Keep it outside any agent-editable workspace.
 5. In Coding, choose a test suite or ask to run tests. For an unmerged single-project proposal, select **Test draft** immediately after the proposal, then send the request. Review the detected command, project, image and file count. **Run in sandbox** authorizes that snapshot. **Skip** executes nothing. If the files or settings change, retry the request for a new approval.
+
+Administrators can set an absolute CLI path through `Agctor:Sandbox:Executables:microsandbox` or `Agctor:Sandbox:Executables:docker`. Set `Agctor:Sandbox:RuntimeRoot` to change the managed runtime parent directory. Keep both runtime and settings outside agent-editable workspaces. A missing CLI override blocks managed installation. Setup needs network access to GitHub release assets and the selected image registry. The host HTTPS proxy is available to image downloads only. Setup leaves agent permissions unchanged until settings are saved.
 
 Tester uses the selected primary project. Click the project's name to move the **Tests** label in a multi-project chat. Reviewer overlays draft edits, creations and deletions in memory. No test changes are copied back. Merge remains a separate action. View the sandbox handoff under **Graph → Conversation flow**.
 
@@ -122,11 +144,55 @@ Use Host environment variables or the equivalent nested keys in appsettings.User
 
 The coding API accepts same-origin local requests with the X-Agctor-Coding header set to 1. Keep the Host private. Do not expose it through a reverse proxy. A configured remote Ollama endpoint receives task text and source excerpts. The private SQLite database stores prompts, selected source excerpts, patches, test output and run history in plaintext. Use a trusted root and keep sensitive files out of it. The scanner skips hidden paths, selected secret filenames, linked paths and common output directories. It does not interpret every ignore rule or detect secrets embedded in source code.
 
+## How the coding team chooses context
+
+Open **Agent graph** to see the RAG Router’s decision. Expand **Retrieval** in the turn’s activity to check which provider ran and whether it fell back. The router uses local rules on the goal, feedback, mode and project selection. It runs before indexing, including replans, without an extra chat model call. Test-only commands can skip retrieval.
+
+| Task | Source search | Optional project evidence |
+| --- | --- | --- |
+| Locate a named symbol or file | CodeGraph identifier and file search | None |
+| Focused change in natural language | CodeGraph with optional Ollama reranking | None |
+| Architecture, dependencies, reviews or multiple projects | GraphRAG Zero (AGCTOR) | Live files across the selected projects |
+| Investigate a regression or change history | GraphRAG Zero (AGCTOR) | Graphiti |
+| Recall earlier decisions or conventions | GraphRAG Zero (AGCTOR) | Cognee |
+| Compare code with documented requirements | GraphRAG Zero (AGCTOR) | LightRAG |
+
+AGCTOR’s independent implementation is inspired by [Microsoft Research’s GraphRAG Zero](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/). It ranks chunks across the allowed source snapshot, connects them by distinctive shared terms, file references and optional embedding clusters, then discounts repeated topics. It uses no generative model for this step. When there are no graph matches the Indexer falls back to CodeGraph.
+
+### Enable local semantic search
+
+Open **RAG providers → GraphRAG Zero (AGCTOR)**. Leave the embedding model blank for term and file links. To add semantic clusters, enter an installed local Ollama embedding model such as `nomic-embed-text`. Saving in this dashboard also selects the Project Memory default. To keep a different default, set `Agctor:Rag:GraphRAGZero:EmbeddingModel` directly in the host configuration. The local embedding client always uses loopback, with `OllamaPort` defaulting to 11434. It is separate from the chat server and the focused search reranker.
+
+The provider stores ingested documents in SQLite at `Agctor:Rag:GraphRAGZero:DatabasePath`, defaulting to the local application data folder under `Agctor/topic-graph.db`. Use **Index data** and **Test retrieval** with the same collection name. Reingesting a path replaces its document in that collection. Coding scans live files independently. With embeddings enabled, the provider sends eligible chunks to local Ollama in batches, caching content hashes and vectors. Each embedding pass has a 20-second budget. Completed batches survive a timeout, and retrieval continues with shared terms.
+
+### Connect existing collections
+
+Coding uses live source by default. To supplement it for one project, add only the providers you want to the host's `Agctor:Coding:RagCollections` configuration. Replace `demo` with the exact project folder name and each value with an indexed collection. The example below shows the shape of the section.
+
+```json
+{
+  "Agctor": {
+    "Coding": {
+      "RagCollections": {
+        "demo": {
+          "GraphRAGZero": "demo-docs",
+          "Graphiti": "demo-history",
+          "Cognee": "demo-decisions",
+          "LightRAG": "demo-docs"
+        }
+      }
+    }
+  }
+}
+```
+
+For history, decisions and documentation, the router can use a mapped local GraphRAGZero collection when the corresponding specialist is unconfigured. A mapped provider receives the current goal, which may include text pasted into the prompt. The router does not append scanned source, attachments, prior messages or test output to that request. LightRAG uses its shared index, so map it only when its entire index is appropriate for that project. Multi-project turns skip collection queries. If a collection is unavailable, empty or exceeds the eight-second budget, live source remains available. Memory excerpts enter the model prompt separately from editable source paths.
+
 ## Cost and limits
 
 - The worker uses AGCTOR in-memory mailboxes. SQLite checkpoints each turn. A browser refresh does not cancel work. Concurrent runs with the same primary project are rejected.
 - A scan reads supported UTF-8 text files up to 256 KiB each, with a limit of 8,000 files or 24 million characters. The UI marks a partial index. The last workspace's content hashes and sparse vectors stay in memory. Refreshes reread content to detect edits and reuse unchanged vectors.
-- Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. With embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
+- Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. For focused hybrid searches with coding embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
 - Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Plans can touch up to 12 supported source files. Existing files use unique literal replacements. Large edits may need a smaller task. Directory deletion and native renames are unsupported.
 - Validation checks patch consistency and parses C#, JSON and selected XML files. Other formats receive text checks only. Successful syntax checks do not establish that a project builds.
 - Coding test execution requires an enabled sandbox and per-run approval. The default deadline is 120 seconds.

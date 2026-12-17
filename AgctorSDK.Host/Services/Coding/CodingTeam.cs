@@ -12,13 +12,15 @@ internal static class CodingTeam
 {
     public static readonly CodingSpecialist[] Members =
     [
-        new("Vision", "Reads images", ["Vision"], work => work.InspectImages()),
+        new("Vision", "Inspects photos and UI screenshots", ["Vision", "VisualReview"], work => work.See()),
+        new("RAG Router", "Chooses retrieval for the task", ["RouteRag"], work => work.RouteRag()),
         new("Indexer", "Finds source files", ["Index"], work => work.Index()),
         new("Discussion", "Answers questions", ["Discuss"], work => work.Discuss()),
         new("Planner", "Plans changes", ["Plan"], work => work.Plan()),
         new("Coder", "Edits files", ["Code", "Apply", "Revert"], work => work.Code()),
         new("Reviewer", "Reviews code", ["Critique", "CheckDraft", "Inspect", "Review", "Ignore"], work => work.Review()),
-        new("Tester", "Runs approved tests", ["Verify"], work => work.Test())
+        new("Tester", "Runs approved tests", ["Verify"], work => work.Test()),
+        new("Visual QA", "Runs the UI and captures evidence", ["VisualCheck"], work => work.CheckVisual())
     ];
 
     private static readonly Dictionary<string, CodingSpecialist> Routes =
@@ -35,7 +37,7 @@ internal static class CodingTeam
 }
 
 // Only one specialist owns this work item at a time. The Tech Lead checkpoints its reply before the next dispatch.
-internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval index, ICodingModel model, CodingFileAgent editor, IAgentSandbox sandbox,
+internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrieval index, ICodingModel model, CodingFileAgent editor, IAgentSandbox sandbox,
     AgentRunLease lease, CodingState state, string root, CancellationToken ct)
 {
     internal CodingSpecialist Member => CodingTeam.ForPhase(Run.Phase);
@@ -87,8 +89,19 @@ internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval inde
         if (string.IsNullOrWhiteSpace(report.Observations))
             throw new JsonException("Vision returned no observations. Describe what is visible in the images.");
         state.Vision = new(report.Observations.Trim().TakeText(4000), (report.SearchTerms ?? "").Trim().TakeText(320));
-        Run.Phase = state.Plan == null ? "Index" : "Code";
+        Run.Phase = state.Plan == null ? "RouteRag" : "Code";
         return photos.Length == 1 ? "Reported findings from one image." : $"Reported findings from {photos.Length} images.";
+    }
+
+    public Task<string> RouteRag()
+    {
+        var route = index.Router.Decide(state.Input, state.Feedback);
+        state.Route = route;
+        state.Evidence = [];
+        state.Retrieval = null;
+        Run.Phase = "Index";
+        var choice = route.Memory == null ? route.Source : $"{route.Source} + {route.Memory}";
+        return Task.FromResult($"{choice} · {route.Reason}");
     }
 
     public async Task<string> Index()
@@ -102,14 +115,19 @@ internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval inde
             Regex.IsMatch(state.Input.Goal, @"\b(project|architecture|overview|mermaid|codebase|repository)\b",
                 RegexOptions.IgnoreCase))
             query += " README.md Program.cs package.json main.py";
-        state.Context = await index.SearchProjectsAsync(workspace, state.Input, query, ct, state.Server?.Url);
+        // Older runs can resume at Index without a routing checkpoint.
+        var route = state.Route ??= index.Router.Decide(state.Input, state.Feedback);
+        state.Context = await index.RetrieveAsync(workspace, state.Input, route, query, ct, state.Server?.Url);
+        var memory = await index.Router.RetrieveMemoryAsync(state.Input, route, ct);
+        state.Evidence = memory.Evidence;
+        state.Retrieval = (state.Context.Ranking + " " + memory.Status).Trim();
         Run.Phase = state.Input.Mode switch
         {
             "review" => "Critique",
             "auto" or "ask" when !filesRequested => "Discuss",
             _ => "Plan"
         };
-        return $"Mapped {state.Context.Files} files and {state.Context.Links} links.";
+        return $"Mapped {state.Context.Files} files and {state.Context.Links} links. {state.Retrieval}";
     }
 
     public async Task<string> Discuss()
@@ -167,6 +185,12 @@ internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval inde
         if (state.Input.Mode != null)
         {
             state.Disposition = revert ? "reverted" : "merged";
+            if (!revert && VisualChecks.Needed(state))
+            {
+                state.Visual = null;
+                Run.Phase = "VisualCheck";
+                return $"Merged changes into {state.Changes.Count} working files. Preparing a visual check.";
+            }
             Run.Status = "completed";
             return revert ? "Reverted the merged changes." : $"Merged changes into {state.Changes.Count} working files.";
         }
@@ -222,7 +246,7 @@ internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval inde
         state.Plan = null;
         state.Changes.Clear();
         state.Review = null;
-        Run.Phase = "Index";
+        Run.Phase = "RouteRag";
         return "Replanning with your feedback.";
     }
 
@@ -310,7 +334,7 @@ internal sealed class CodingWork(CodingWorkspace workspace, CodingRetrieval inde
             state.Output = null;
             Run.Reply = null;
             Run.Question = null;
-            Run.Phase = "Index";
+            Run.Phase = "RouteRag";
             return "Replanning from the test failure. Earlier approved changes remain on disk.";
         }
         if (Run.Reply?.Choice == "finish")

@@ -31,6 +31,8 @@ public sealed class CodingConversationTests : IDisposable
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Agctor:Coding:Root"] = _root,
+                ["Agctor:Rag:GraphRAGZero:DatabasePath"] = Path.Combine(_root, "memory.db"),
+                ["Agctor:Coding:RagCollections:demo:GraphRAGZero"] = "demo-docs",
                 ["Agctor:Coding:EmbeddingModel"] = ""
             }));
             builder.ConfigureServices(s => s.AddHttpClient("Coding").ConfigurePrimaryHttpMessageHandler(() => stub));
@@ -39,12 +41,14 @@ public sealed class CodingConversationTests : IDisposable
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
         var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
         Assert.Equal(CodingModel.ContextWindow, home.GetProperty("contextWindow").GetInt32());
-        Assert.Equal(new[] { "Vision", "Indexer", "Discussion", "Planner", "Coder", "Reviewer", "Tester" },
+        Assert.Equal(new[] { "Vision", "RAG Router", "Indexer", "Discussion", "Planner", "Coder", "Reviewer", "Tester", "Visual QA" },
             home.GetProperty("team").EnumerateArray().Select(m => m.GetProperty("name").GetString()));
         Assert.Equal(6, home.GetProperty("historyLimit").GetInt32());
         var intro = await Send("What is this project about?");
         Assert.Equal(new ContextUsage("Discussion", CodingModel.ContextWindow, 3920, 176, false), CodingState.Read(intro).Usage);
         Assert.Equal("It greets Ada.", CodingState.Read(intro).Answer);
+        Assert.Equal("GraphRAGZero", CodingState.Read(intro).Route!.Source);
+        Assert.Contains("GraphRAGZero", CodingState.Read(intro).Retrieval);
         Assert.Contains("Demo greeting application", stub.Messages.Single());
         var compact = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}?compact=true");
         Assert.Equal("It greets Ada.", compact.GetProperty("run").GetProperty("state").GetProperty("answer").GetString());
@@ -61,6 +65,7 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Equal(intro.Id, thread[0].GetProperty("id").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/coding/runs/{diagram.Id}/conversation?project=other")).StatusCode);
         var graph = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}/graph");
+        Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "RAG Router");
         Assert.Contains(graph.GetProperty("graph").GetProperty("nodes").EnumerateArray(), n => n.GetProperty("id").GetString() == "Ollama");
         Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discussion");
         var draft = await Send("Change greeting", diagram.Id);
@@ -143,6 +148,20 @@ public sealed class CodingConversationTests : IDisposable
         File.WriteAllText(file, "my new work");
         Assert.Contains("changed since merge", (await Decide(again, "revert", "failed")).Summary);
         Assert.Equal("my new work", File.ReadAllText(file));
+
+        var graphProvider = app.Services.GetRequiredService<AgctorSDK.Core.Rag.IRagProviderAdapterFactory>()
+            .CreateProvider("GraphRAGZero");
+        await graphProvider.IngestAsync(new("rules.md", "demo-docs", "Greeting conventions use name tags."));
+        await graphProvider.IngestAsync(new("rules.md", "outside", "Greeting conventions outside-marker."));
+        var memoryTurn = await Send("Explain the greeting conventions", mode: "ask");
+        var memoryState = CodingState.Read(memoryTurn);
+        Assert.Equal("GraphRAGZero", Assert.Single(memoryState.Evidence).Provider);
+        Assert.Contains("Greeting conventions use name tags.", stub.Messages.Last());
+        Assert.DoesNotContain("outside-marker", stub.Messages.Last());
+        Assert.DoesNotContain(memoryState.Context!.Hits, hit => hit.Path == "rules.md");
+        var compactMemory = await client.GetStringAsync($"/api/coding/runs/{memoryTurn.Id}?compact=true");
+        Assert.Contains("memory excerpts", compactMemory);
+        Assert.DoesNotContain("name tags", compactMemory);
 
         async Task<AgentRun> Send(string goal, string? parent = null, string mode = "auto", string expected = "completed")
         {

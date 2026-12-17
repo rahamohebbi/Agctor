@@ -3,10 +3,7 @@
 @{
     ViewData["Title"] = "Resolution review";
 }
-<div class="mb-6">
-    <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Resolution review</h1>
-    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Pending soft links proposed by the PRD-018 entity-resolution subsystem. Confirm, demote, or reject each row — evidence, thresholds, and history are preserved on disk.</p>
-</div>
+@await Html.PartialAsync("_PageHeading", ("Resolution review", "Review proposed links between entities. Decisions, evidence and history are saved."))
 
 <div id="pm-res-root" class="space-y-4">
     <div class="p-4 bg-white border border-gray-200 rounded-lg shadow dark:bg-gray-800 dark:border-gray-700">

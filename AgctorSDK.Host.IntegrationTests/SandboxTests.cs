@@ -158,6 +158,7 @@ public sealed class SandboxTests : IDisposable
             esac
             printf '%s\n' "$@" > "$base/args"
             test -z "${HTTP_PROXY:-}"
+            test -z "${HTTPS_PROXY:-}"
             tar -xOf - probe.txt
             """);
         File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -192,5 +193,216 @@ public sealed class SandboxTests : IDisposable
                 Assert.Contains("--pull=never", args);
             }
         }
+    }
+
+    [Fact]
+    public async Task Setup_uses_only_local_dashboard_and_curated_images_and_does_not_grant_agent_access()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var cli = Path.Combine(_root, "msb");
+        File.WriteAllText(cli, """
+            #!/bin/sh
+            set -eu
+            cd "$(dirname "$0")"
+            echo "$*" >> calls
+            case "$*" in
+              --version) echo 'msb 0.8.5' ;;
+              doctor) exit 0 ;;
+              "image inspect --format json python:3.12-slim") test -f cache ;;
+              "image pull --quiet python:3.12-slim") touch cache ;;
+              "--local run "*) tar -xOf - probe.txt ;;
+              "--local rm --force "*) exit 0 ;;
+              *) exit 9 ;;
+            esac
+            """);
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, c) =>
+            c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Sandbox:Executables:microsandbox"] = cli,
+                ["Agctor:Sandbox:SettingsPath"] = Path.Combine(_root, "sandbox.json")
+            })));
+        using var client = app.CreateClient();
+        const string url = "/api/sandbox/microsandbox";
+        Assert.Contains("sb-install", await client.GetStringAsync("/Dashboard"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(url + "/install", null)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        client.DefaultRequestHeaders.Add("Origin", "https://unrelated.example");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(url + "/prepare", new { image = "python:3.12-slim" })).StatusCode);
+        client.DefaultRequestHeaders.Remove("Origin");
+        foreach (var image in new[] { "example.test/a:latest", "--help", "python:3.12-slim;env" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(url + "/prepare", new { image })).StatusCode);
+        var calls = Path.Combine(_root, "calls");
+        Assert.False(File.Exists(calls));
+        var status = await client.GetFromJsonAsync<JsonElement>(url);
+        Assert.True(status.GetProperty("runtime").GetProperty("installed").GetBoolean());
+        Assert.False(status.GetProperty("runtime").GetProperty("canInstall").GetBoolean());
+        Assert.Equal("msb 0.8.5", status.GetProperty("runtime").GetProperty("version").GetString());
+        Assert.Equal(new[] { "--version", "doctor" }, File.ReadAllLines(calls));
+        (await client.PostAsync(url + "/install", null)).EnsureSuccessStatusCode();
+        var settings = new SandboxSettings("microsandbox");
+        foreach (var cached in new[] { false, true })
+        {
+            var response = await client.PostAsJsonAsync(url + "/prepare", new { settings.Image });
+            response.EnsureSuccessStatusCode();
+            Assert.Equal(cached, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cached").GetBoolean());
+        }
+        (await client.PostAsJsonAsync("/api/sandbox/check", settings)).EnsureSuccessStatusCode();
+        Assert.Single(File.ReadAllLines(calls), line => line.StartsWith("image pull ", StringComparison.Ordinal));
+        Assert.Contains("python3 --version", File.ReadAllText(calls));
+        Assert.False(File.Exists(Path.Combine(_root, "sandbox.json")));
+    }
+
+    [Fact]
+    public async Task Setup_outlives_the_starting_tab_and_rejoins_the_same_job_until_completion_or_cancel()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var cli = Path.Combine(_root, "msb");
+        File.WriteAllText(cli, """
+            #!/bin/sh
+            set -eu
+            cd "$(dirname "$0")"
+            echo "$*" >> calls
+            case "$*" in
+              --version) echo 'msb 0.8.5' ;;
+              doctor) exit 0 ;;
+              "image inspect --format json python:3.12-slim") test -f cache ;;
+              "image pull --quiet python:3.12-slim") touch started; while [ ! -f resume ]; do sleep 0.05; done; touch cache ;;
+              "--local run "*) tar -xOf - probe.txt ;;
+              "--local rm --force "*) exit 0 ;;
+              *) exit 9 ;;
+            esac
+            """);
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, c) =>
+            c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Sandbox:Executables:microsandbox"] = cli,
+                ["Agctor:Sandbox:SettingsPath"] = Path.Combine(_root, "sandbox.json")
+            })));
+        const string url = "/api/sandbox/microsandbox/setup";
+        var request = new MicrosandboxRequest(Guid.NewGuid(), new("microsandbox", Cpus: 3, Reviewer: true), false, true);
+        using (var first = app.CreateClient())
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await first.PostAsJsonAsync(url, request)).StatusCode);
+            first.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+            var invalid = request with { Settings = request.Settings with { Image = "other:custom" } };
+            Assert.Equal(HttpStatusCode.BadRequest, (await first.PostAsJsonAsync(url, invalid)).StatusCode);
+            using var disconnect = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var response = await first.PostAsJsonAsync(url, request, disconnect.Token);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            disconnect.Cancel();
+        }
+
+        using var tab = app.CreateClient();
+        tab.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        async Task<JsonElement> WaitFor(string key, string expected)
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                var job = (await tab.GetFromJsonAsync<JsonElement>(url)).GetProperty("job");
+                if (job.GetProperty(key).GetString() == expected) return job;
+                Assert.True(job.GetProperty("active").GetBoolean(), job.ToString());
+                await Task.Delay(40);
+            }
+            throw new TimeoutException(expected);
+        }
+        await WaitFor("stage", "cache");
+        var overview = await tab.GetFromJsonAsync<JsonElement>("/api/sandbox");
+        Assert.Equal("off", overview.GetProperty("settings").GetProperty("provider").GetString());
+        Assert.Equal(request, overview.GetProperty("progress").GetProperty("job").GetProperty("request")
+            .Deserialize<MicrosandboxRequest>(JsonSerializerOptions.Web));
+        var detect = await tab.GetFromJsonAsync<JsonElement>("/api/sandbox/microsandbox");
+        Assert.Equal("cache", detect.GetProperty("job").GetProperty("stage").GetString());
+        var duplicate = await tab.PostAsJsonAsync(url, request with { Id = Guid.NewGuid() });
+        var joined = (await duplicate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("job");
+        Assert.Equal(request.Id, joined.GetProperty("request").GetProperty("id").GetGuid());
+        File.WriteAllText(Path.Combine(_root, "resume"), "");
+        var done = await WaitFor("status", "completed");
+        Assert.False(done.GetProperty("active").GetBoolean());
+        Assert.False(done.GetProperty("cached").GetBoolean());
+        var replay = await tab.PostAsJsonAsync(url, request);
+        Assert.Equal("completed", (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("job").GetProperty("status").GetString());
+        var calls = File.ReadAllLines(Path.Combine(_root, "calls"));
+        foreach (var command in new[] { "doctor", "image pull", "--local run", "--local rm" })
+            Assert.Single(calls, line => line.StartsWith(command, StringComparison.Ordinal));
+
+        File.Delete(Path.Combine(_root, "resume"));
+        File.Delete(Path.Combine(_root, "cache"));
+        var retry = request with { Id = Guid.NewGuid() };
+        (await tab.PostAsJsonAsync(url, retry)).EnsureSuccessStatusCode();
+        await WaitFor("stage", "cache");
+        Assert.Equal(HttpStatusCode.Conflict, (await tab.PostAsync($"{url}/{request.Id}/cancel", null)).StatusCode);
+        (await tab.PostAsync($"{url}/{retry.Id}/cancel", null)).EnsureSuccessStatusCode();
+        await WaitFor("status", "cancelled");
+        Assert.False(File.Exists(Path.Combine(_root, "sandbox.json")));
+    }
+
+    private sealed class ReleaseHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(respond(request));
+    }
+
+    [Fact]
+    public async Task Managed_install_fails_closed_for_a_bad_hash_or_untrusted_redirect_and_preserves_overrides()
+    {
+        if (MicrosandboxInstaller.Current == null) return;
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agctor:Sandbox:RuntimeRoot"] = _root
+        }).Build();
+        var provider = new MicrosandboxProvider(config);
+        var count = 0;
+        using var http = new HttpClient(new ReleaseHandler(request =>
+        {
+            Assert.StartsWith("https://github.com/superradcompany/microsandbox/releases/download/v0.8.5/", request.RequestUri!.AbsoluteUri);
+            count++;
+            return count == 1 ? new(HttpStatusCode.Found) { Headers = { Location = new Uri("https://untrusted.example/msb") } }
+                : new(HttpStatusCode.OK) { Content = new StringContent("unexpected content") };
+        }));
+        var installer = new MicrosandboxInstaller(http, provider);
+        if (provider.FindExecutable() == null)
+        {
+            Assert.Contains("destination", (await Assert.ThrowsAsync<InvalidOperationException>(() => installer.InstallAsync(default))).Message);
+            Assert.Contains("SHA-256", (await Assert.ThrowsAsync<InvalidOperationException>(() => installer.InstallAsync(default))).Message);
+            Assert.Equal(2, count);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
+        }
+        config["Agctor:Sandbox:Executables:microsandbox"] = Path.Combine(_root, "unavailable");
+        var setup = new MicrosandboxSetup(provider, installer, new SandboxService([provider], config));
+        var blocked = await setup.StatusAsync(true, default);
+        Assert.False(blocked.CanInstall);
+        Assert.False(blocked.Installed);
+        Assert.Contains("override", blocked.Issue);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
+    }
+
+    [Fact]
+    public async Task Runtime_bundle_only_extracts_the_cli_and_firmware()
+    {
+        if (MicrosandboxInstaller.Current is not { } bundle) return;
+        var cli = OperatingSystem.IsWindows() ? "msb.exe" : "msb";
+        static MemoryStream Archive(params string[] names)
+        {
+            var stream = new MemoryStream();
+            using (var zip = new System.IO.Compression.GZipStream(stream, System.IO.Compression.CompressionLevel.Fastest, true))
+            using (var writer = new System.Formats.Tar.TarWriter(zip))
+            {
+                foreach (var name in names)
+                    writer.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, name)
+                        { DataStream = new MemoryStream("sample"u8.ToArray()) });
+            }
+            stream.Position = 0;
+            return stream;
+        }
+        using var invalid = Archive("../outside");
+        await Assert.ThrowsAsync<InvalidDataException>(() => MicrosandboxInstaller.UnpackAsync(invalid, bundle, _root, default));
+        using var valid = Archive(cli, bundle.Firmware);
+        await MicrosandboxInstaller.UnpackAsync(valid, bundle, _root, default);
+        Assert.Equal("sample", File.ReadAllText(Path.Combine(_root, "bin", cli)));
+        Assert.Equal("sample", File.ReadAllText(Path.Combine(_root, "lib", bundle.Firmware)));
     }
 }

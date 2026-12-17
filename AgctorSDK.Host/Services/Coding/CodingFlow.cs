@@ -64,8 +64,10 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
         }
         run.DueAt = DateTimeOffset.UtcNow;
         run.State = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
+        var failed = run.Status == "failed" ||
+            (role is "VisualCheck" or "VisualReview" && state.Visual?.Status is "failed" or "unavailable");
         await workspace.Store.SaveAsync(lease, mailbox, run.Status, summary, ct,
-            new(mailbox, run.Coordinator, role, exchange, Operation: role, Outcome: run.Status == "failed" ? "failed" : "completed"));
+            new(mailbox, run.Coordinator, role, exchange, Operation: role, Outcome: failed ? "failed" : "completed"));
     }
 
     public static string Key(string path) => SourceFiles.Hash(path.Normalize().ToUpperInvariant());

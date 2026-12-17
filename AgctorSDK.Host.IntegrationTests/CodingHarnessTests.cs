@@ -103,8 +103,74 @@ public sealed class CodingHarnessTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Closing_coding_clients_preserves_the_active_call_and_the_eventual_approval()
+    {
+        var handler = new OllamaStub { HoldFirst = true };
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Coding:Root"] = _dir, ["Agctor:Coding:EmbeddingModel"] = ""
+            }));
+            builder.ConfigureServices(s => s.AddHttpClient("Coding").ConfigurePrimaryHttpMessageHandler(() => handler));
+        });
+        HttpClient Tab()
+        {
+            var client = app.CreateClient();
+            client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+            return client;
+        }
+        var request = new CodingRequest("demo", true, "Create a greeting", "gemma4", Guid.NewGuid().ToString());
+        string id;
+        using (var first = Tab())
+        {
+            using var response = await first.PostAsJsonAsync("/api/coding/runs", request);
+            response.EnsureSuccessStatusCode();
+            id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+            await handler.FirstPlan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        var url = "/api/coding/runs/" + id;
+        var history = url + "/conversation?project=demo";
+        try
+        {
+            using var second = Tab();
+            var home = await second.GetFromJsonAsync<JsonElement>("/api/coding");
+            var row = Assert.Single(home.GetProperty("runs").EnumerateArray());
+            Assert.Equal(id, row.GetProperty("id").GetString());
+            Assert.Equal(request.RequestId, row.GetProperty("input").GetProperty("requestId").GetString());
+            var turn = Assert.Single((await second.GetFromJsonAsync<JsonElement[]>(history))!);
+            var revision = turn.GetProperty("revision").GetInt64();
+            var resumed = await second.GetFromJsonAsync<JsonElement>($"{url}?compact=true&revision={revision}");
+            var call = turn.GetProperty("activeCalls").EnumerateArray().Single(c => c.GetProperty("operation").GetString() == "Plan");
+            Assert.Contains(resumed.GetProperty("activeCalls").EnumerateArray(), c =>
+                c.GetProperty("exchangeId").GetString() == call.GetProperty("exchangeId").GetString() &&
+                c.GetProperty("startedAt").GetString() == call.GetProperty("startedAt").GetString());
+            Assert.Equal(1, handler.Calls);
+        }
+        finally { handler.Release.TrySetResult(); }
+
+        // No open client or preview subscription while the agents finish planning and editing.
+        var store = app.Services.GetRequiredService<CodingWorkspace>().Store;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while ((await store.GetAsync(id, deadline.Token))!.Status != "waiting")
+            await Task.Delay(35, deadline.Token);
+        using var returning = Tab();
+        var review = Assert.Single((await returning.GetFromJsonAsync<JsonElement[]>(history))!);
+        Assert.Equal(id, review.GetProperty("id").GetString());
+        Assert.Equal("Review", review.GetProperty("phase").GetString());
+        Assert.NotEmpty(review.GetProperty("question").GetProperty("choices").EnumerateArray());
+        Assert.Single(review.GetProperty("state").GetProperty("changes").EnumerateArray());
+        Assert.Equal(3, handler.Calls); // one intentional invalid plan, the corrected plan and one edit
+        Assert.False(File.Exists(Path.Combine(_dir, "demo", "greet.py")));
+    }
+
     private sealed class OllamaStub : HttpMessageHandler
     {
+        public bool HoldFirst { get; init; }
+        public readonly TaskCompletionSource FirstPlan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource ThirdPlan = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -114,6 +180,11 @@ public sealed class CodingHarnessTests : IDisposable
             Assert.False(body.GetProperty("think").GetBoolean());
             Assert.Equal("object", body.GetProperty("format").GetProperty("type").GetString());
             int call = ++Calls;
+            if (call == 1 && HoldFirst)
+            {
+                FirstPlan.TrySetResult();
+                await Release.Task.WaitAsync(ct);
+            }
             if (call == 6)
             {
                 ThirdPlan.TrySetResult();

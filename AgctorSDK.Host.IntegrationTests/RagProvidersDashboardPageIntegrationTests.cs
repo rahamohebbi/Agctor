@@ -48,6 +48,7 @@ public class RagProvidersDashboardPageIntegrationTests : IClassFixture<AgctorWeb
     [Theory]
     [InlineData("LightRAG", "LightRAG")]
     [InlineData("graphiti", "Graphiti")]
+    [InlineData("graphrag-zero", "GraphRAGZero")]
     [InlineData("Cognee", "Cognee")]
     [InlineData("unknown-provider", "None")]
     public async Task BrowsingProvider_DoesNotChangeDefault_AndNormalizesSelection(string requested, string expected)
@@ -59,11 +60,16 @@ public class RagProvidersDashboardPageIntegrationTests : IClassFixture<AgctorWeb
         html.Should().Contain("data-active-provider=\"None\"");
         html.Should().Contain("href=\"/Dashboard/RagProviders?provider=LightRAG\"");
         html.Should().Contain("id=\"rag-save-btn\"");
+        if (expected == RagProviderIds.GraphRagZero)
+        {
+            html.Should().Contain("id=\"rag-zero-model\"");
+            html.Should().NotContain("id=\"rag-docker-summary-state\"");
+        }
         if (expected != "None")
         {
             html.Should().Contain("id=\"rag-panel-index\"");
             html.Should().Contain("id=\"rag-panel-test\"");
-            html.Should().Contain("Save &amp; use " + expected);
+            html.Should().Contain("Save &amp; use " + RagProviderCatalog.GetById(expected)!.DisplayName);
         }
         var status = await _client.GetFromJsonAsync<JsonElement>("/api/rag-providers");
         status.GetProperty("current").GetProperty("providerId").GetString().Should().Be(RagProviderIds.None);

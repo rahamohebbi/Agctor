@@ -72,11 +72,14 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     };
 
     [HttpPost("runs"), RequestSizeLimit(12 * 1024 * 1024)]
-    public Task<IActionResult> Start(CodingRequest input, CancellationToken ct) => Queue(input, ct);
+    public Task<IActionResult> Start(CodingRequest input, [FromServices] IHostApplicationLifetime host) =>
+        // Once the complete body has arrived, navigation must not interrupt validation or enqueueing.
+        Queue(input, host.ApplicationStopping);
 
     [HttpPost("runs/{id}/retry")]
-    public async Task<IActionResult> Retry(string id, RetryRequest request, CancellationToken ct)
+    public async Task<IActionResult> Retry(string id, RetryRequest request, [FromServices] IHostApplicationLifetime host)
     {
+        var ct = host.ApplicationStopping;
         var run = await workspace.Store.GetAsync(id, ct);
         if (run == null || run.Workflow != "coding") return NotFound();
         if (!run.IsTerminal || run.Revision != request.Revision)
@@ -166,7 +169,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             },
             _ => null
         };
-        var phase = photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "Index" : "Verify";
+        var phase = photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "RouteRag" : "Verify";
         var snapshot = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
         if (retry != null)
         {
@@ -236,10 +239,11 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             run.Id, run.Status, run.Summary, run.Revision, run.Phase, run.IsTerminal, run.Question, run.ActiveCalls, run.Reply,
             state = new
             {
-                s.Usage, s.Review, s.Sandbox,
+                s.Usage, s.Review, s.Sandbox, s.Visual,
                 historyTokens = run.IsTerminal ? new { latest = TurnTokens(run, s, true), older = TurnTokens(run, s, false) } : null,
                 s.Input, s.PhotoCount, s.Vision, s.Answer, s.Disposition, s.Output, s.Test, s.Server, s.Plan, s.Applied, s.Attempts,
                 changes = s.Changes.Select(c => new { c.Path, c.Check, c.Hash, c.Edits, c.Delete }),
+                s.Route, s.Retrieval,
                 sources = s.Context?.Hits.Select(h => new { h.Path, h.Line }),
                 limited = s.Context?.Limited
             }
@@ -254,6 +258,18 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             messages.Add(Message(run));
         messages.Reverse();
         return Ok(messages);
+    }
+
+    [HttpGet("runs/{id}/screenshot/{capture}")]
+    public async Task<IActionResult> Screenshot(string id, string capture, CancellationToken ct)
+    {
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run?.Workflow != "coding") return NotFound();
+        var state = CodingState.Read(run);
+        if (state.Visual?.Screenshot != capture || run.WorkspaceId != CodingFlow.Key(workspace.Project(state.Input.Project)))
+            return NotFound();
+        var bytes = workspace.Screenshots.Read(id, capture);
+        return bytes == null ? NotFound() : Ok(new { jpeg = bytes });
     }
 
     [HttpGet("runs/{id}/photos")]
@@ -329,6 +345,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             return Conflict(new { error = "Project root changed." });
         var phase = (s.Disposition, decision.Choice) switch
         {
+            ("proposed" or "merged", "visual") => "VisualCheck",
             ("proposed", "merge") => "Apply",
             ("proposed", "ignore") => "Ignore",
             ("merged", "revert") => "Revert",

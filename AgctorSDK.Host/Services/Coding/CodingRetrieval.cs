@@ -1,44 +1,72 @@
 using System.Text.Json;
+using AgctorSDK.Core.Rag;
+using AgctorSDK.Extensions.Rag.Providers;
 using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Ollama;
 
 namespace AgctorSDK.Host.Services.Coding;
 
-/// <summary>Optional dense reranking only touches the best sparse candidates, in one local batch.</summary>
-public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory clients, IConfiguration config)
+/// <summary>Executes the source route and preserves a bounded share of results for each attached project.</summary>
+public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory clients, IConfiguration config,
+    IRagProviderAdapterFactory? providers = null)
 {
+    public CodingRagRouter Router { get; } = new(config, providers);
+
+    public async Task<SourceContext> RetrieveAsync(CodingWorkspace workspace, CodingRequest input,
+        CodingRoute route, string query, CancellationToken ct, string? serverUrl)
+    {
+        var hybrid = route.Source == CodingRagRouter.Hybrid;
+        var model = config["Agctor:Coding:EmbeddingModel"];
+        var dense = hybrid && !string.IsNullOrWhiteSpace(model) && input.ProjectNames.Length <= 18;
+        var graph = route.Source == RagProviderIds.GraphRagZero
+            && providers?.IsProviderAvailable(route.Source) == true
+            ? providers.CreateProvider(route.Source) as GraphRagZeroProviderAdapter : null;
+        var names = input.ProjectNames;
+        int count = Math.Max(dense ? 18 : 6, names.Length);
+        int perProject = (int)Math.Ceiling((double)count / names.Length);
+        var contexts = new List<SourceContext>();
+        foreach (var name in names)
+        {
+            var root = workspace.Project(name);
+            SourceContext? context = null;
+            if (graph != null)
+            {
+                var snapshot = await index.SnapshotAsync(root, ct);
+                var ranked = await graph.SearchSourceAsync(snapshot, query, perProject, ct);
+                if (ranked.Hits.Length > 0) context = ranked;
+            }
+            if (context == null)
+            {
+                var direct = await index.SearchAsync(root, query, ct, perProject);
+                context = direct with { Ranking = hybrid ? "CodeGraph · terms and file links"
+                    : route.Source == CodingRagRouter.Direct ? "CodeGraph · exact lookup"
+                    : "GraphRAGZero unavailable or no matches · CodeGraph fallback" };
+            }
+            if (input.Multi)
+                context = context with { Hits = context.Hits.Select(hit => hit with
+                {
+                    Path = name + "/" + hit.Path,
+                    Related = hit.Related.Select(p => name + "/" + p).ToArray(),
+                    Excerpt = hit.Excerpt.TakeText(10800 / Math.Max(6, names.Length))
+                }).ToArray() };
+            contexts.Add(context);
+        }
+        // Interleave ranks so every attached project has a chance to contribute.
+        var hits = Enumerable.Range(0, perProject)
+            .SelectMany(i => contexts.Where(c => c.Hits.Length > i).Select(c => c.Hits[i])).Take(count).ToArray();
+        var combined = new SourceContext(contexts.Sum(c => c.Files), contexts.Sum(c => c.Vectors), contexts.Sum(c => c.Links),
+            contexts.Sum(c => c.Reused), contexts.Any(c => c.Limited), hits,
+            string.Join(" / ", contexts.Select(c => c.Ranking).Distinct()));
+        return dense ? await RankAsync(combined, model!, query, ct, serverUrl, input.Multi) : combined;
+    }
+
 
     public Task<SourceContext> RefreshAsync(string root, string goal, CancellationToken ct) =>
         index.SearchAsync(root, goal, ct);
 
-    public async Task<SourceContext> SearchProjectsAsync(CodingWorkspace workspace, CodingRequest input, string goal,
-        CancellationToken ct, string? serverUrl)
-    {
-        if (!input.Multi) return await SearchAsync(workspace.Project(input.Project), goal, ct, serverUrl);
-        var names = input.ProjectNames;
-        var model = config["Agctor:Coding:EmbeddingModel"];
-        var dense = !string.IsNullOrWhiteSpace(model) && names.Length <= 18;
-        var perProject = Math.Max(1, (int)Math.Ceiling((dense ? 18d : 6d) / names.Length));
-        var contexts = new List<SourceContext>();
-        foreach (var name in names)
-        {
-            var context = await index.SearchAsync(workspace.Project(name), goal, ct, perProject);
-            var hits = context.Hits.Select(h => h with
-            {
-                Path = name + "/" + h.Path,
-                Related = h.Related.Select(p => name + "/" + p).ToArray(),
-                Excerpt = h.Excerpt.TakeText(10800 / Math.Max(6, names.Length))
-            }).ToArray();
-            contexts.Add(context with { Hits = hits });
-        }
-        // Interleave ranks so every non-empty project contributes, including identically named files.
-        var candidates = Enumerable.Range(0, perProject)
-            .SelectMany(i => contexts.Where(c => c.Hits.Length > i).Select(c => c.Hits[i]))
-            .Take(Math.Max(dense ? 18 : 6, names.Length)).ToArray();
-        var result = new SourceContext(contexts.Sum(c => c.Files), contexts.Sum(c => c.Vectors),
-            contexts.Sum(c => c.Links), contexts.Sum(c => c.Reused), contexts.Any(c => c.Limited), candidates);
-        return dense ? await RankAsync(result, model!, goal, ct, serverUrl, true) : result;
-    }
+    public Task<SourceContext> SearchProjectsAsync(CodingWorkspace workspace, CodingRequest input, string goal,
+        CancellationToken ct, string? serverUrl) =>
+        RetrieveAsync(workspace, input, Router.Decide(input), goal, ct, serverUrl);
 
     public async Task<SourceContext> SearchAsync(string root, string goal, CancellationToken ct, string? serverUrl = null)
     {

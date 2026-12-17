@@ -11,6 +11,7 @@
 
   <!-- Lets Host.IntegrationTests call internal helpers (e.g. trace JSON builders) without widening public API. -->
   <ItemGroup>
+    <EmbeddedResource Include="Services/Sandboxes/visual-browser.cjs" LogicalName="agctor.visual-browser" />
     <InternalsVisibleTo Include="AgctorSDK.Host.IntegrationTests" />
   </ItemGroup>
 

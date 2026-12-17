@@ -9,13 +9,54 @@ public sealed class MicrosandboxProvider(IConfiguration configuration) : LocalSa
 {
     public override string Id => "microsandbox";
     public override string Name => "Microsandbox";
-    public override string Description => "Local Linux microVM · Requires msb and hardware virtualization";
-    protected override string Binary => "msb";
+    public override string Description => "Local Linux microVM · Hardware virtualization required";
+    protected override string Binary => OperatingSystem.IsWindows() ? "msb.exe" : "msb";
+    public override IReadOnlyList<SandboxToolchain> Toolchains => MicrosandboxSetup.Presets;
+    // Keep the root short enough for macOS Unix-domain sockets.
+    internal string ManagedHome { get; } = Path.Combine(configuration["Agctor:Sandbox:RuntimeRoot"] ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agctor"),
+        "msb-" + MicrosandboxInstaller.Version);
+    internal string ManagedCli => Path.Combine(ManagedHome, "bin", Binary);
+    internal bool HasOverride => ConfiguredPath != null;
+    protected override string? ManagedPath => ManagedCli;
+    protected override void Configure(ProcessStartInfo info)
+    {
+        if (info.FileName == ManagedCli)
+        {
+            // Use the same anonymous registry context for preparation and offline jobs.
+            info.Environment["MSB_HOME"] = info.Environment["HOME"] = ManagedHome;
+            if (OperatingSystem.IsWindows()) info.Environment["USERPROFILE"] = ManagedHome;
+        }
+        // Only the curated registry download may use the host HTTPS proxy.
+        // Never pass proxy settings to an agent job or the guest.
+        if (info.ArgumentList is ["image", "pull", "--quiet", _])
+        {
+            foreach (var key in new[] { "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy" })
+                if (Environment.GetEnvironmentVariable(key) is { Length: > 0 } value) info.Environment[key] = value;
+        }
+    }
+
+    internal async Task<SandboxResult> InspectAsync(string[] args, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var empty = Directory.CreateTempSubdirectory("agctor-msb-");
+        try
+        {
+            using var process = Start(Executable(), empty.FullName, args);
+            return await Communicate(process, null, ct);
+        }
+        catch (Win32Exception)
+        {
+            throw new InvalidOperationException("Microsandbox could not start. Check executable permissions and system compatibility.");
+        }
+        finally { empty.Delete(true); }
+    }
+
     protected override string[] Launch(SandboxSettings s, string name, string empty) =>
     [
         "--local", "run", "--name", name, "--pull", "never", "--no-net", "--no-tty",
         "--timeout", $"{s.TimeoutSeconds}s",
-        "--cpus", $"{s.Cpus}", "--memory", $"{s.MemoryMiB}M", "--root-disk", "tmpfs:1G",
+        "--cpus", $"{s.Cpus}", "--memory", $"{s.MemoryMiB}M", "--root-disk", $"tmpfs:{Math.Min(1024, s.MemoryMiB)}M",
         "--user", "65534:65534", "--workdir", "/tmp", "--entrypoint", "/bin/sh", s.Image, "--"
     ];
     protected override string[] Remove(string name, string empty) => ["--local", "rm", "--force", name];
@@ -48,20 +89,28 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
     public abstract string Id { get; }
     public abstract string Name { get; }
     public abstract string Description { get; }
+    public virtual IReadOnlyList<SandboxToolchain> Toolchains => [];
     protected abstract string Binary { get; }
     protected abstract string[] Launch(SandboxSettings settings, string name, string empty);
     protected abstract string[] Remove(string name, string empty);
 
-    private string Executable()
+    protected string? ConfiguredPath => configuration[$"Agctor:Sandbox:Executables:{Id}"];
+    protected virtual string? ManagedPath => null;
+    protected virtual void Configure(ProcessStartInfo info) { }
+
+    internal string? FindExecutable()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var configured = configuration[$"Agctor:Sandbox:Executables:{Id}"];
+        var configured = ConfiguredPath;
         string[] folders = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
             Path.Combine(home, ".local", "bin"), Path.Combine(home, ".microsandbox", "bin"), Path.Combine(home, ".msb", "bin")];
-        var path = configured ?? folders.Select(dir => Path.Combine(dir, Binary)).FirstOrDefault(File.Exists);
-        if (path == null || !Path.IsPathFullyQualified(path) || !File.Exists(path))
-            throw new InvalidOperationException($"Install {Binary} or configure Agctor:Sandbox:Executables:{Id} with its absolute path. Host execution is blocked.");
-        return path;
+        var path = configured ?? (File.Exists(ManagedPath) ? ManagedPath : null) ?? folders.Select(dir => Path.Combine(dir, Binary)).FirstOrDefault(File.Exists);
+        return path != null && Path.IsPathFullyQualified(path) && File.Exists(path) ? path : null;
+    }
+
+    protected string Executable()
+    {
+        return FindExecutable() ?? throw new InvalidOperationException($"Install {Binary} or configure Agctor:Sandbox:Executables:{Id} with its absolute path. Host execution is blocked.");
     }
 
     public async Task<SandboxResult> RunAsync(SandboxSettings settings, SandboxJob job, CancellationToken ct)
@@ -96,7 +145,7 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
             SandboxResult? result = null;
             try
             {
-                result = await Communicate(process, job.Files, ct);
+                result = await Communicate(process, job.Files, ct, job.Browser != null);
                 return result;
             }
             finally
@@ -105,7 +154,8 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 using var remove = Start(executable, empty.FullName, Remove(name, empty.FullName));
                 var removed = await Communicate(remove, null, cleanup.Token);
-                if (removed.Code != 0)
+                if (removed.Code != 0 && !(Id == "microsandbox" && result is { Code: not 0 } &&
+                    removed.Output.Contains("sandbox not found: " + name, StringComparison.Ordinal)))
                 {
                     // A failed launch can also mean there was no instance to remove.
                     var notice = $"Could not confirm removal of {Name} sandbox {name}. Check the local runtime.";
@@ -121,7 +171,7 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
         finally { empty.Delete(true); }
     }
 
-    private static Process Start(string executable, string directory, IEnumerable<string> args)
+    protected Process Start(string executable, string directory, IEnumerable<string> args)
     {
         var info = new ProcessStartInfo(executable)
         {
@@ -132,18 +182,20 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
         if (OperatingSystem.IsWindows()) info.Environment["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot");
         info.Environment["HOME"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         info.Environment["PATH"] = OperatingSystem.IsWindows() ? Environment.SystemDirectory : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+        if (OperatingSystem.IsWindows()) info.Environment["USERPROFILE"] = info.Environment["HOME"];
         foreach (var arg in args) info.ArgumentList.Add(arg);
+        Configure(info);
         return Process.Start(info) ?? throw new InvalidOperationException("Could not launch sandbox.");
     }
 
-    private static async Task<SandboxResult> Communicate(Process process, IReadOnlyDictionary<string, string>? files, CancellationToken ct)
+    protected static async Task<SandboxResult> Communicate(Process process, IReadOnlyDictionary<string, string>? files, CancellationToken ct, bool screenshot = false)
     {
         using var stop = ct.Register(() =>
         {
             try { process.Kill(entireProcessTree: true); }
             catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
         });
-        var stdout = Tail(process.StandardOutput, ct);
+        var stdout = Tail(process.StandardOutput, ct, screenshot ? 2_800_032 : 6000);
         var stderr = Tail(process.StandardError, ct);
         IOException? inputError = null;
         try
@@ -167,10 +219,11 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
         await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(ct));
         ct.ThrowIfCancellationRequested();
         if (inputError != null && process.ExitCode == 0) throw new IOException("Sandbox input was interrupted.", inputError);
+        if (screenshot) return VisualBrowser.Decode(process.ExitCode, await stdout);
         return new(process.ExitCode, (await stdout + "\n" + await stderr).Trim());
     }
 
-    private static async Task<string> Tail(StreamReader reader, CancellationToken ct)
+    private static async Task<string> Tail(StreamReader reader, CancellationToken ct, int limit = 6000)
     {
         var tail = new StringBuilder();
         var buffer = new char[2048];
@@ -178,7 +231,7 @@ public abstract class LocalSandboxProvider(IConfiguration configuration) : ISand
         while ((count = await reader.ReadAsync(buffer, ct)) > 0)
         {
             tail.Append(buffer, 0, count);
-            if (tail.Length > 6000) tail.Remove(0, tail.Length - 6000);
+            if (tail.Length > limit) tail.Remove(0, tail.Length - limit);
         }
         return tail.ToString();
     }

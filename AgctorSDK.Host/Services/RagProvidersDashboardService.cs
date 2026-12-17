@@ -105,6 +105,7 @@ public sealed class RagProvidersDashboardService : IRagProvidersDashboardService
         await _userSettings.PersistAsync(new RagSettingsUpdate
         {
             DefaultProvider = canonical,
+            GraphRagZeroEmbeddingModel = canonical == RagProviderIds.GraphRagZero ? body.GraphRagZeroEmbeddingModel?.Trim() : null,
             LightRAG = MapLightRagOptions(light),
             Graphiti = MapGraphitiOptions(graphiti),
             Cognee = MapCogneeOptions(cognee)
@@ -172,6 +173,8 @@ public sealed class RagProvidersDashboardService : IRagProvidersDashboardService
                 body.TopK <= 0 ? 8 : body.TopK,
                 Mode: mode), cancellationToken).ConfigureAwait(false);
 
+            if (providerId == RagProviderIds.GraphRagZero && result.Error != null)
+                return new RagProviderQueryResponseDto { ProviderId = providerId, Success = false, Message = result.Error };
             var chunkMessage = result.Chunks.Count == 0
                 ? BuildEmptyQueryMessage(providerId, result)
                 : $"Retrieved {result.Chunks.Count} chunk(s).";
@@ -180,7 +183,7 @@ public sealed class RagProvidersDashboardService : IRagProvidersDashboardService
             {
                 Success = true,
                 ProviderId = providerId,
-                Message = chunkMessage,
+                Message = providerId == RagProviderIds.GraphRagZero ? $"{chunkMessage} {result.ProviderTraceId}" : chunkMessage,
                 Chunks = result.Chunks.Select(c => new RagContextChunkDto
                 {
                     Text = c.Text,
@@ -363,6 +366,7 @@ public sealed class RagProvidersDashboardService : IRagProvidersDashboardService
         return new ConfiguredRagProviderDto
         {
             DefaultProvider = options.DefaultProvider,
+            GraphRagZeroEmbeddingModel = options.GraphRAGZero.EmbeddingModel ?? "",
             LightRAG = new LightRagProviderConfigDto
             {
                 BaseUrl = options.LightRAG.BaseUrl,
@@ -484,6 +488,9 @@ public sealed class RagProvidersDashboardService : IRagProvidersDashboardService
         var canonical = RagProviderIds.Normalize(providerId);
         if (canonical == RagProviderIds.None)
             return "Query completed with no chunks (expected for Markdown only — no external index).";
+
+        if (canonical == RagProviderIds.GraphRagZero)
+            return "No matches. Check the collection name or index documents first.";
 
         if (canonical == RagProviderIds.LightRag)
         {

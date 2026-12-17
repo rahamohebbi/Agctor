@@ -21,6 +21,7 @@ public sealed class CurrentRagProviderDto
 public sealed class ConfiguredRagProviderDto
 {
     public string DefaultProvider { get; set; } = null!;
+    public string GraphRagZeroEmbeddingModel { get; set; } = "";
     public LightRagProviderConfigDto LightRAG { get; set; } = new();
     public GraphitiProviderConfigDto Graphiti { get; set; } = new();
     public CogneeProviderConfigDto Cognee { get; set; } = new();
@@ -91,6 +92,7 @@ public sealed class RagProviderConfigFieldDto
 public sealed class UpdateRagProviderSelectionDto
 {
     public string DefaultProvider { get; set; } = null!;
+    public string? GraphRagZeroEmbeddingModel { get; set; }
     public LightRagProviderConfigDto? LightRAG { get; set; }
     public GraphitiProviderConfigDto? Graphiti { get; set; }
     public CogneeProviderConfigDto? Cognee { get; set; }

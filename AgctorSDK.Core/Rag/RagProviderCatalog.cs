@@ -58,6 +58,17 @@ public static class RagProviderCatalog
             RequiresDocker: true,
             DefaultTransport: RagTransportKind.McpHttp),
         new RagProviderDescriptor(
+            Id: RagProviderIds.GraphRagZero,
+            DisplayName: "GraphRAG Zero (AGCTOR)",
+            Maturity: "experimental",
+            Summary: "AGCTOR’s local implementation inspired by GraphRAG Zero. Retrieves evidence across related topics.",
+            Limitations: "Uses shared terms and source links by default. Semantic clustering requires a local Ollama embedding model.",
+            DeploymentNotes: "Local SQLite storage. Independent of Microsoft’s proprietary service. No Docker required.",
+            Capabilities: new[] { "local_storage", "graph", "hybrid", "topic_diversity" },
+            ContextStrategies: new[] { "rag", "graph_rag" },
+            RequiresDocker: false,
+            DefaultTransport: RagTransportKind.None),
+        new RagProviderDescriptor(
             Id: RagProviderIds.SceneMemory,
             DisplayName: "Scene Memory",
             Maturity: "mvp",

@@ -1,9 +1,7 @@
 <link rel="stylesheet" href="~/css/sandbox.css" asp-append-version="true" />
 <section class="sb-panel" id="sandbox" aria-labelledby="sb-title">
     <div class="sb-head">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-            <path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6zM8 11l3 3 5-5"/>
-        </svg>
+        @await Html.PartialAsync("_DashboardIcon","sandbox")
         <h2 id="sb-title">Coding sandbox</h2>
         <span id="sb-current">Loading…</span>
     </div>
@@ -12,11 +10,23 @@
         <fieldset disabled id="sb-controls">
             <div class="sb-grid">
                 <label>Provider<select id="sb-provider"></select></label>
-                <label>Local image<input id="sb-image" type="text" autocomplete="off" maxlength="220" placeholder="python:3.12-slim" required /></label>
+                <label id="sb-preset-label" hidden>Toolchain<select id="sb-preset"></select></label>
+                <label id="sb-image-label">Local image<input id="sb-image" type="text" autocomplete="off" maxlength="220" placeholder="python:3.12-slim" required /></label>
             </div>
             <p id="sb-description"></p>
+            <div id="sb-setup" hidden>
+                <ol class="sb-steps" aria-label="Microsandbox setup">
+                    <li id="sb-runtime"><span>Runtime</span><small></small></li>
+                    <li id="sb-cache"><span>Toolchain</span><small></small></li>
+                    <li id="sb-probe"><span>Test VM</span><small></small></li>
+                </ol>
+                <div class="sb-actions">
+                    <button id="sb-install" type="button" aria-describedby="sb-plan">Install &amp; verify</button>
+                    <p id="sb-plan"></p>
+                </div>
+            </div>
             <div id="sb-options" hidden>
-                <p>Use a trusted, preloaded Linux image with sh, tar, your toolchain and offline dependencies. Prefer a pinned digest.</p>
+                <p id="sb-manual">Use a trusted, preloaded Linux image with sh, tar, your toolchain and offline dependencies. Prefer a pinned digest.</p>
                 <div class="sb-access">
                     <label><input type="checkbox" id="sb-tester" /> Tester · saved files</label>
                     <label><input type="checkbox" id="sb-reviewer" /> Reviewer · unmerged drafts</label>
@@ -29,12 +39,20 @@
                         <label>Timeout (seconds)<input type="number" id="sb-timeout" min="5" max="240" required /></label>
                     </div>
                 </details>
+                <details>
+                    <summary>Visual checks</summary>
+                    <p>Visual QA uses the same permissions as Tester for saved files and Reviewer for drafts. Choose Visual UI for static pages, or a local image with Chromium, Node.js and the app’s offline dependencies. Each run needs approval before a screenshot can go to the selected model.</p>
+                </details>
             </div>
             <div class="sb-actions">
                 <button id="sb-save" type="submit">Save settings</button>
                 <button id="sb-check" type="button" title="Start a sandbox using only a small sample file">Check sandbox</button>
-                <span id="sb-message" role="status" aria-live="polite"></span>
+                <button id="sb-start" type="button" hidden>Set up Microsandbox</button>
             </div>
         </fieldset>
+        <div class="sb-feedback">
+            <span id="sb-message" role="status" aria-live="polite"></span>
+            <button id="sb-cancel" type="button" hidden>Cancel setup</button>
+        </div>
     </form>
 </section>

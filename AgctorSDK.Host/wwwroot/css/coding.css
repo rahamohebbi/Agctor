@@ -88,6 +88,20 @@
 .cc-answer table { display:block; overflow:auto; border-collapse:collapse }
 .cc-answer :is(td,th) { padding:6px 10px; border:1px solid var(--border) }
 .cc-turn pre { background:var(--soft); border-radius:9px; padding:12px; font:13px/1.55 ui-monospace,monospace; white-space:pre-wrap; max-height:355px; overflow:auto; margin:10px 0 }
+.cc-visual { border:1px solid var(--border); border-radius:12px; margin-top:10px; padding:11px 14px; font-size:13px; overflow-wrap:anywhere }
+.cc-visual summary { display:flex; gap:9px; align-items:center; font-weight:600; flex-wrap:wrap }
+.cc-visual summary::-webkit-details-marker { display:none }
+.cc-visual summary::before { content:"›"; color:var(--muted); font-size:16px; line-height:1 }
+.cc-visual[open] summary::before { transform:rotate(90deg) }
+.cc-visual summary span { margin-left:auto; color:var(--muted); font-weight:450; font-size:12px }
+.cc-visual strong { color:var(--accent); font-size:12px; font-weight:580; border-radius:6px; padding:2px 8px; background:var(--tint); text-transform:capitalize }
+.cc-visual[data-status=passed] strong { color:var(--green); background:color-mix(in srgb,var(--green) 10%,transparent) }
+.cc-visual[data-status=failed] strong { color:var(--red); background:color-mix(in srgb,var(--red) 10%,transparent) }
+.cc-visual small { display:block; margin-top:10px; color:var(--muted); font-size:12px }
+.cc-visual p { margin:7px 0 }
+.cc-visual a { color:var(--accent); font-weight:550 }
+.cc-snapshot { margin-top:9px }
+.cc-snapshot .cc-preview img { width:auto; max-width:100%; height:auto; max-height:226px; object-fit:contain }
 .cc-patch,.pm-diagram { border:1px solid var(--border); border-radius:12px; margin-top:12px; overflow:hidden }
 .cc-patch>strong,.cc-patch summary { display:block; padding:10px 14px; font-size:13px }
 .cc-patch summary { display:list-item; border-top:1px solid var(--border); color:var(--muted) }
@@ -285,7 +299,7 @@
 #coding #cc-motion:hover { background:#384c8c }
 .cc-work:not(.cc-paused) #cc-motion path:last-child,.cc-paused #cc-motion path:first-child { display:none }
 #cc-live .cc-studio :is(.cc-network,.cc-list,.cc-editor,.cc-vision) { display:none }
-#cc-live[data-phase="Vision"] .cc-studio .cc-vision,
+#cc-live:is([data-phase="Vision"],[data-phase="VisualCheck"],[data-phase="VisualReview"]) .cc-studio .cc-vision,
 #cc-live[data-phase="Index"] .cc-studio .cc-network,
 #cc-live:is([data-phase="Plan"],[data-phase="Discuss"],[data-phase="Ignore"],[data-phase="CheckDraft"],[data-phase="Critique"],[data-phase="Inspect"],[data-phase="Review"],[data-phase="Verify"]) .cc-studio .cc-list,
 #cc-live:is([data-phase="Code"],[data-phase="Revert"],[data-phase="Apply"]) .cc-studio .cc-editor { display:inline }

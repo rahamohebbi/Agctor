@@ -2,8 +2,8 @@
 <link rel="stylesheet" href="~/css/ollama.css" asp-append-version="true" />
 <section id="ollama-picker" class="@(Model ? "op-compact" : "op-panel")" aria-label="Ollama settings">
     <div class="op-row">
-        <h2>Ollama</h2>
-        <button id="op-refresh" type="button">↻ Refresh models</button>
+        <h2>@await Html.PartialAsync("_DashboardIcon","model")Ollama</h2>
+        <button id="op-refresh" type="button">@await Html.PartialAsync("_DashboardIcon","refresh")Refresh models</button>
     </div>
     <div id="op-defaults" aria-live="polite"></div>
     <div class="op-grid">

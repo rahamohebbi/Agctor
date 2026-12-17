@@ -22,3 +22,21 @@
 #sb-message[data-error=true] { color:#bf334e }
 .dark #sb-message[data-error=true] { color:#ff9eaa }
 @media(max-width:660px){ .sb-grid { grid-template-columns:1fr } .sb-panel { padding:16px } }
+#sb-setup { background:var(--sb-soft); border:1px solid var(--sb-edge); border-radius:12px; margin-top:14px; padding:16px }
+.sb-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:0; margin:0; list-style:none; gap:14px }
+.sb-steps li { display:grid; grid-template-columns:20px 1fr; align-items:center; gap:2px 8px; font-size:13px; font-weight:600 }
+.sb-steps li::before { content:""; grid-row:span 2; width:18px; height:18px; border:2px solid var(--sb-edge); border-radius:50%; box-sizing:border-box }
+.sb-steps small { color:var(--sb-muted); font-size:12px; font-weight:400; overflow-wrap:anywhere }
+.sb-steps [data-state=ok]::before { content:"✓"; background:#087c60; color:white; font-size:12px; border:0; text-align:center; line-height:18px }
+.sb-steps [data-state=busy]::before { border-top-color:var(--sb-accent); animation:sb-spin 1s linear infinite }
+.sb-steps [data-state=error]::before { content:"!"; color:#cf4157; border-color:currentColor; line-height:14px; text-align:center }
+@keyframes sb-spin { to { transform:rotate(360deg) } }
+@media(prefers-reduced-motion:reduce){ .sb-steps [data-state=busy]::before { animation:none; border-color:var(--sb-accent) } }
+#sb-plan { flex:1 1 250px; margin:0; font-size:12px; overflow-wrap:anywhere }
+.sb-feedback { display:flex; align-items:center; gap:8px }
+#sb-message:not(:empty),#sb-cancel { margin-top:10px }
+#sb-cancel { color:var(--sb-accent); white-space:nowrap; font-size:13px; font-weight:600 }
+.sb-actions #sb-start,.sb-actions #sb-install { background:#315aca; border-color:#315aca; color:white }
+#sb-setup[data-ready=true] #sb-install { color:var(--sb-accent); background:var(--sb-bg); border-color:var(--sb-edge) }
+.sb-panel select,.sb-grid label { min-width:0 }
+@media(max-width:660px){ .sb-steps { grid-template-columns:1fr } .sb-steps li { grid-template-columns:20px 1fr 1fr } .sb-steps li::before { grid-row:span 1 } .sb-steps small { text-align:right } }

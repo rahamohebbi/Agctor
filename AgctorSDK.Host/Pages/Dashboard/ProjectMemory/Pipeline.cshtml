@@ -3,10 +3,7 @@
 @{
     ViewData["Title"] = "Pipeline";
 }
-<div class="mb-6">
-    <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Project memory pipeline</h1>
-    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Run the deterministic multi-agent flow: extract, route/write, and query. This is the Phase 2 operator UI for the orchestrator endpoint.</p>
-</div>
+@await Html.PartialAsync("_PageHeading", ("Project memory pipeline", "Extract information, route it to storage and query the results."))
 
 <div id="pm-pipe-root" class="space-y-4">
     <div class="p-4 bg-white border border-gray-200 rounded-lg shadow dark:bg-gray-800 dark:border-gray-700">

@@ -3,10 +3,8 @@
 @{
     ViewData["Title"] = "Agent playground";
 }
-<div class="mb-6">
-    <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Project memory agent playground</h1>
-    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Chat-style testing with <strong>streaming</strong> and a persisted transcript. Pick a <strong>project</strong>, then a <strong>session</strong>, then send messages. Each project has a <strong>scenario</strong> (set at creation; changeable from the chat column). The scenario auto-picks the right agent; use <em>Advanced</em> under the composer to override. The <strong>Trace timeline</strong> below refreshes after each streamed turn.</p>
-</div>
+@await Html.PartialAsync("_PageHeading", ("Agent playground", "Choose a project and session to test your agents and inspect each turn."))
+<details class="ui-help"><summary>How sessions work</summary><p>Each project uses a scenario to choose its agent. Use Advanced under the composer to override that choice. Messages stream into the saved transcript and the trace timeline updates after each turn.</p></details>
 
 <div id="pm-play-root" class="space-y-4">
     @* Three-region workspace: projects | sessions | chat (stacks on small screens). *@

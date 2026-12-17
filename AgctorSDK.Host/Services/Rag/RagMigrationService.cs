@@ -105,6 +105,7 @@ public sealed class RagMigrationService : BackgroundService
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private string Destination(string provider, string collection) => Hash(provider + "\n" + collection + "\n" + (provider switch
     {
+        RagProviderIds.GraphRagZero => _options.CurrentValue.GraphRAGZero.DatabasePath,
         RagProviderIds.LightRag => JsonSerializer.Serialize(_options.CurrentValue.LightRAG),
         RagProviderIds.Graphiti => JsonSerializer.Serialize(_options.CurrentValue.Graphiti),
         RagProviderIds.Cognee => JsonSerializer.Serialize(_options.CurrentValue.Cognee),

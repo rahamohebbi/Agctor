@@ -3,6 +3,7 @@ namespace AgctorSDK.Core.Rag;
 /// <summary>Canonical provider ids shared by catalog, factory, and configuration.</summary>
 public static class RagProviderIds
 {
+    public const string GraphRagZero = "GraphRAGZero";
     public const string None = "None";
     public const string LightRag = "LightRAG";
     public const string Cognee = "Cognee";
@@ -11,7 +12,7 @@ public static class RagProviderIds
     public const string SceneMemory = "SceneMemory";
 
     /// <summary>Document retrieval adapter ids in display order. Scene Memory has a separate store/tool contract.</summary>
-    public static readonly IReadOnlyList<string> All = new[] { None, LightRag, Graphiti, Cognee };
+    public static readonly IReadOnlyList<string> All = new[] { None, LightRag, Graphiti, Cognee, GraphRagZero };
 
     /// <summary>Maps aliases to canonical ids; returns None when blank.</summary>
     public static string Normalize(string? providerId)
@@ -41,6 +42,10 @@ public static class RagProviderIds
             || t.Equals("graphiti-rest", StringComparison.OrdinalIgnoreCase)
             || t.Equals("zep-graphiti", StringComparison.OrdinalIgnoreCase))
             return Graphiti;
+
+        if (t.Equals(GraphRagZero, StringComparison.OrdinalIgnoreCase)
+            || t.Equals("graphrag-zero", StringComparison.OrdinalIgnoreCase))
+            return GraphRagZero;
 
         return t;
     }

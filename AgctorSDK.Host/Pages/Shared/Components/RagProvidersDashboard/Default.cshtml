@@ -54,10 +54,23 @@
                     <div class="rp-markdown"><span class="rp-mode-icon" aria-hidden="true">Aa</span><h3>Your files are the source</h3><p class="rp-muted">Use Project Memory markdown directly, with no external search service or Docker container.</p><p class="rp-muted">Choose an external provider when your flow needs semantic search or graph retrieval. Switching to markdown does not stop existing containers or delete their indexes.</p></div>
                     <form id="rag-save-form"><input type="hidden" name="defaultProvider" value="@Model.SelectedProviderId" /><div class="rp-save"><p class="rp-muted">@(isActive ? "Markdown only is already your default." : "Makes markdown-only retrieval the default for this host.")</p><button type="submit" id="rag-save-btn" class="rp-button rp-primary" disabled="@(isActive ? "disabled" : null)">Use Markdown only</button></div><p id="rag-save-status" class="rp-status" role="status"></p></form>
                 } else if (Model.SelectedModel != null) {
+                    @if (Model.SelectedModel.RequiresDocker) {
                     <div class="rp-guide"><h3>Connect → index → test</h3><p class="rp-muted">Configure this provider and save it as your default, start its service if needed, then index your project files and try a question.</p></div>
+                    }
                     <form id="rag-save-form" class="rp-config">
+                        @if (Model.SelectedModel.Id == RagProviderIds.GraphRagZero) {
+                            <h3>Local topic graph</h3>
+                            <p class="rp-muted">AGCTOR’s independent implementation uses SQLite and needs no Docker service. Index documents in the next tab or let the coding team search live source files automatically.</p>
+                            <fieldset id="rag-connection-fields">
+                                <div class="rp-field">
+                                    <label for="rag-zero-model">Local Ollama embedding model (optional)</label>
+                                    <input id="rag-zero-model" name="graphRagZeroEmbeddingModel" value="@Model.Status.Configured.GraphRagZeroEmbeddingModel" class="@InputClass" placeholder="nomic-embed-text" maxlength="180" autocomplete="off" />
+                                    <p class="rp-muted">Leave blank to use shared terms and file links. Enabling this sends all eligible chunks to local Ollama and caches their vectors on disk.</p>
+                                </div>
+                            </fieldset>
+                            <p class="rp-muted">Coding agents choose a search method per task. Changing the Project Memory default here leaves that routing in place.</p>
+                        } else {
                         <h3>Connection settings</h3><p class="rp-muted">Saved on this machine. Indexing and test queries use the saved settings for this provider.</p>
-                        <input type="hidden" name="defaultProvider" value="@Model.SelectedProviderId" />
                         <fieldset id="rag-connection-fields">
                         @foreach (var field in Model.SelectedModel.ConfigFields.Where(f => f.Key == "BaseUrl")) {
                             <div class="rp-field"><label for="rag-field-@FieldName(field.Key)">@field.Label</label><input id="rag-field-@FieldName(field.Key)" type="url" name="@FieldName(field.Key)" value="@ResolveFieldValue(field.Key, Model.Status.Configured, Model.SelectedModel.Id)" class="@InputClass" placeholder="@field.Placeholder" required /></div>
@@ -78,6 +91,8 @@
                             </div>
                         }
                         </div></details></fieldset>
+                        }
+                        <input type="hidden" name="defaultProvider" value="@Model.SelectedProviderId" />
                         <div class="rp-save"><div><strong id="rag-draft-state">Saved settings</strong><p class="rp-muted">@(isActive ? "Changes apply to your current default." : "Saving also makes this provider your default.")</p></div><div class="rp-actions"><button type="button" id="rag-reset-settings" class="rp-button hidden">Discard edits</button><button type="submit" id="rag-save-btn" class="rp-button rp-primary">@(isActive ? "Save settings" : "Save & use " + Model.SelectedModel.DisplayName)</button></div></div>
                         <p id="rag-save-status" class="rp-status" role="status"></p>
                     </form>
@@ -221,10 +236,11 @@
 
 @functions {
     private static string HealthLabel(string status) => status.ToLowerInvariant() switch { "healthy" => "Healthy", "degraded" => "Needs attention", _ => "Status unknown" };
-    private static string ProviderName(string id) => id switch { RagProviderIds.None => "Markdown only", RagProviderIds.SceneMemory => "Scene Memory", _ => id };
+    private static string ProviderName(string id) => id switch { RagProviderIds.None => "Markdown only", RagProviderIds.GraphRagZero => "GraphRAG Zero (AGCTOR)", RagProviderIds.SceneMemory => "Scene Memory", _ => id };
     private static string KindLabel(string kind) => kind switch { nameof(RagProviderKind.SceneMemory) => "Scene Memory", nameof(RagProviderKind.Markdown) => "File memory", _ => "Knowledge RAG" };
     private static string ProviderSummary(string id) => id switch {
         RagProviderIds.None => "Read your project's markdown files directly.",
+        RagProviderIds.GraphRagZero => "Explore connected topics locally with AGCTOR’s GraphRAG Zero implementation.",
         RagProviderIds.LightRag => "Find relevant knowledge with vector and graph search.",
         RagProviderIds.Graphiti => "Retrieve relationships and facts that change over time.",
         RagProviderIds.Cognee => "Build a memory graph and retrieve context for your agents.",

@@ -75,7 +75,7 @@ public sealed class CodingWorker(CodingWorkspace workspace, CodingFlow flow, ILo
                 }
                 // A photo turn queued by an earlier host has no Vision checkpoint yet.
                 var run = lease.Run;
-                if (run.Phase is "Index" or "Discuss" or "Plan" or "Code" &&
+                if (run.Phase is "RouteRag" or "Index" or "Discuss" or "Plan" or "Code" &&
                     run.State.TryGetProperty("photoCount", out var count) && count.GetInt32() > 0 &&
                     !run.State.TryGetProperty("vision", out _))
                     run.Phase = "Vision";

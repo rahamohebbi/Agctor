@@ -11,9 +11,9 @@
         return d.innerHTML;
     }
 
+    const loading = root.innerHTML;
     function load() {
-        root.innerHTML =
-            '<div class="flex items-center justify-center p-8 rounded-lg bg-gray-100 dark:bg-gray-800"><p class="text-gray-600 dark:text-gray-400">Loading…</p></div>';
+        root.innerHTML = loading;
         fetch('/api/project-memory/agents')
             .then(function (r) {
                 if (r.status === 400)

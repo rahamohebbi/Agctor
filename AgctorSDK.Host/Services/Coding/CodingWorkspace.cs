@@ -32,7 +32,10 @@ public sealed record ContextUsage(string Agent, int Window, int PromptTokens, in
 public sealed record VisionReport(string Observations, string SearchTerms);
 public sealed record ChatDecision(string Intent, string Answer);
 public sealed record FileTask(string Path, string Instruction, string? Operation = null);
-public sealed record CodingPlan(string Summary, FileTask[] Files);
+public sealed record CodingPlan(string Summary, FileTask[] Files)
+{
+    public string? VisualPath { get; init; }
+}
 public sealed record Edit(string Search, string Replace);
 public sealed record Patch(Edit[] Edits);
 public sealed record Proposal(string Path, string? Hash, Edit[] Edits, string Check, string? ResultHash,
@@ -43,8 +46,12 @@ public sealed class CodingState(CodingRequest input)
     public int PhotoCount { get; init; }
     // The window belongs to one model call. Never sum windows across specialists or turns.
     public ContextUsage? Usage { get; set; }
+    public VisualCheck? Visual { get; set; }
     public VisionReport? Vision { get; set; }
     public OllamaServer? Server { get; set; }
+    public CodingRoute? Route { get; set; }
+    public CodingEvidence[] Evidence { get; set; } = [];
+    public string? Retrieval { get; set; }
     public SourceContext? Context { get; set; }
     public string? ThreadId { get; set; }
     public string? Answer { get; set; }
@@ -73,6 +80,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agctor", "coding.db");
     private readonly Lazy<SqliteAgentRunStore> _store = new(() => new(Database(configuration)));
     private readonly Lazy<ChatProjectStore> _selections = new(() => new(Database(configuration)));
+    internal CodingScreenshots Screenshots { get; } = new(Database(configuration));
     internal ChatProjectStore Selections => _selections.Value;
     public bool HasDatabase => File.Exists(Database(configuration));
     public SqliteAgentRunStore Store => _store.Value;

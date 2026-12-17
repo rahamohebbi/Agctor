@@ -3,10 +3,8 @@
 @{
     ViewData["Title"] = "Maintenance";
 }
-<div class="mb-6">
-    <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Maintenance</h1>
-    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Point the Host at a folder containing <code class="text-xs bg-gray-100 dark:bg-gray-800 px-1 rounded">.agctor</code>, then validate or rebuild indexes. All portable project files (agents, schemas, <code class="text-xs">people/</code>, runtime, etc.) live <strong>under that one root</strong> — the folder name can be anything, not only <code class="text-xs">people-project</code>.</p>
-</div>
+@await Html.PartialAsync("_PageHeading", ("Maintenance", "Select the project folder containing .agctor to validate or rebuild its indexes."))
+<details class="ui-help"><summary>Project folder structure</summary><p>Choose the directory that contains <code>.agctor</code>. All portable project files, including agents, schemas and runtime data, live under this root.</p></details>
 
 <div id="pm-maintenance-root" class="space-y-6">
     <div class="p-6 bg-white border border-gray-200 rounded-lg shadow dark:bg-gray-800 dark:border-gray-700">

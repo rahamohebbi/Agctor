@@ -10,16 +10,27 @@ public interface ISandboxProvider
     string Id { get; }
     string Name { get; }
     string Description { get; }
+    IReadOnlyList<SandboxToolchain> Toolchains => [];
     Task<SandboxResult> RunAsync(SandboxSettings settings, SandboxJob job, CancellationToken ct);
 }
 
-public sealed record SandboxJob(IReadOnlyDictionary<string, string> Files, string[][] Commands);
-public sealed record SandboxResult(int Code, string Output);
+public sealed record SandboxToolchain(string Name, string Image, string[] Probe);
+public sealed record SandboxJob(IReadOnlyDictionary<string, string> Files, string[][] Commands)
+{
+    public VisualTarget? Browser { get; init; }
+}
+public sealed record SandboxResult(int Code, string Output)
+{
+    public byte[]? Screenshot { get; init; }
+}
 public sealed record SandboxSettings(string Provider = "off", string Image = "python:3.12-slim",
     int Cpus = 2, int MemoryMiB = 2048, int TimeoutSeconds = 120, bool Tester = true, bool Reviewer = false);
 public sealed record SandboxPolicy(SandboxSettings Settings, Guid Revision);
 public sealed record SandboxApproval(string Agent, string Project, string Suite, string Command, string Fingerprint,
-    string Provider, string Image, Guid Revision, int FileCount);
+    string Provider, string Image, Guid Revision, int FileCount)
+{
+    public VisualTarget? Browser { get; init; }
+}
 
 public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, IConfiguration configuration)
 {
@@ -39,7 +50,7 @@ public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, ICon
     private ISandboxProvider Resolve(string id) => _providers.TryGetValue(id, out var provider) ? provider :
         throw new InvalidOperationException("Select an available sandbox provider in Overview. Host execution is blocked.");
 
-    private void Validate(SandboxSettings settings)
+    internal void Validate(SandboxSettings settings)
     {
         if (settings.Provider != "off" && (string.IsNullOrEmpty(settings.Provider) || !_providers.ContainsKey(settings.Provider)))
             throw new ArgumentException("Unknown sandbox provider.");
@@ -104,45 +115,79 @@ public sealed class SandboxService(IEnumerable<ISandboxProvider> providers, ICon
     }
 
     // The only dashboard probe runs a fixed command with synthetic input and no project data.
-    public async Task CheckAsync(SandboxSettings settings, CancellationToken ct)
+    public Task CheckAsync(SandboxSettings settings, CancellationToken ct) =>
+        ExclusiveAsync(async () => { await CheckInSlotAsync(settings, ct); return true; }, ct);
+
+    internal async Task CheckInSlotAsync(SandboxSettings settings, CancellationToken ct)
     {
         Validate(settings);
-        var probe = new SandboxJob(new Dictionary<string, string> { ["probe.txt"] = "agctor-ready" }, [["cat", "probe.txt"]]);
-        var result = await RunAsync(Resolve(settings.Provider), settings with { TimeoutSeconds = Math.Min(20, settings.TimeoutSeconds) }, probe, null, ct);
+        var provider = Resolve(settings.Provider);
+        if (settings.Image == VisualBrowser.ImageName)
+        {
+            var target = new VisualTarget("static", "", "index.html", "/index.html", 390, 844);
+            var sample = new SandboxJob(new Dictionary<string, string>
+            {
+                ["index.html"] = "<!doctype html><h1>AGCTOR</h1><button>Sample</button>",
+                [VisualBrowser.DriverPath] = VisualBrowser.Driver.Value
+            }, [VisualBrowser.Command(target)]) { Browser = target };
+            var captured = await RunInSlotAsync(provider, settings, sample, null, ct);
+            if (captured.Code != 0) throw new InvalidOperationException(VisualBrowser.Failure(captured.Code));
+            VisualBrowser.Sanitize(captured.Screenshot, target);
+            return;
+        }
+        List<string[]> commands = [["cat", "probe.txt"]];
+        if (provider.Toolchains.FirstOrDefault(p => p.Image == settings.Image) is { } tool)
+            commands.Add(tool.Probe);
+        var probe = new SandboxJob(new Dictionary<string, string> { ["probe.txt"] = "agctor-ready" }, commands.ToArray());
+        var result = await RunInSlotAsync(provider, settings with { TimeoutSeconds = Math.Min(20, settings.TimeoutSeconds) }, probe, null, ct);
         if (result.Code != 0 || !result.Output.Contains("agctor-ready", StringComparison.Ordinal))
-            throw new InvalidOperationException("Check failed. Verify the local runtime, cached image, /bin/sh and tar. No project was sent.");
+        {
+            if (result.Output.Contains("socket path is too long", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Microsandbox needs a shorter socket path. Configure a short, private Agctor:Sandbox:RuntimeRoot.");
+            if (result.Output.Contains("image not cached", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("This image is unavailable to the offline VM. Check the image cache and registry credentials.");
+            if (result.Output.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Sandbox launch was denied. Check virtualization and runtime permissions for the AGCTOR host.");
+            throw new InvalidOperationException("Check failed. Verify virtualization, the cached image, /bin/sh, tar and the selected toolchain. No project was sent.");
+        }
     }
 
-    internal async Task<SandboxResult> RunAsync(ISandboxProvider provider, SandboxSettings settings, SandboxJob job,
+    internal async Task<T> ExclusiveAsync<T>(Func<Task<T>> action, CancellationToken ct, bool wait = false)
+    {
+        if (!await _slot.WaitAsync(wait ? Timeout.Infinite : 0, ct)) throw new InvalidOperationException("Sandbox is busy. Retry when the current job finishes.");
+        try { return await action(); }
+        finally { _slot.Release(); }
+    }
+
+    internal Task<SandboxResult> RunAsync(ISandboxProvider provider, SandboxSettings settings, SandboxJob job,
+        SandboxApproval? approval, CancellationToken ct) =>
+        ExclusiveAsync(() => RunInSlotAsync(provider, settings, job, approval, ct), ct);
+
+    private async Task<SandboxResult> RunInSlotAsync(ISandboxProvider provider, SandboxSettings settings, SandboxJob job,
         SandboxApproval? approval, CancellationToken ct)
     {
-        if (!await _slot.WaitAsync(0, ct)) throw new InvalidOperationException("Sandbox is busy. Retry when the current job finishes.");
+        CancellationToken revoked;
+        lock (_gate)
+        {
+            if (approval != null)
+            {
+                var current = ForAgent(approval.Agent);
+                if (current.Policy.Revision != approval.Revision || current.Policy.Settings != settings || current.Provider != provider)
+                    throw new InvalidOperationException("Sandbox settings changed. Request fresh approval.");
+            }
+            revoked = _revoked.Token;
+        }
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, revoked);
+        deadline.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
         try
         {
-            CancellationToken revoked;
-            lock (_gate)
-            {
-                if (approval != null)
-                {
-                    var current = ForAgent(approval.Agent);
-                    if (current.Policy.Revision != approval.Revision || current.Policy.Settings != settings || current.Provider != provider)
-                        throw new InvalidOperationException("Sandbox settings changed. Request fresh approval.");
-                }
-                revoked = _revoked.Token;
-            }
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, revoked);
-            deadline.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
-            try
-            {
-                var result = await provider.RunAsync(settings, job, deadline.Token);
-                deadline.Token.ThrowIfCancellationRequested();
-                return result;
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new InvalidOperationException(revoked.IsCancellationRequested ? "Sandbox policy changed. Job cancelled." : "Sandbox time limit reached.");
-            }
+            var result = await provider.RunAsync(settings, job, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            return result;
         }
-        finally { _slot.Release(); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(revoked.IsCancellationRequested ? "Sandbox policy changed. Job cancelled." : "Sandbox time limit reached.");
+        }
     }
 }

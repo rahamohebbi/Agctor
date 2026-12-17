@@ -74,8 +74,17 @@ public sealed class SourceIndex
         finally { _gate.Release(); }
     }
 
+    /// <summary>All allowed chunks for graph retrieval, within the same file and character limits as search.</summary>
+    public async Task<SourceContext> SnapshotAsync(string root, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try { return Search(root, "", ct, 0); }
+        finally { _gate.Release(); }
+    }
+
     private SourceContext Search(string root, string query, CancellationToken ct, int maxHits)
     {
+        var snapshot = maxHits == 0 ? new Dictionary<string, string>() : null;
         var docs = new Dictionary<string, Document>();
         int reused = 0, length = 0, count = 0;
         bool limited = false;
@@ -86,6 +95,7 @@ public sealed class SourceIndex
             catch (Exception ex) when (ex is DecoderFallbackException or InvalidDataException) { continue; }
             length += text.Length;
             if (length > 24_000_000 || docs.Count >= 8000) { limited = true; break; }
+            if (snapshot != null) snapshot[path] = text;
             var hash = SourceFiles.Hash(text);
             if (root == _root && _cache.TryGetValue(path, out var old) && old.Hash == hash)
             {
@@ -113,6 +123,19 @@ public sealed class SourceIndex
                     links[path].Add(target);
                     links[target].Add(path);
                 }
+        }
+
+        if (snapshot != null)
+        {
+            var all = new List<SourceHit>(count);
+            foreach (var (path, doc) in docs)
+            {
+                ct.ThrowIfCancellationRequested();
+                var related = links[path].Order(StringComparer.Ordinal).Take(32).ToArray();
+                foreach (var chunk in doc.Chunks)
+                    all.Add(new(path, chunk.Line, doc.Hash, snapshot[path].Substring(chunk.Start, chunk.Length), related));
+            }
+            return new(docs.Count, count, links.Values.Sum(s => s.Count) / 2, reused, limited, all.ToArray());
         }
 
         var terms = Vector(query).Keys.Take(80).ToArray();

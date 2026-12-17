@@ -17,7 +17,7 @@
 </div>
 
 <div id="pm-agent-edit-root" class="space-y-6">
-    <p class="text-gray-600 dark:text-gray-400">Loading…</p>
+    @await Html.PartialAsync("_Loading", "Loading agent editor…")
 </div>
 
 @section Scripts {

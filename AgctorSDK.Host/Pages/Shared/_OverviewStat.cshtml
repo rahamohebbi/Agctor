@@ -1,0 +1,6 @@
+@model (string Key, string Label, string Route, string Icon)
+<a href="/Dashboard/@Model.Route" class="ov-stat" data-stat="@Model.Key">
+    <span class="ov-icon">@await Html.PartialAsync("_DashboardIcon", Model.Icon)</span>
+    <span>@Model.Label<strong id="ov-@Model.Key">—</strong></span>
+    @await Html.PartialAsync("_DashboardIcon", "next")
+</a>

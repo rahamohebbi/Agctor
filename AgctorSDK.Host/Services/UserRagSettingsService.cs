@@ -46,6 +46,13 @@ public sealed class UserRagSettingsService : IUserRagSettingsService
         agctor["Rag"] = rag;
         rag["DefaultProvider"] = canonical;
 
+        if (update.GraphRagZeroEmbeddingModel != null)
+        {
+            var graph = rag["GraphRAGZero"]?.AsObject() ?? new JsonObject();
+            graph["EmbeddingModel"] = update.GraphRagZeroEmbeddingModel;
+            rag["GraphRAGZero"] = graph;
+        }
+
         if (update.LightRAG != null)
             rag["LightRAG"] = JsonSerializer.SerializeToNode(update.LightRAG, JsonWriteOptions);
 

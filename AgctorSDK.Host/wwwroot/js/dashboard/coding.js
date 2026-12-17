@@ -5,9 +5,12 @@
     const live = el('live'), work = live.closest('.cc-work');
     const phases = {
         Vision: ['Vision', 'Reading attached images'],
+        VisualCheck: ['Visual QA', 'Preparing the visual check'],
+        VisualReview: ['Vision', 'Comparing the screenshot with your request'],
         Discuss: ['Discussion', 'Reading project context'],
         Ignore: ['Reviewer', 'Closing proposal'],
         Revert: ['Coder', 'Restoring original files'],
+        RouteRag: ['RAG Router', 'Choosing how to search'],
         Index: ['Indexer', 'Mapping the project'],
         Plan: ['Planner', 'Planning the changes'],
         Code: ['Coder', 'Drafting changes'],
@@ -31,10 +34,12 @@
         el('error').hidden = !message;
     };
     async function api(path = '', data) {
+        const body = data ? JSON.stringify(data) : undefined;
         const response = await fetch('/api/coding' + path, {
             method: data ? 'POST' : 'GET',
             headers: { 'Content-Type': 'application/json', 'X-Agctor-Coding': '1' },
-            body: data ? JSON.stringify(data) : undefined
+            // Keep small commands alive through navigation. Photo uploads can exceed the browser's 64 KiB quota.
+            body, keepalive: !!body && body.length <= 60000 && new Blob([body]).size <= 60000
         });
         const result = await response.json().catch(() => ({}));
         if (response.status === 404 && path.endsWith('/retry'))
@@ -54,6 +59,9 @@
         const files = s.plan?.files || [], index = s.changes.length;
         const excerpts = s.sources?.length || s.context?.hits?.length;
         switch (run.phase) {
+            case 'VisualCheck':
+                if (run.reply?.choice === 'capture') return 'Opening ' + s.visual.approval.browser.route + ' in the sandbox';
+                break;
             case 'Vision': return s.photoCount === 1 ? 'Inspecting your image' : 'Inspecting ' + s.photoCount + ' images';
             case 'Index': return 'Searching ' + (projects.length > 1 ? projects.length + ' projects' : projects[0]);
             case 'Discuss':
@@ -148,7 +156,7 @@
         panel.setAttribute('aria-label', 'Agent interactions');
         const trace = make('div', '', 'cc-trace-body');
         panel.append(trace);
-        const toggle = button('', () => show(panel.hidden));
+        const toggle = button('', () => show(panel.hidden, true));
         toggle.className = 'cc-activity';
         toggle.setAttribute('aria-controls', panel.id);
         toggle.title = 'Show agent interactions';
@@ -159,15 +167,16 @@
             run.isTerminal ? 'Activity' : 'Queued', 'cc-activity-label');
         label.setAttribute('aria-live', 'polite');
         toggle.append(glyph, label, make('time', '', 'cc-activity-time'));
-        function show(open) {
+        function show(open, remember = false) {
+            if (remember) tabState('activity:' + run.id, open ? true : null);
             panel.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));
             if (open) loadActivity(run, trace);
         }
         panel.onkeydown = event => {
-            if (event.key === 'Escape') { show(false); toggle.focus(); }
+            if (event.key === 'Escape') { show(false, true); toggle.focus(); }
         };
-        show(false);
+        show(!run.isTerminal && tabState('activity:' + run.id) === true);
         header.insertBefore(toggle, header.lastChild);
         item.append(panel);
         return panel;
@@ -509,6 +518,38 @@
             if (stream?.controller === controller) stream = null;
         }
     }
+    function visualResult(run) {
+        const check = run.state.visual;
+        const interrupted = ['failed', 'cancelled'].includes(run.status) && ['VisualReview', 'VisualCheck'].includes(run.phase);
+        const status = interrupted ? 'stopped' : check.status;
+        const card = make('details', '', 'cc-visual');
+        card.dataset.status = status;
+        const summary = make('summary', 'Visual QA');
+        summary.append(make('strong', status), make('span', check.screenshot ? 'View screenshot' : check.draft ? 'Draft' : 'Saved files'));
+        card.append(summary);
+        if (check.approval) card.append(make('small', check.approval.command + ' · ' + check.approval.provider));
+        if (status !== 'ready') card.append(make('p', interrupted ? 'The check stopped before verification.' : check.detail));
+        if (status === 'unavailable') {
+            const link = make('a', 'Sandbox settings ↗');
+            link.href = '/Dashboard#sandbox';
+            card.append(link);
+        }
+        card.open = ['ready', 'unavailable', 'failed', 'inconclusive'].includes(status);
+        if (check.screenshot) {
+            const image = make('div', '', 'cc-snapshot');
+            card.append(image);
+            card.ontoggle = async () => {
+                if (!card.open || image.childElementCount) return;
+                image.textContent = 'Loading screenshot…';
+                try {
+                    const result = await api('/runs/' + run.id + '/screenshot/' + check.screenshot);
+                    const label = 'Sandbox screenshot of ' + check.approval.browser.route;
+                    image.replaceChildren(photos.preview('data:image/jpeg;base64,' + result.jpeg, label));
+                } catch { image.textContent = 'Screenshot unavailable. Reopen to retry.'; }
+            };
+        }
+        return card;
+    }
     function message(run) {
         const s = run.state;
         const item = make('article', '', 'cc-turn');
@@ -545,6 +586,12 @@
             for (const note of s.review.notes) notes.append(make('li', note));
             report.append(make('summary', 'Reviewer · ' + s.review.summary), notes);
             panel.append(report);
+        }
+        if (s.retrieval) {
+            const detail = make('details', '', 'cc-sources');
+            detail.append(make('summary', 'Retrieval · ' + s.retrieval));
+            if (s.route?.reason) detail.append(make('p', s.route.reason));
+            panel.append(detail);
         }
         const sources = s.sources || s.context?.hits;
         if (sources?.length) {
@@ -594,6 +641,7 @@
             s.changes.forEach(file => patch.append(fileDiff(file)));
             item.append(patch);
         }
+        if (s.visual && ['proposed', 'merged'].includes(s.disposition)) item.append(visualResult(run));
         const actions = make('div', '', 'cc-actions');
         function decide(label, action, data, primary) {
             const b = button(label, () => {
@@ -618,9 +666,16 @@
             for (const [i, c] of run.question.choices.entries()) {
                 decide(c.label, 'reply', { questionId: run.question.id, choice: c.id }, !i);
             }
-            decide('Cancel', 'cancel', {});
+            if (run.question.kind !== 'visual') decide('Cancel', 'cancel', {});
         }
-        if (run.status === 'completed' && s.disposition === 'proposed') {
+        const editable = run.status === 'completed' ||
+            (run.isTerminal && ['VisualCheck', 'VisualReview'].includes(run.phase));
+        const visual = () => {
+            if (home?.team?.some(member => member.name === 'Visual QA') &&
+                (scope.length === 1 || new Set(s.changes.map(change => change.path.split('/')[0])).size === 1))
+                decide(s.visual ? 'Recheck UI' : 'Check UI', 'changes', { choice: 'visual' });
+        };
+        if (editable && s.disposition === 'proposed') {
             decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
             if (run.id === head && scope.length === 1) {
                 const test = button('Test draft', () => {
@@ -631,10 +686,12 @@
                 test.dataset.testDraft = run.id;
                 actions.append(test);
             }
+            visual();
             decide('Ignore', 'changes', { choice: 'ignore' });
         }
-        if (run.status === 'completed' && s.disposition === 'merged') {
+        if (editable && s.disposition === 'merged') {
             decide('Revert', 'changes', { choice: 'revert' });
+            visual();
             if (run.id === head) actions.append(button('Run unit tests', () => prompt('Run the unit tests.', 'unit')),
                 button('Run integration tests', () => prompt('Run integration tests.', 'integration')));
         }
@@ -657,7 +714,7 @@
             const focused = prev.querySelector('.cc-activity') === document.activeElement;
             prev.replaceWith(node);
             const toggle = node.querySelector('.cc-activity');
-            if (expanded && !run.isTerminal) toggle.click();
+            if (expanded && !run.isTerminal && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
             if (focused) toggle.focus({ preventScroll: true });
         }
         else el('messages').append(node);
@@ -770,7 +827,8 @@
             const row = button('', () => { if (!busy) open(r); });
             const first = home.runs.find(t => t.id === r.threadId) || r;
             const names = selectionFor(r).projects.join(', ') || 'No projects';
-            row.append(make('strong', first.input.goal), make('small', names + ' · ' + r.status));
+            const active = home.runs.find(t => t.threadId === r.threadId && unfinished(t));
+            row.append(make('strong', first.input.goal), make('small', names + ' · ' + (active || r).status));
             row.title = first.input.goal;
             if (head === r.id) row.setAttribute('aria-current', 'page');
             rows.push(row);
@@ -780,6 +838,7 @@
         el('root').title = home.root;
     }
     function reset(id, keepDraft = false) {
+        saveComposer();
         version++;
         clearTimeout(timer);
         watching = null;
@@ -809,16 +868,22 @@
         const v = version;
         const name = r.input.project;
         showProjects(selectionFor(r));
+        restoreComposer(r.id);
         busy = true;
         controls();
         let active;
         try {
             const turns = await api('/runs/' + r.id + '/conversation?project=' + encodeURIComponent(name));
             if (version !== v) return;
-            turns.forEach(render);
+            turns.forEach(t => { render(t); updateRow(t); });
             bottom();
             active = turns.find(t => !t.isTerminal);
-        } catch (e) { if (v === version) error(e.message); }
+        } catch (e) {
+            if (v === version) {
+                error(e.message);
+                if (unfinished(r)) timer = setTimeout(() => { if (v === version && !busy) open(r, true); }, 2000);
+            }
+        }
         finally { if (v === version) { busy = false; controls(); } }
         // Starting a poll advances version. Release the history load's lock first.
         if (active && v === version) watch(active);
@@ -826,6 +891,11 @@
     function watch(run) {
         clearTimeout(timer);
         watching = run;
+        if (run.state) {
+            activity(run);
+            streamFile(run);
+            updateRow(run);
+        }
         controls();
         poll(run.id, ++version);
     }
@@ -835,6 +905,7 @@
             if (v !== version) return;
             const run = response.run || { ...watching, activeCalls: response.activeCalls };
             watching = run;
+            updateRow(run);
             render(run);
             activity(run);
             streamFile(run);
@@ -941,7 +1012,10 @@
         controls();
         try {
             const images = attached.length ? attached.map(p => p.url.split(',')[1]) : undefined;
+            tabState('pending', { id: request.id, draft: head ? null : draftId, at: Date.now() });
             const result = await api('/runs', { ...input, images, requestId: request.id });
+            tabState('pending', null);
+            if (head) tabState('composer:' + head, null);
             request = null;
             const threadId = home.runs.find(r => r.id === head)?.threadId || result.id;
             if (!head) storeDraft(null);
@@ -958,31 +1032,141 @@
             el('idle').hidden = true;
             history();
             watch({ id: head });
-        } catch (e) { error(e.message); }
+        } catch (e) {
+            tabState('pending', null);
+            error(e.message);
+        }
         finally { busy = false; controls(); }
     };
+    // The tab owns the view, never the job. Another tab can follow a different conversation.
+    function tabState(key, value) {
+        try {
+            const name = 'agctor-coding:' + home.root + ':' + key;
+            if (value === undefined) return JSON.parse(sessionStorage.getItem(name));
+            if (value === null) sessionStorage.removeItem(name);
+            else sessionStorage.setItem(name, JSON.stringify(value));
+        } catch { /* Browser storage is optional. */ }
+    }
     function rememberChat(id) {
+        tabState('selected', id);
         try { localStorage.setItem('agctor-coding-run', id); }
         catch { /* Server-side threads still work without browser storage. */ }
     }
-    controls();
-    (async () => {
-        home = await api();
-        let last, keys = [];
-        try {
-            last = localStorage.getItem('agctor-coding-run');
-            keys = Object.keys(localStorage).filter(k => k.startsWith('agctor-chat-draft:'));
-        } catch { /* Browser storage is optional. */ }
-        for (const key of keys) {
-            try {
-                const saved = JSON.parse(localStorage.getItem(key));
-                if (saved.root === home.root && Array.isArray(saved.selection?.projects) &&
-                    saved.selection.projects.every(p => typeof p === 'string')) drafts.set(key, saved.selection);
-            } catch { /* Leave an unreadable draft out of the sidebar. */ }
+    function saveComposer() {
+        if (!head || !home || busy) return;
+        // Only retain an unsent follow-up for this tab. Never save attachments or model output here.
+        tabState('composer:' + head, goal.value ? { text: goal.value, mode: mode.value } : null);
+    }
+    function restoreComposer(id) {
+        const draft = tabState('composer:' + id);
+        if (!draft || goal.value || typeof draft.text !== 'string') return;
+        goal.value = draft.text;
+        mode.value = draft.mode;
+        goal.dispatchEvent(new Event('input'));
+    }
+    const unfinished = r => ['queued', 'running', 'waiting'].includes(r.status);
+    function updateRow(run) {
+        const row = home.runs.find(r => r.id === run.id);
+        if (!row) return;
+        const status = run.status === 'queued' && run.activeCalls?.length ? 'running' : run.status;
+        if (row.status !== status) {
+            row.status = status;
+            history();
         }
-        const r = home.runs.find(t => t.id === last);
-        if (r) await open(home.runs.find(t => t.threadId === r.threadId), true);
-        else openDraft(drafts.has(last) ? last : undefined, true);
-        labelModel();
-    })().catch(e => error(e.message));
+    }
+    // Keep background threads visible without connecting their preview streams or changing focus.
+    let refreshing = false;
+    async function refreshHistory() {
+        if (!home || busy || refreshing || document.hidden ||
+            !home.runs.some(r => r.id !== watching?.id && unfinished(r))) return;
+        const v = version;
+        refreshing = true;
+        try {
+            const data = await api();
+            if (v !== version || busy || data.root !== home.root) return;
+            const statuses = new Map(data.runs.map(r => [r.id, r.status]));
+            let changed = false;
+            for (const r of home.runs) {
+                const status = statuses.get(r.id);
+                if (r.id !== watching?.id && status && r.status !== status) {
+                    r.status = status;
+                    changed = true;
+                }
+            }
+            if (changed) history();
+        } catch { /* Retry on the next sidebar refresh. */ }
+        finally { refreshing = false; }
+    }
+    function reconnect() {
+        if (document.hidden || !home || busy) return;
+        // Invalidate stale responses left over from a frozen page, including a previous preview.
+        if (watching) {
+            streamFile();
+            watch(watching);
+        }
+        refreshHistory();
+    }
+    window.addEventListener('pagehide', () => { saveComposer(); streamFile(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) reconnect(); });
+    window.addEventListener('online', reconnect);
+    document.addEventListener('visibilitychange', () => document.hidden ? saveComposer() : reconnect());
+    setInterval(refreshHistory, 8000);
+
+    // A keepalive submission may commit after navigation but before its response reaches this tab.
+    // Reconcile by the original request ID, without ever submitting a second time.
+    async function restorePending() {
+        const pending = tabState('pending');
+        if (!pending) return;
+        for (let i = 0; i < 10; i++) {
+            const run = home.runs.find(r => r.input.requestId === pending.id);
+            if (run) {
+                if (pending.draft) {
+                    draftId = pending.draft;
+                    storeDraft(null);
+                }
+                tabState('pending', null);
+                return run;
+            }
+            if (Date.now() - pending.at > 20000) break;
+            el('status').textContent = 'Reconnecting to your submitted message…';
+            await new Promise(resolve => setTimeout(resolve, 500));
+            home = await api();
+        }
+        tabState('pending', null);
+        return null;
+    }
+    controls();
+    async function initialize() {
+        busy = true;
+        controls();
+        try {
+            home = await api();
+            let last = tabState('selected'), keys = [];
+            try {
+                last ||= localStorage.getItem('agctor-coding-run');
+                keys = Object.keys(localStorage).filter(k => k.startsWith('agctor-chat-draft:'));
+            } catch { /* Browser storage is optional. */ }
+            for (const key of keys) {
+                try {
+                    const saved = JSON.parse(localStorage.getItem(key));
+                    if (saved.root === home.root && Array.isArray(saved.selection?.projects) &&
+                        saved.selection.projects.every(p => typeof p === 'string')) drafts.set(key, saved.selection);
+                } catch { /* Leave an unreadable draft out of the sidebar. */ }
+            }
+            const pending = tabState('pending');
+            const submitted = await restorePending();
+            const selected = submitted || home.runs.find(t => t.id === last);
+            const r = selected ? home.runs.find(t => t.threadId === selected.threadId) :
+                !last?.startsWith('agctor-chat-draft:') && home.runs.find(unfinished);
+            busy = false;
+            if (r) await open(r, true);
+            else openDraft(drafts.has(last) ? last : undefined, true);
+            if (pending && !submitted) error('Could not confirm your last message. Check Recent chats before sending again.');
+            labelModel();
+        } catch (e) {
+            error('Reconnecting to Coding… ' + e.message);
+            setTimeout(initialize, 2500);
+        }
+    }
+    initialize();
 })();

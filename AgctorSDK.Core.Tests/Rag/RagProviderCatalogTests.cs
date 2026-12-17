@@ -9,7 +9,7 @@ public class RagProviderCatalogTests
 {
     public static readonly string[] FactoryIds =
     {
-        RagProviderIds.None, RagProviderIds.LightRag, RagProviderIds.Graphiti, RagProviderIds.Cognee
+        RagProviderIds.None, RagProviderIds.LightRag, RagProviderIds.Graphiti, RagProviderIds.Cognee, RagProviderIds.GraphRagZero
     };
 
     [Fact]

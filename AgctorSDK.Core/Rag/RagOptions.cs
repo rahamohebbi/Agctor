@@ -3,8 +3,10 @@ namespace AgctorSDK.Core.Rag;
 /// <summary>User/host settings under Agctor:Rag (persisted in appsettings.User.json in later phases).</summary>
 public sealed class RagOptions
 {
-    /// <summary>Catalog id: None, LightRAG, Graphiti, Cognee.</summary>
+    /// <summary>Catalog id: None, LightRAG, Graphiti, Cognee, GraphRAGZero.</summary>
     public string DefaultProvider { get; set; } = RagProviderIds.None;
+
+    public GraphRagZeroOptions GraphRAGZero { get; set; } = new();
 
     public LightRagProviderOptions LightRAG { get; set; } = new();
 

@@ -28,7 +28,16 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
     private (SandboxApproval? Approval, SandboxJob Job, ISandboxProvider Provider, SandboxSettings Settings)
         Plan(string agent, string project, string suite, CodingState? draft, CancellationToken ct)
     {
-        if (suite is not ("unit" or "integration" or "test") || (agent == "Reviewer") != (draft != null))
+        var visual = suite == "visual" ? draft : null;
+        if (suite == "visual")
+        {
+            if (visual == null || visual.Input.Multi || visual.Input.Project != project || visual.Changes.Count == 0 ||
+                visual.Disposition != (visual.Applied ? "merged" : "proposed") ||
+                agent != (visual.Applied ? "Tester" : "Reviewer"))
+                throw new ArgumentException("Visual checks require one project and a current draft or merge.");
+            if (visual.Applied) draft = null;
+        }
+        else if (suite is not ("unit" or "integration" or "test") || (agent == "Reviewer") != (draft != null))
             throw new ArgumentException("Unsupported sandbox request.");
         var (policy, provider) = sandbox.ForAgent(agent);
         var root = workspace.Project(project);
@@ -69,19 +78,41 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
             }
         }
 
-        var commands = Commands(files, suite).ToArray();
+        VisualTarget? browser = null;
+        if (visual != null)
+        {
+            foreach (var change in visual.Changes)
+            {
+                if (Excluded(change.Path) || (change.Delete ? files.ContainsKey(change.Path) :
+                    !files.TryGetValue(change.Path, out var source) || SourceFiles.Hash(source) != change.ResultHash))
+                    throw new InvalidOperationException("The visual change is stale or excluded from the sandbox. Review the files again.");
+            }
+            browser = VisualChecks.Resolve(files, visual);
+            var image = policy.Settings.Image;
+            if (image != VisualBrowser.ImageName && MicrosandboxSetup.Presets.Any(p => p.Image == image))
+                throw new InvalidOperationException(VisualBrowser.Failure(41));
+            if (image == VisualBrowser.ImageName && browser.App == "dotnet")
+                throw new InvalidOperationException("This app needs a local image with the .NET SDK, cached dependencies, Node.js and Chromium.");
+        }
+        string[][] commands = browser == null ? Commands(files, suite).ToArray() : [VisualBrowser.Command(browser)];
         if (commands.Length > 64) throw new InvalidOperationException("Too many test projects. Choose a smaller project.");
-        var job = new SandboxJob(files, commands);
+        var job = new SandboxJob(files, commands) { Browser = browser };
         if (commands.Length == 0) return (null, job, provider, policy.Settings);
         var description = string.Join(" && ", commands.Select(parts => string.Join(' ', parts.Select(p =>
             p.Any(c => char.IsWhiteSpace(c) || !char.IsAsciiLetterOrDigit(c) && !"./:_-".Contains(c)) ? JsonSerializer.Serialize(p) : p))));
+        var fileCount = files.Count;
+        if (browser != null)
+        {
+            files.Add(VisualBrowser.DriverPath, VisualBrowser.Driver.Value);
+            description = $"{browser.App} · {browser.Directory}{browser.Entry} → {browser.Route} · {browser.Width}×{browser.Height}";
+        }
         // Bind the approval to the actual filtered inputs, argument boundaries and provider settings.
         var fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
         {
             policy, commands, files = files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
         }));
         var approval = new SandboxApproval(agent, project, suite, description, fingerprint, provider.Name,
-            policy.Settings.Image, policy.Revision, files.Count);
+            policy.Settings.Image, policy.Revision, fileCount) { Browser = browser };
         return (approval, job, provider, policy.Settings);
     }
 

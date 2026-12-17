@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 142" fill="none">
+  <defs>
+    <linearGradient id="top" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#fcfcff"/><stop offset="1" stop-color="#dad9ff"/>
+    </linearGradient>
+    <linearGradient id="side">
+      <stop stop-color="#bdbaff"/><stop offset=".5" stop-color="#e7e6ff"/><stop offset=".51" stop-color="#bdbaff"/><stop offset="1" stop-color="#8780e8"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#9189fa"/><stop offset="1" stop-color="#4d43cc"/>
+    </linearGradient>
+    <g id="plate" stroke="#8981e4" stroke-width="1.25" stroke-linejoin="round">
+      <path fill="url(#side)" d="M48 44v10q0 3 4 5l43 22q5 2.6 10 0l43-22q4-2 4-5V44"/>
+      <path fill="url(#top)" d="M52 39 95 17q5-2.6 10 0l43 22q8 4.5 0 9l-43 22q-5 2.6-10 0L52 48q-8-4.5 0-9Z"/>
+      <path d="m57 56 8 4" stroke="#7469d6" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g stroke="#a7a3ed" stroke-width="1.2" opacity=".75">
+    <path d="M79 39 50 23H34m32 66-30 16H13m57-43-24 12H27m103-27 37-20h19m-52 40 29-15h35m-62 44 25 14h26" stroke-dasharray="3 3"/>
+    <g fill="#eeedff"><circle cx="32" cy="23" r="3"/><circle cx="12" cy="105" r="3"/><circle cx="25" cy="74" r="3"/><circle cx="188" cy="27" r="3"/><circle cx="199" cy="52" r="3"/><circle cx="188" cy="110" r="3"/></g>
+  </g>
+  <use href="#plate" y="46" opacity=".72"/><use href="#plate" y="23" opacity=".9"/><use href="#plate"/>
+  <g stroke="#6459d8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m91 35-13 7 13 7m18-14 13 7-13 7m-5-17-8 20"/>
+  </g>
+  <path d="M145 70q9 8 24 10c0 24-7 34-24 42-17-8-24-18-24-42q15-2 24-10Z" fill="url(#shield)" stroke="#f2efff" stroke-width="3"/>
+  <path d="m135 95 7 7 13-15" stroke="white" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

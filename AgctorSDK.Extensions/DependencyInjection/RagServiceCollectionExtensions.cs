@@ -44,6 +44,9 @@ public static class RagServiceCollectionExtensions
         services.TryAddSingleton<LightRagProviderAdapter>();
         services.TryAddSingleton<GraphitiProviderAdapter>();
         services.TryAddSingleton<CogneeProviderAdapter>();
+        services.AddHttpClient("GraphRAGZero").ConfigurePrimaryHttpMessageHandler(() =>
+            new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+        services.TryAddSingleton<GraphRagZeroProviderAdapter>();
         services.TryAddSingleton<IRagProviderAdapterFactory, RagProviderAdapterFactory>();
         services.TryAddSingleton<AgctorSDK.Core.ProjectMemory.Rag.RagContextService>();
 

@@ -114,10 +114,19 @@ public class RagProviderDockerApiIntegrationTests : IClassFixture<AgctorWebAppli
                 Cognee = new CogneeProviderOptions { BaseUrl = "http://127.0.0.1:8000" }
             });
 
+            await svc.PersistAsync(new RagSettingsUpdate
+            {
+                DefaultProvider = RagProviderIds.GraphRagZero,
+                GraphRagZeroEmbeddingModel = "nomic-embed-text"
+            });
             var path = Path.Combine(temp, "appsettings.User.json");
             File.Exists(path).Should().BeTrue();
             var text = await File.ReadAllTextAsync(path);
             text.Should().Contain("Cognee");
+            using var parsed = JsonDocument.Parse(text);
+            var rag = parsed.RootElement.GetProperty("Agctor").GetProperty("Rag");
+            rag.GetProperty("GraphRAGZero").GetProperty("EmbeddingModel").GetString().Should().Be("nomic-embed-text");
+            rag.GetProperty("DefaultProvider").GetString().Should().Be(RagProviderIds.GraphRagZero);
             text.Should().Contain("DefaultProvider");
         }
         finally

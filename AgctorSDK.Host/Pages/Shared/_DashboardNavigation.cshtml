@@ -1,0 +1,89 @@
+@{
+    var page = ViewContext.RouteData.Values["page"]?.ToString() ?? "";
+    var current = page.Split('/').Last().ToLowerInvariant();
+    var memory = page.StartsWith("/Dashboard/ProjectMemory/", StringComparison.OrdinalIgnoreCase);
+    var active = current switch {
+        "agentdetail" => "agents", "scenariorun" => "scenarios",
+        "scenememorytimeline" or "scenememoryevaluation" => "scenememory",
+        "edit" => "agents", _ => current
+    };
+    (string Slug, string Title, string Icon)[] workspace = [
+        ("Index", "Overview", "overview"), ("CodeGraph", "Coding", "coding"),
+        ("Agents", "Agents", "agents"), ("Scenarios", "Scenarios", "scenarios"),
+        ("Tools", "Tools", "tools"), ("Goals", "Goals", "goals")
+    ];
+    (string Slug, string Title, string Icon)[] infrastructure = [
+        ("ActorRuntime", "Actor runtime", "runtime"), ("RagProviders", "RAG providers", "rag"),
+        ("SceneMemory", "Scene Memory", "scene")
+    ];
+    (string Slug, string Title)[] projects = [
+        ("Index","Overview"), ("Agents","Agents (advanced)"), ("Templates","Templates"),
+        ("Playground","Playground"), ("Pipeline","Pipeline"), ("Projects","Projects"),
+        ("Schema","Schema"), ("Workspace","Workspace"), ("ResolutionReview","Resolution review"),
+        ("Maintenance","Maintenance")
+    ];
+    var groupName = memory ? "Project memory" : infrastructure.Any(i => i.Slug.ToLowerInvariant() == active) ? "Infrastructure" : "Workspace";
+    var title = current == "index" ? "Overview" : ViewData["Title"]?.ToString();
+}
+<aside class="ui-sidebar" id="mobile-nav-panel" aria-label="Dashboard navigation">
+    <div class="ui-brand-row">
+        <a class="ui-brand" href="/Dashboard" aria-label="AGCTOR home">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <rect width="32" height="32" rx="9" fill="currentColor"/>
+                <path d="M6.5 23 15 7.5h2L25.5 23h-4.8L16 14l-4.8 9z" fill="white"/>
+                <circle cx="16" cy="21" r="2.3" fill="white"/>
+            </svg>
+            <span>AGCTOR</span>
+        </a>
+        <button id="ui-close-nav" class="ui-icon-button" type="button" aria-label="Close menu">@await Html.PartialAsync("_DashboardIcon","close")</button>
+    </div>
+    <nav class="ui-links" aria-label="Primary">
+        @foreach (var group in new[] { ("Workspace", workspace), ("Infrastructure", infrastructure) })
+        {
+            <h2>@group.Item1</h2>
+            @foreach (var item in group.Item2)
+            {
+                var href = item.Slug == "Index" ? "/Dashboard" : "/Dashboard/" + item.Slug;
+                <a href="@href" title="@item.Title" aria-current="@(!memory && active == item.Slug.ToLowerInvariant() ? "page" : null)">
+                    @await Html.PartialAsync("_DashboardIcon", item.Icon)<span>@item.Title</span>
+                </a>
+            }
+        }
+        <button id="pm-nav-toggle" type="button" title="Project memory" aria-controls="pm-nav-menu" aria-expanded="@(memory ? "true" : "false")" class="@(memory ? "ui-parent-active" : "")">
+            @await Html.PartialAsync("_DashboardIcon","folder")<span>Project memory</span>@await Html.PartialAsync("_DashboardIcon","next")
+        </button>
+        <div id="pm-nav-menu" hidden="@(!memory)">
+            @foreach (var item in projects)
+            {
+                var href = "/Dashboard/ProjectMemory" + (item.Slug == "Index" ? "" : "/" + item.Slug);
+                <a href="@href" aria-current="@(memory && active == item.Slug.ToLowerInvariant() ? "page" : null)">@item.Title</a>
+            }
+        </div>
+    </nav>
+    <a class="ui-api" title="API (Swagger)" href="/swagger" target="_blank" rel="noopener noreferrer">
+        @await Html.PartialAsync("_DashboardIcon","api")<span>API (Swagger)</span>@await Html.PartialAsync("_DashboardIcon","external")
+    </a>
+</aside>
+<div class="ui-scrim" aria-hidden="true"></div>
+<header class="ui-topbar">
+    <button type="button" id="mobile-nav-toggle" class="ui-icon-button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav-panel">
+        @await Html.PartialAsync("_DashboardIcon","panel")@await Html.PartialAsync("_DashboardIcon","menu")
+    </button>
+    <div class="ui-trail"><span>@groupName</span>@await Html.PartialAsync("_DashboardIcon","next")<strong>@title</strong></div>
+    <button type="button" id="ui-find" aria-label="Search pages" aria-haspopup="dialog">
+        @await Html.PartialAsync("_DashboardIcon","search")<span>Search pages</span><kbd>⌘ K</kbd>
+    </button>
+    <button type="button" id="agctor-theme-toggle" class="ui-icon-button" title="Toggle dark mode" aria-label="Toggle dark mode" aria-pressed="false">
+        <span id="agctor-icon-sun">@await Html.PartialAsync("_DashboardIcon","sun")</span>
+        <span id="agctor-icon-moon">@await Html.PartialAsync("_DashboardIcon","moon")</span>
+    </button>
+</header>
+<dialog id="ui-search" aria-label="Search dashboard pages">
+    <div class="ui-search-bar">
+        @await Html.PartialAsync("_DashboardIcon","search")
+        <input id="ui-query" type="search" aria-label="Search pages" autocomplete="off" placeholder="Find a page…" autofocus />
+        <button class="ui-icon-button" type="button" aria-label="Close search">@await Html.PartialAsync("_DashboardIcon","close")</button>
+    </div>
+    <nav aria-label="Search results"></nav>
+    <p role="status" hidden>No pages found. Try another name.</p>
+</dialog>

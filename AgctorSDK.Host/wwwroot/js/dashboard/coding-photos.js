@@ -182,7 +182,7 @@ window.createCodingPhotos = function ({ el, api, button, make, error, controls }
         return details;
     }
     return {
-        ready, history, refresh,
+        ready, history, refresh, preview,
         get count() { return photos.length; },
         snapshot: () => photos.slice(),
         remove(items = photos.slice()) {

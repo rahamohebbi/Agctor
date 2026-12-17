@@ -289,7 +289,9 @@
             var fd = new FormData(form);
             var providerId = String(fd.get('defaultProvider') || '');
             var body = { defaultProvider: providerId };
-            if (providerId === 'LightRAG') {
+            if (providerId === 'GraphRAGZero') {
+                body.graphRagZeroEmbeddingModel = String(fd.get('graphRagZeroEmbeddingModel') || '').trim();
+            } else if (providerId === 'LightRAG') {
                 body.lightRAG = { baseUrl: String(fd.get('baseUrl') || '').trim(), apiKey: String(fd.get('apiKey') || ''), defaultMode: String(fd.get('defaultMode') || 'Hybrid'), transport: String(fd.get('transport') || 'Rest') };
             } else if (providerId === 'Graphiti') {
                 body.graphiti = { baseUrl: String(fd.get('baseUrl') || '').trim(), apiKey: String(fd.get('apiKey') || ''), defaultGroupId: String(fd.get('defaultGroupId') || 'agctor'), transport: String(fd.get('transport') || 'Rest') };

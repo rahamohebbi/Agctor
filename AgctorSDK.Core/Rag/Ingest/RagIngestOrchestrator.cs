@@ -39,7 +39,7 @@ public sealed class RagIngestOrchestrator
             return new RagIngestBatchResult(
                 false, canonicalProvider, RagIngestSourceIds.Normalize(sourceId),
                 0, 0, 0, Array.Empty<RagIngestItemResult>(),
-                "Select LightRAG or Cognee — Markdown only does not use external ingest.");
+                "Markdown only reads files directly. Select a knowledge provider to index documents.");
         }
 
         var source = ResolveSource(sourceId);
