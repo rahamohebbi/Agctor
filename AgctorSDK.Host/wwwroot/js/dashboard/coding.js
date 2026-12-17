@@ -87,10 +87,14 @@
     function summarize(events, terminal) {
         const pending = new Map(), steps = [];
         let calls = 0, handoffs = 0;
+        const models = new Set();
         for (const event of events) {
             const r = event.route;
             if (!r) continue;
-            if (r.toKind === 'llm' && r.outcome === 'started') calls++;
+            if (r.toKind === 'llm' && r.outcome === 'started') {
+                calls++;
+                models.add([r.to, r.toDetail].filter(Boolean).join(' · '));
+            }
             if (r.from === 'Tech Lead' && r.outcome === 'started') {
                 handoffs++;
                 pending.set(r.exchangeId, event);
@@ -117,7 +121,7 @@
             const last = Array.from(pending.values()).at(-1);
             steps.push({ role: last.route.to, text: 'Stopped before reporting back.' });
         }
-        return { steps, calls, handoffs };
+        return { steps, calls, handoffs, models: [...models] };
     }
     async function loadActivity(run, box) {
         if (box.childElementCount) return;
@@ -132,9 +136,9 @@
                 if (page.events.length < 200 || page.events.at(-1).sequence <= cursor) break;
                 cursor = page.events.at(-1).sequence;
             }
-            const { steps, calls, handoffs } = summarize(events, run.isTerminal);
+            const { steps, calls, handoffs, models } = summarize(events, run.isTerminal);
             const total = steps.reduce((ms, step) => ms + (step.ms || 0), 0);
-            const stats = [handoffs ? handoffs + (handoffs === 1 ? ' handoff' : ' handoffs') : '',
+            const stats = [...models, handoffs ? handoffs + (handoffs === 1 ? ' handoff' : ' handoffs') : '',
                 calls ? calls + (calls === 1 ? ' model call' : ' model calls') : '',
                 total ? clock(Math.ceil(total / 1000)) + ' active' : ''].filter(Boolean);
             const list = make('ol', '', 'cc-trace');
@@ -204,23 +208,27 @@
             }
             return;
         }
-        if (exchange === call.exchangeId && item.contains(live)) return;
+        const model = run.activeCalls.find(c => c.toKind === 'llm' && c.from === call.to &&
+            (!c.confirmedUntil || Date.parse(c.confirmedUntil) > Date.now()));
+        const current = model?.exchangeId || call.exchangeId;
+        if (exchange === current && item.contains(live)) return;
         clearInterval(ticker);
-        exchange = call.exchangeId;
+        exchange = current;
         item.querySelector('.cc-activity-panel').prepend(live);
         live.dataset.phase = run.phase;
         const s = run.state, files = s.plan?.files || [], index = s.changes.length;
         const agent = call.to === 'File Editor' ? call.to : phases[run.phase]?.[0] || run.phase;
         const action = taskLabel(run);
         const coding = run.phase === 'Code' && files[index];
-        const title = agent + (s.attempts ? ' · Retry ' + s.attempts : '') + ' · ' + action;
+        const connection = model ? [model.to, s.input.model].filter(Boolean).join(' · ') : '';
+        const title = agent + (connection ? ' → ' + connection : '') + (s.attempts ? ' · Retry ' + s.attempts : '') + ' · ' + action;
         toggle.classList.add('is-live');
         toggle.title = title;
         toggle.querySelector('.cc-activity-label').textContent = title;
         el('agent').textContent = agent;
         el('action').textContent = action;
-        el('detail').textContent = run.phase === 'Vision' ? s.photoCount +
-            (s.photoCount === 1 ? ' image' : ' images') + ' · ' + s.input.model : s.input.model;
+        el('detail').textContent = model ? [connection, s.server?.name].filter(Boolean).join(' · ') :
+            'Tech Lead → ' + agent;
         el('files').replaceChildren(...(coding ? files.map((_, i) =>
             make('i', '', i < index ? 'drafted' : i === index ? 'drafting' : '')) : []));
         const elapsed = toggle.querySelector('time');
@@ -321,32 +329,33 @@
     function openGraph(id) {
         const run = home.runs.find(r => r.id === id);
         el('graph-goal').textContent = run?.input.goal || (id ? chosen() : 'Start a conversation to see live handoffs.');
-        el('events').replaceChildren();
+        const goalText = el('graph-goal').textContent;
         dialog.showModal();
         const graph = viewer = window.AgctorAgentRunGraph.create(el('viewer'), {
-            layoutKey: 'coding/' + (id || 'new'), team: home.team
+            layoutKey: 'coding/' + (id || 'new'), team: home.team, followRun: !!id
         });
         if (!id) return;
-        let cursor = 0;
+        let cursor = 0, initial = true, loaded = false;
         async function draw() {
             try {
                 const snapshot = await api('/runs/' + id + '/graph?after=' + cursor);
                 if (viewer !== graph) return;
-                graph.setData(snapshot.graph, snapshot.events, { replaceEvents: !cursor });
-                for (const event of snapshot.events) {
-                    cursor = event.sequence;
-                    const r = event.route;
-                    const who = r ? r.from + ' → ' + r.to : event.agent;
-                    const entry = make('li', '');
-                    entry.append(make('strong', who), make('span', event.message));
-                    el('events').prepend(entry);
+                el('graph-goal').textContent = goalText;
+                const page = snapshot.events;
+                graph.setData(snapshot.graph, page, { replaceEvents: !loaded, history: initial });
+                loaded = true;
+                if (page.length) cursor = page.at(-1).sequence;
+                if (page.length === 200) {
+                    graphTimer = setTimeout(draw, 0);
+                    return;
                 }
-                if (snapshot.terminal && snapshot.events.length < 200) return;
+                initial = false;
+                if (snapshot.terminal) return;
             } catch (e) {
                 if (graph !== viewer) return;
-                el('graph-goal').textContent = e.message;
+                el('graph-goal').textContent = 'Reconnecting… ' + e.message;
             }
-            graphTimer = setTimeout(draw, 2000);
+            graphTimer = setTimeout(draw, 1200);
         }
         draw();
     }

@@ -65,6 +65,22 @@ public sealed class CodingConversationTests : IDisposable
         Assert.Equal(intro.Id, thread[0].GetProperty("id").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/coding/runs/{diagram.Id}/conversation?project=other")).StatusCode);
         var graph = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{intro.Id}/graph");
+        var routes = graph.GetProperty("events").EnumerateArray()
+            .Where(e => e.TryGetProperty("route", out var route) && route.ValueKind == JsonValueKind.Object)
+            .Select(e => e.GetProperty("route")).ToList();
+        var outgoing = Assert.Single(routes.Where(r => r.GetProperty("to").GetString() == "Ollama"));
+        var incoming = Assert.Single(routes.Where(r => r.GetProperty("from").GetString() == "Ollama"));
+        Assert.Equal("Discussion", outgoing.GetProperty("from").GetString());
+        Assert.Equal("Discussion", incoming.GetProperty("to").GetString());
+        Assert.Equal("gemma4", outgoing.GetProperty("toDetail").GetString());
+        Assert.Equal("gemma4", incoming.GetProperty("fromDetail").GetString());
+        Assert.Equal(outgoing.GetProperty("exchangeId").GetString(), incoming.GetProperty("exchangeId").GetString());
+        Assert.Equal("Discuss", outgoing.GetProperty("phase").GetString());
+        Assert.True(incoming.GetProperty("durationMs").GetInt64() >= 0);
+        Assert.Contains("3920 tokens in · 176 out", incoming.GetProperty("brief").GetString());
+        Assert.DoesNotContain("Demo greeting application", outgoing.GetRawText());
+        Assert.Contains(routes.Skip(routes.IndexOf(incoming) + 1),
+            r => r.GetProperty("from").GetString() == "Discussion" && r.GetProperty("to").GetString() == "Tech Lead");
         Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "RAG Router");
         Assert.Contains(graph.GetProperty("graph").GetProperty("nodes").EnumerateArray(), n => n.GetProperty("id").GetString() == "Ollama");
         Assert.Contains(graph.GetProperty("events").EnumerateArray(), e => e.GetProperty("agent").GetString() == "Discussion");

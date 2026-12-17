@@ -25,7 +25,6 @@
     };
     var NODE_W = 170;
     var NODE_H = 100;
-    var FLIGHT_MS = 1500;
     var LAYOUT_PAD = 40;
     var MIN_GAP_X = 36;
     var MIN_GAP_Y = 20;
@@ -82,6 +81,7 @@
     function mapOntoFlow(endpoint, flowIds) {
         if (!endpoint) return endpoint;
         if (flowIds[endpoint]) return endpoint;
+        if (endpoint.startsWith('Ollama · ')) return flowIds.Ollama ? 'Ollama' : null;
         if (flowIds.Output && (/Finished/i.test(endpoint) || endpoint === 'Output')) return 'Output';
         if (flowIds.Human && (endpoint === 'Human' || endpoint === 'You')) return 'Human';
         if (flowIds['Audio Engineer'] && /Audio|Speech|Narrat|Mix|RoFormer/i.test(endpoint)) return 'Audio Engineer';
@@ -146,6 +146,13 @@
             points[member.name] = { x: (i - (team.length - 1) / 2) * (NODE_W + 22), y: 324 };
             connect('Tech Lead', member.name);
         });
+        // Keep real model and tool endpoints even in the roster view.
+        var services = Object.keys(observed.nodes).filter(id => !nodes[id]);
+        services.forEach(function (id, i) {
+            nodes[id] = observed.nodes[id];
+            points[id] = { x: (i - (services.length - 1) / 2) * 212, y: 536 };
+        });
+        Object.assign(edges, observed.edges);
         return { nodes: nodes, edges: edges, points: points };
     }
 
@@ -247,7 +254,7 @@
         if (!usedCols.length) return layoutColumns(topology, width, height);
         var cols = usedCols.length;
         var rows = usedCols.reduce(function (m, c) { return Math.max(m, byCol[c].length); }, 1);
-        var minStepX = NODE_W + MIN_GAP_X;
+        var minStepX = NODE_W + (topology.locked ? MIN_GAP_X : 124);
         var minStepY = NODE_H + MIN_GAP_Y;
         var usedW = (cols - 1) * minStepX + NODE_W;
         var usedH = (rows - 1) * minStepY + NODE_H;
@@ -319,7 +326,7 @@
         var full = root.querySelector('.arg-fullscreen');
         var status = root.querySelector('.arg-save');
         var scope = options.layoutKey || options.scenarioUrl || options.topologyUrl;
-        var teamView = !!options.team?.length;
+        var teamView = !!options.team?.length && !options.followRun;
         var storageKey;
         var aliases = { Director: 'Tech Lead', 'File Editor': 'Coder' };
         options.team?.forEach(function (member) {
@@ -374,6 +381,15 @@
             destroyed: false
         };
 
+        var expiryTimer;
+        var trace = global.AgctorRunTrace.create(root, function (rows) {
+            pushFlights(rows, true);
+        }, function () {
+            state.flights = [];
+            if (scene) paint();
+        });
+        var transit = root.querySelector('.arg-transit');
+
         function visibleIds(topology) {
             var ids = Object.keys(topology.nodes);
             if (!state.focus) return ids;
@@ -387,7 +403,8 @@
             Object.keys(topology.edges).forEach(function (key) {
                 var e = topology.edges[key];
                 var toKind = topology.nodes[e.to] && topology.nodes[e.to].kind;
-                if (set[e.from] && (toKind === 'model' || e.operation === 'Rendering dependency')) set[e.to] = true;
+                if (set[e.from] && (toKind === 'model' || toKind === 'llm' || e.operation === 'Rendering dependency')) set[e.to] = true;
+                if (set[e.to] && topology.nodes[e.from]?.kind === 'llm') set[e.from] = true;
             });
             return Object.keys(set);
         }
@@ -399,6 +416,7 @@
         }
 
         function fit() {
+            state.manualView = false;
             var vw = viewport.clientWidth || 640;
             var vh = viewport.clientHeight || 420;
             var points = Object.values(scene.positions);
@@ -422,6 +440,7 @@
         }
 
         function zoom(factor, x, y) {
+            state.manualView = true;
             var next = Math.max(0.01, Math.min(2.2, state.scale * factor));
             state.panX = x - (x - state.panX) * next / state.scale;
             state.panY = y - (y - state.panY) * next / state.scale;
@@ -434,7 +453,7 @@
             (state.snapshot.activeCalls || []).forEach(function (c) {
                 if (!c) return;
                 var until = c.confirmedUntil ? Date.parse(c.confirmedUntil) : 0;
-                if (until && until < now) return;
+                if (until && until <= now) return;
                 var from = remap ? remap(c.from) : c.from;
                 var to = remap ? remap(c.to) : c.to;
                 if (from) set[from] = true;
@@ -497,11 +516,35 @@
             var flowIds = {};
             Object.keys(filtered.nodes).forEach(function (id) { flowIds[id] = true; });
             var remap = function (id) {
-                return topology.locked ? mapOntoFlow(id, flowIds) : id;
+                return topology.locked ? mapOntoFlow(id, topology.nodes) : id;
             };
+            // A locked flow can use one provider card for several models.
+            // Keep the editor layout and project the actual model names onto it.
+            var models = new Map();
+            var callers = new Map();
+            function noteModel(id, detail) {
+                var nodeId = remap(id);
+                if (!detail || !nodeId || !flowIds[nodeId] || filtered.nodes[nodeId].kind !== 'llm') return;
+                if (!models.has(nodeId)) models.set(nodeId, new Set());
+                models.get(nodeId).add(detail);
+            }
+            state.events.forEach(function (event) {
+                var route = event.route;
+                if (route?.toKind === 'llm') {
+                    noteModel(route.to, route.toDetail);
+                    var caller = remap(route.from);
+                    if (caller && filtered.nodes[caller]?.kind === 'agent' && route.toDetail) {
+                        if (!callers.has(caller)) callers.set(caller, new Set());
+                        callers.get(caller).add(route.toDetail);
+                    }
+                }
+                if (route?.fromKind === 'llm') noteModel(route.from, route.fromDetail);
+            });
+            var keys = JSON.stringify(Object.keys(visible));
+            if (scene?.keys !== keys && !state.manualView) state.fitted = false;
 
             var cards = new Map();
-            scene = { positions: visible, cards: cards, filtered: filtered, remap: remap };
+            scene = { positions: visible, cards: cards, filtered: filtered, remap: remap, keys: keys };
             var focused = document.activeElement;
             var focusedId = nodesEl.contains(focused) && focused.dataset.id;
             var nodeCount = Object.keys(visible).length;
@@ -522,16 +565,20 @@
                 place(el, visible[id]);
                 el.style.borderColor = node.idle ? '#485769' : color(kind);
                 el.dataset.kind = kind;
-                var title = kind === 'llm' ? 'Ollama' : titleText(id, node);
+                var title = kind === 'llm' ? String(id).split(' · ')[0] : titleText(id, node);
+                var description = models.has(id) ? Array.from(models.get(id)).join(' · ') :
+                    callers.has(id) ? Array.from(callers.get(id)).join(' · ') :
+                    node.purpose || detailText(id, node);
+                el.title = title + ' · ' + description + '\n' + el.title;
                 function textNode(tag, cls, value) {
                     var part = document.createElement(tag);
                     part.className = cls;
                     part.textContent = value;
                     return part;
                 }
-                el.append(textNode('span', 'arg-kind', node.idle ? 'IDLE' : kindLabel(kind)),
+                el.append(textNode('span', 'arg-kind', node.idle ? 'IDLE' : id === 'Tech Lead' ? 'DIRECTOR' : kindLabel(kind)),
                     textNode('strong', 'arg-title', title),
-                    textNode('span', 'arg-detail', node.purpose || detailText(id, node)));
+                    textNode('span', 'arg-detail', description));
                 nodesEl.appendChild(el);
             });
             if (focusedId && cards.has(focusedId)) cards.get(focusedId).focus({ preventScroll: true });
@@ -559,13 +606,13 @@
             var pending = pendingSet(now, remap);
             var active = {};
             Object.keys(pending).forEach(function (id) { active[id] = true; });
-            state.flights = state.flights.filter(function (f) { return now - f.started < FLIGHT_MS; });
-            state.flights.forEach(function (f) {
-                var from = remap(f.from);
-                var to = remap(f.to);
-                if (from) active[from] = true;
-                if (to) active[to] = true;
-            });
+            var hadFlights = state.flights.length > 0;
+            while (state.flights.length && state.flights[0].end <= now) state.flights.shift();
+            var current = state.flights[0];
+            if (current) {
+                trace.show(current.row, current.replay ? 'Replay' : 'Live');
+                active[remap(current.from)] = active[remap(current.to)] = true;
+            } else if (hadFlights) trace.latest();
 
             scene.cards.forEach(function (card, id) {
                 card.classList.toggle('arg-node-hot', !!active[id]);
@@ -595,66 +642,110 @@
             });
             ctx.setLineDash([]);
 
-            // Moving dots for recent flights (remapped onto flow nodes when locked).
-            state.flights.forEach(function (f) {
-                var a = scene.positions[remap(f.from)];
-                var b = scene.positions[remap(f.to)];
-                if (!a || !b) return;
-                var t = Math.min(1, (now - f.started) / FLIGHT_MS);
-                var point = flightPoint(a, b, t);
-                ctx.fillStyle = '#FFFFFF';
-                ctx.beginPath();
-                ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
-                ctx.fill();
-            });
-            (state.snapshot.activeCalls || []).forEach(function (c) {
-                var a = scene.positions[remap(c.from)];
-                var b = scene.positions[remap(c.to)];
-                if (!a || !b) return;
-                var until = c.confirmedUntil ? Date.parse(c.confirmedUntil) : 0;
-                if (until && until < now) return;
-                var pulse = (Math.sin(now / 280) + 1) / 2;
-                var t = 0.25 + pulse * 0.5;
-                var point = flightPoint(a, b, t);
-                ctx.fillStyle = 'rgba(255,255,255,' + (0.45 + pulse * 0.45) + ')';
-                ctx.beginPath();
-                ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
-                ctx.fill();
-            });
+            // Each packet travels once, in the recorded direction. A waiting call
+            // keeps the node illuminated without inventing return traffic.
+            if (current) {
+                var a = scene.positions[remap(current.from)];
+                var b = scene.positions[remap(current.to)];
+                var t = (now - current.started) / current.duration;
+                transit.style.setProperty('--flight', (t * 100) + '%');
+                if (a && b && a !== b) {
+                    var stroke = { model: '#c0a6ff', reply: '#89bcff', send: '#62e3ce', error: '#ff9e9e' }[current.row.tone];
+                    ctx.save();
+                    ctx.strokeStyle = stroke;
+                    ctx.shadowColor = stroke;
+                    ctx.shadowBlur = 10;
+                    ctx.lineCap = 'round';
+                    ctx.lineWidth = 3.5 / state.scale;
+                    ctx.beginPath();
+                    // Keep the packet visible for the whole trip between card edges.
+                    var inset = Math.min(.46, NODE_W / (2 * Math.abs(a.x - b.x)),
+                        NODE_H / (2 * Math.abs(a.y - b.y)));
+                    for (var i = 0; i <= 12; i++) {
+                        var point = flightPoint(a, b, inset + (1 - 2 * inset) * Math.max(0, t - (12 - i) * .016));
+                        if (i) ctx.lineTo(point.x, point.y);
+                        else ctx.moveTo(point.x, point.y);
+                    }
+                    ctx.stroke();
+                    ctx.fillStyle = '#fff';
+                    ctx.beginPath();
+                    ctx.arc(point.x, point.y, 4.5 / state.scale, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
         }
 
         function tick(time) {
+            state.raf = 0;
             if (state.destroyed) return;
-            if (time - state.clock >= 40 && (state.flights.length || (state.snapshot.activeCalls || []).length)) {
+            if (time - state.clock >= 28) {
                 state.clock = time;
                 paint();
             }
-            state.raf = requestAnimationFrame(tick);
+            if (state.flights.length) wake();
         }
 
-        function pushFlights(events) {
+        function wake() {
+            if (!state.raf && !state.destroyed) state.raf = requestAnimationFrame(tick);
+        }
+
+        function pushFlights(rows, replay) {
+            if (trace.paused) return;
+            var batch = rows.filter(row => row.routed);
+            if (!batch.length) return;
+            if (replay || state.flights[0]?.replay) state.flights = [];
+            // Bound visual lag on bursts. The full trace remains selectable.
             var now = Date.now();
-            (events || []).forEach(function (ev) {
-                var route = ev && ev.route;
-                if (!route || !route.from || !route.to || route.from === route.to) return;
-                state.flights.push({ from: route.from, to: route.to, started: now });
+            var duration = replay ? 900 : Math.min(850, Math.max(240, 1850 / batch.length));
+            var start = Math.max(now, state.flights.at(-1)?.end || 0);
+            batch.forEach(function (row) {
+                var route = row.event.route;
+                state.flights.push({ row, from: route.from, to: route.to, started: start,
+                    end: start + duration, duration, replay });
+                start += duration;
             });
-            while (state.flights.length > 40) state.flights.shift();
+            if (state.flights.length > 12) {
+                state.flights = state.flights.slice(-12);
+                state.flights.forEach(function (entry, i) {
+                    entry.started = now + i * 240;
+                    entry.duration = 240;
+                    entry.end = entry.started + 240;
+                });
+            }
+            wake();
         }
 
         function setData(snapshot, events, opts) {
+            if (state.destroyed) return;
             opts = opts || {};
             state.snapshot = snapshot || { nodes: [], edges: [], activeCalls: [] };
-            if (opts.replaceEvents) state.events = events || [];
-            else if (events && events.length) {
-                var known = {};
-                state.events.forEach(function (e) { known[e.sequence] = true; });
-                events.forEach(function (e) {
-                    if (!known[e.sequence]) state.events.push(e);
-                });
-                pushFlights(events);
+            var restart = (events || []).findLastIndex(event => event.kind === 'restarted');
+            if (restart >= 0) {
+                events = events.slice(restart);
+                opts = { ...opts, replaceEvents: true };
             }
+            var fresh = trace.add(events || [], opts.replaceEvents);
+            if (opts.replaceEvents) {
+                state.events = [];
+                state.flights = [];
+            }
+            for (var entry of fresh) state.events.push(entry.event);
+            if (opts.history && !opts.replaceEvents) trace.latest();
+            if (!opts.replaceEvents && !opts.history) pushFlights(fresh, false);
+            clearTimeout(expiryTimer);
+            function scheduleExpiry() {
+                var now = Date.now();
+                var next = (state.snapshot.activeCalls || []).map(call => Date.parse(call.confirmedUntil))
+                    .filter(until => until > now).sort((a,b) => a - b)[0];
+                if (next) expiryTimer = setTimeout(function () {
+                    paint();
+                    scheduleExpiry();
+                }, next - now + 1);
+            }
+            scheduleExpiry();
             draw();
+            if (state.flights.length) wake();
         }
 
         focusEl.addEventListener('change', function () {
@@ -717,6 +808,7 @@
                 drag.moved = true;
                 moveNode(drag.id, dx / state.scale, dy / state.scale);
             } else {
+                state.manualView = true;
                 state.panX += dx;
                 state.panY += dy;
                 applyTransform();
@@ -783,12 +875,13 @@
         else window.addEventListener('resize', onResize);
 
         draw();
-        state.raf = requestAnimationFrame(tick);
 
         return {
             setData: setData,
             fit: fit,
             destroy: function () {
+                clearTimeout(expiryTimer);
+                trace.destroy();
                 state.destroyed = true;
                 endDrag();
                 if (observer) observer.disconnect();
@@ -907,6 +1000,8 @@
         var busy = false;
         var timer = 0;
         var lastRun = null;
+        var loaded = false;
+        var stopped = false;
         var skeleton = null;
         var scenarioUrl = opts.scenarioUrl || null;
 
@@ -945,12 +1040,19 @@
                     return;
                 }
                 var reset = id !== lastRun;
-                if (reset) { lastRun = id; cursor = 0; }
+                if (reset) { lastRun = id; cursor = 0; loaded = false; }
                 var graph = await api('/api/agent-runs/' + encodeURIComponent(id) + '/graph');
-                var events = await api('/api/agent-runs/' + encodeURIComponent(id) + '/events?after=' + cursor);
-                // Server returns flow-only skeleton; activity remaps onto those nodes.
-                viewer.setData(graph, events, { replaceEvents: reset || cursor === 0 });
-                events.forEach(function (e) { cursor = Math.max(cursor, e.sequence || 0); });
+                var events = [], after = cursor, page;
+                do {
+                    page = await api('/api/agent-runs/' + encodeURIComponent(id) + '/events?after=' + after);
+                    if (stopped || id !== (typeof getRunId === 'function' ? getRunId() : getRunId)) return;
+                    events.push(...page);
+                    if (!page.length || page.at(-1).sequence <= after) break;
+                    after = page.at(-1).sequence;
+                } while (page.length === 200 && events.length < 2000);
+                viewer.setData(graph, events, { replaceEvents: !loaded });
+                loaded = true;
+                cursor = after;
                 if (opts.onStatus) opts.onStatus(null);
             } catch (err) {
                 if (opts.onStatus) opts.onStatus(err);
@@ -968,6 +1070,7 @@
             // Drop cached skeleton so flow edits show up after save/refresh.
             refresh: function () { skeleton = null; return poll(); },
             destroy: function () {
+                stopped = true;
                 clearInterval(timer);
                 document.removeEventListener('visibilitychange', onVis);
                 viewer.destroy();

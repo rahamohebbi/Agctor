@@ -76,7 +76,12 @@ public sealed class CodingHarnessTests : IDisposable
         var third = await Start(request with { Create = false, Model = "qwen4:35b-a3b", RequestId = Guid.NewGuid().ToString() });
         await handler.ThirdPlan.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var working = await Wait(third, "running");
-        Assert.Equal("Plan", Assert.Single(working.ActiveCalls!).Operation);
+        Assert.Equal(2, working.ActiveCalls!.Count);
+        var assignment = Assert.Single(working.ActiveCalls, c => c.Operation == "Plan");
+        var generation = Assert.Single(working.ActiveCalls, c => c.ToKind == "llm");
+        Assert.Equal(("Tech Lead", "Planner"), (assignment.From, assignment.To));
+        Assert.Equal(("Planner", "Ollama", "Generate"), (generation.From, generation.To, generation.Operation));
+        Assert.NotEqual(assignment.ExchangeId, generation.ExchangeId);
         var cancelUrl = "/api/coding/runs/" + third + "/cancel";
         (await client.PostAsJsonAsync(cancelUrl, new { })).EnsureSuccessStatusCode();
         Assert.Empty((await Wait(third, "cancelled")).ActiveCalls!);

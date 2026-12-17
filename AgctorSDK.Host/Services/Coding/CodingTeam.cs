@@ -59,12 +59,25 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
 
     private async Task<T> AskModel<T>(Func<Task<T>> request)
     {
-        if (state.Input.Mode == null) return await request();
         var exchange = Guid.NewGuid().ToString("N");
         var role = Member.Name;
         var name = state.Input.Model;
+        var phase = Run.Phase;
+        var task = phase switch
+        {
+            "Vision" => "Inspect attached images",
+            "VisualReview" => "Verify the sandbox screenshot",
+            "Discuss" => "Interpret the request using project context",
+            "Critique" => "Review source and draft changes",
+            "Plan" => "Plan file changes",
+            "Code" => $"Draft file {state.Changes.Count + 1} of {state.Plan?.Files.Length}",
+            _ => "Generate a response"
+        };
         await workspace.Store.ActivityAsync(lease, role, $"Requesting {name}", ct,
-            new(role, "Ollama", role, exchange, ToKind: "llm", ToDetail: name, Operation: "Generate", Outcome: "started"));
+            new(role, "Ollama", phase, exchange, ToKind: "llm", ToDetail: name, Operation: "Generate",
+                Outcome: "started", Brief: task));
+        var previous = state.Usage;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var success = false;
         try
         {
@@ -75,9 +88,17 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         finally
         {
             if (!ct.IsCancellationRequested)
-                await workspace.Store.ActivityAsync(lease, "Ollama", success ? "Response received" : "Request failed", ct,
-                    new("Ollama", role, role, exchange, FromKind: "llm", FromDetail: name,
-                        Operation: "Generate", Outcome: success ? "completed" : "failed"));
+            {
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                var summary = success ? "Response received" : "Request failed";
+                // A failed call can leave the previous agent's counters in state.
+                if (state.Usage is { } usage && !ReferenceEquals(previous, usage))
+                    summary += $" · {(usage.Estimated ? "≈ " : "")}{usage.PromptTokens} tokens in · {usage.OutputTokens} out";
+                await workspace.Store.ActivityAsync(lease, "Ollama", summary, ct,
+                    new("Ollama", role, phase, exchange, FromKind: "llm", FromDetail: name,
+                        Operation: "Generate", Outcome: success ? "completed" : "failed",
+                        DurationMs: (long)elapsed.TotalMilliseconds, Brief: summary));
+            }
         }
     }
 
