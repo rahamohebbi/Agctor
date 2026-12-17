@@ -276,7 +276,7 @@ public sealed class SceneVideoOptions
     public int RenderTimeoutMinutes { get; set; } = 45;
     /// <summary>Maximum minutes to wait once the renderer finished and Cynelo is saving/processing the clip before prompting the user.</summary>
     public int FinalizingTimeoutMinutes { get; set; } = 5;
-    /// <summary>Must finish and checkpoint before the specialist's ten-minute mailbox timeout.</summary>
+    /// <summary>Initial planner budget. During shot review, each newly verified milestone renews this window.</summary>
     public double PlanCheckTimeoutSeconds { get; set; } = 420;
 }
 

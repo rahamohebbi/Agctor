@@ -56,10 +56,11 @@ public static class SceneVideoTrace
             throw;
         }
     }
-    public static async Task PlanningProgressAsync(ScenePromptProgress progress)
+    public static async Task PlanningProgressAsync(ScenePromptProgress progress, bool renewed = false)
     {
         var context = Current.Value; if (context == null) return;
         var message = progress.Stage switch {
+            "extraction_checked" => $"Checked the first pass for section {progress.Part}/{progress.TotalParts}.",
             "section_complete" => $"Shot planning: {progress.CompletedParts}/{progress.TotalParts} sections checked. No video submitted.",
             "resuming" => $"Resuming shot planning with {progress.CompletedParts} checked sections.",
             "splitting" => "Checking a smaller section to resolve the model’s interpretation; completed sections are kept.",
@@ -67,6 +68,7 @@ public static class SceneVideoTrace
             _ => null
         };
         if (message == null) return;
+        if (renewed) message += " Scene check time extended.";
         try { await context.Store.ActivityAsync(context.Lease, context.Role, message, default); }
         catch (Exception) { context.Log.LogWarning("Planning progress could not be recorded for {RunId}", context.Lease.Run.Id); }
     }

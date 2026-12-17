@@ -20,6 +20,7 @@ public interface IScenePromptInterpreter
 // existing short-lived cache, with no cross-run sharing of partial interpretations.
 internal interface ISceneShotInterpreter
 {
+    ScenePromptRuntimeOptions Limits { get; }
     Task<ScenePromptExtraction> InterpretShotAsync(SceneWorkspace workspace, string prompt, string model,
         IProgress<ScenePromptProgress> progress, ScenePromptCheckpoint checkpoint, bool shortenPendingPart, CancellationToken ct);
 }
@@ -41,6 +42,7 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
     // One local Scene Memory inference at a time avoids flooding a RAM-constrained model server.
     private readonly SemaphoreSlim _modelQueue = new(1, 1);
     private readonly ScenePromptRuntimeOptions _options = settings?.Value ?? new();
+    ScenePromptRuntimeOptions ISceneShotInterpreter.Limits => _options;
     private readonly MemoryCache _checkpoints = new(new MemoryCacheOptions { SizeLimit = 16 });
     private readonly object _checkpointLock = new();
     private sealed class CheckpointEntry
@@ -412,7 +414,12 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
                 {
                     coverageReviewed = true;
                     messages.Add(new { role = "assistant", content = content.GetString() ?? "" });
-                    if (shot != null) shot.PendingCoverage = firstPass;
+                    if (shot != null)
+                    {
+                        shot.PendingCoverage = firstPass;
+                        progress?.Report(new("extraction_checked", number, total, number - 1,
+                            "Initial scene details validated. Checking for missing details."));
+                    }
                     messages.Add(new { role = "user", content = coverageInstruction });
                     continue;
                 }

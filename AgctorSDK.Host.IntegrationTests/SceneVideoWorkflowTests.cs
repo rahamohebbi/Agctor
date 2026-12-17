@@ -10,7 +10,7 @@ using Xunit;
 
 namespace AgctorSDK.Host.IntegrationTests;
 
-public sealed class SceneVideoWorkflowTests : IDisposable
+public sealed partial class SceneVideoWorkflowTests : IDisposable
 {
     private readonly string dir = Path.Combine(Path.GetTempPath(), "agctor-video-test-" + Guid.NewGuid().ToString("N"));
     private readonly SqliteAgentRunStore runs;
@@ -795,7 +795,8 @@ public sealed class SceneVideoWorkflowTests : IDisposable
         lease.Run.Phase = "project"; lease.Run.State = JsonSerializer.SerializeToElement(state);
         await runs.SaveAsync(lease, "test", "ready", "Ready"); return (await runs.GetAsync(run.Id))!;
     }
-    private async Task<AgentRun> ActorTick(string id, bool delaySavedReply = false)
+    private async Task<AgentRun> ActorTick(string id, bool delaySavedReply = false,
+        IScenePromptInterpreter? sceneInterpreter = null, TimeProvider? clock = null)
     {
         using var runtime = new InMemoryActorRuntime(); await runtime.InitializeAsync(new Dictionary<string, object>());
         // Reopen the durable store each step to exercise restart boundaries.
@@ -805,7 +806,9 @@ public sealed class SceneVideoWorkflowTests : IDisposable
             ((DelayedSaveStore)(object)proxy).Inner = reopened;
             reopened = proxy;
         }
-        var loop = new SceneVideoLoop(reopened, memory, planner, interpreter, renderer, options, NullLogger<SceneVideoLoop>.Instance, production: production, critic: critic, audio: audio);
+        var loop = new SceneVideoLoop(reopened, memory, planner, sceneInterpreter ?? interpreter, renderer, options,
+            NullLogger<SceneVideoLoop>.Instance, production: production, critic: critic, audio: audio)
+            { PlanClock = clock ?? TimeProvider.System };
         var worker = new SceneVideoWorker(reopened, loop, runtime, options, NullLogger<SceneVideoWorker>.Instance);
         var lease = await reopened.ClaimAsync(TimeSpan.FromMinutes(1), monitors: SceneVideoLoop.WaitMonitors);
         Assert.NotNull(lease);

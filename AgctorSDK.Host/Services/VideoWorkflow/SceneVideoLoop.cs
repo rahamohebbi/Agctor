@@ -11,6 +11,11 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     IScenePromptInterpreter interpreter, ISceneVideoRenderer renderer, IOptionsMonitor<SceneVideoOptions> options,
     ILogger<SceneVideoLoop> log, ISceneVideoStoryGateway? stories = null, ISceneVideoProduction? production = null, ISceneVideoCritic? critic = null, ISceneAudioEngineer? audio = null, IGraphBridge? graphBridge = null, AgctorSDK.Host.Services.Stage3DWorkflow.ICynelo3DClient? cynelo3d = null)
 {
+    internal TimeProvider PlanClock { get; init; } = TimeProvider.System;
+    // Unwind through the interpreter's model/preview gates at a validated boundary.
+    // A continuation uses the normal durable save below and never enters error recovery.
+    private sealed class ContinuePlanAtCheckpoint : Exception;
+
     public static IReadOnlyList<AgentWaitMonitor> WaitMonitors { get; } =
         [new("scene-video", "plan-review", "retry"), new("scene-video", "submit", "retry"), new("scene-video", "poll", "timeout"), new("scene-video", "poll", "retry"), new("scene-video", "critic", "continuity"), new("scene-video", "speech-check", "continuity")];
     /// <summary>Mailbox owner for this run tick — same as <see cref="SceneVideoRoles.Owner"/> (Phase C).</summary>
@@ -120,6 +125,18 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             state.RepeatedFailureCount = 0;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (ContinuePlanAtCheckpoint) when (run.Phase == "plan-review" && state.PlanCheckpoint != null)
+        {
+            ct.ThrowIfCancellationRequested();
+            var shot = state.PlanCheckpoint;
+            var slot = ClipFilmSlot(state, state.ReviewIndex) ?? state.ReviewIndex + 1;
+            var next = shot.PendingCoverage != null ? "the completeness check"
+                : shot.NextPart == shot.Parts?.Count ? "the final continuity check" : "the next section";
+            state.PlanRecovery = null;
+            state.PlanProblem = null;
+            run.DueAt = DateTimeOffset.UtcNow;
+            summary = $"Clip {slot} · Progress saved. Continuing automatically with {next}.";
+        }
         catch (Exception ex) when (run.Reply == null && CanDefer(run, state, ex))
         {
             // The studio owns submission receipts. Do not advance the attempt or change the request key.
@@ -1222,6 +1239,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
     public static bool DetectPhaseLoop(SceneVideoState state, string phase)
     {
         var key = $"{phase}:{state.Current}:{state.ReviewIndex}";
+        if (phase == "plan-review" && state.PlanCheckpoint != null)
+            key += $":{ScenePlanDeadline.Position(state.PlanCheckpoint)}";
         state.RecentPhaseKeys.Add(key);
         if (state.RecentPhaseKeys.Count > 12)
             state.RecentPhaseKeys.RemoveRange(0, state.RecentPhaseKeys.Count - 12);
@@ -2620,22 +2639,28 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         var model = state.Model;
         if (state.PlanCheckpoint?.Identity is { } id && id != ScenePromptCheckpoint.Key(workspace, prompt, model))
             state.PlanCheckpoint = null; // New runtime model or scope. Never mix partial results.
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var seconds = options.CurrentValue.PlanCheckTimeoutSeconds;
-        deadline.CancelAfter(TimeSpan.FromSeconds(double.IsFinite(seconds) ? Math.Clamp(seconds, .05, 540) : 420));
-        var updates = System.Threading.Channels.Channel.CreateUnbounded<ScenePromptProgress>();
+        var resumable = interpreter as ISceneShotInterpreter;
+        if (resumable != null) state.PlanCheckpoint ??= new();
+        using var deadline = new ScenePlanDeadline(options.CurrentValue.PlanCheckTimeoutSeconds,
+            resumable?.Limits ?? new(), state.PlanCheckpoint, PlanClock, ct);
+        var updates = System.Threading.Channels.Channel.CreateUnbounded<(ScenePromptProgress Progress, bool Renewed)>();
         string? lastStage = null;
         var reporter = new ScenePromptProgressReporter(p => {
             if (p.Stage == "continuity" && lastStage == p.Stage) return;
-            lastStage = p.Stage; updates.Writer.TryWrite(p);
+            lastStage = p.Stage;
+            var action = deadline.Observe(p, state.PlanCheckpoint);
+            updates.Writer.TryWrite((p, action == ScenePlanDeadline.Action.Renew));
+            if (action == ScenePlanDeadline.Action.Checkpoint) throw new ContinuePlanAtCheckpoint();
         });
         var recording = RecordProgressAsync();
         try
         {
-            if (interpreter is ISceneShotInterpreter resumable)
-                return await resumable.InterpretShotAsync(workspace, prompt, model, reporter, state.PlanCheckpoint ??= new(),
-                    state.PlanRecovery != null && state.PlanProblem?.Code == "preview_timeout", deadline.Token);
-            return await interpreter.InterpretAsync(workspace, prompt, model, reporter, deadline.Token);
+            var result = resumable != null
+                ? await resumable.InterpretShotAsync(workspace, prompt, model, reporter, state.PlanCheckpoint!,
+                    state.PlanRecovery != null && state.PlanProblem?.Code == "preview_timeout", deadline.Token)
+                : await interpreter.InterpretAsync(workspace, prompt, model, reporter, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            return result;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or TimeoutException or HttpRequestException)
         {
@@ -2651,7 +2676,8 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
         }
         finally { updates.Writer.TryComplete(); await recording; }
         async Task RecordProgressAsync() {
-            await foreach (var update in updates.Reader.ReadAllAsync()) await SceneVideoTrace.PlanningProgressAsync(update);
+            await foreach (var update in updates.Reader.ReadAllAsync())
+                await SceneVideoTrace.PlanningProgressAsync(update.Progress, update.Renewed);
         }
     }
     private static void CommitReviewedClip(

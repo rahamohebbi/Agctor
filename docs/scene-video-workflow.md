@@ -36,6 +36,7 @@ Agctor settings (environment variables use double underscores instead of colons)
       "RendererBaseUrl": "http://127.0.0.1:5080/api/agctor/render",
       "PollSeconds": 5,
       "WaitingPollSeconds": 30,
+      "PlanCheckTimeoutSeconds": 420,
       "RenderTimeoutMinutes": 45
     }
   }
@@ -179,6 +180,12 @@ Background project snapshots are immutable so an open editor remains usable when
 Cynelo-created runs now capture an optional `ProjectId` in their immutable input. The Project agent forwards it to Cynelo and rejects a different returned identity. Cynelo validates ownership and binds the run to that saved project, independent of subsequent editor switches. New projects have durable identities before starting a sequence. The user-facing sequence list is scoped to that project, including pending runs; continuing reuses its linked Scene Memory. Legacy dashboard requests without a project keep the previous automatic-project behavior, and existing runs retain their recorded bindings. Adopting an ordinary saved project uses independent copies of its existing media so catalog replacement cannot invalidate the background film.
 
 Plan review checkpoints each validated clip in the run's projected workspace. Later previews retrieve participants from those checked clips, even before any real shot has been committed. A failed clip can be retried after an actor or service restart without reinterpreting earlier checked clips or submitting video. Explicit background music is interpreted as a Music entity (other sounds as Audio), and the model schema requires 1–20 participant references per event; the normal validation and correction pass still checks those references. Public failure messages distinguish invalid interpretations, timeouts and service errors without exposing model output or upstream response bodies. Regression coverage includes orphan music events and recovery at the second clip's review boundary.
+
+### Adaptive shot planning
+
+During `plan-review`, `Agctor:SceneVideo:PlanCheckTimeoutSeconds` sets the initial window, seven minutes by default. A validated first extraction or a newly completed section renews the window. Waiting for a model, splitting a section, repeating a status update, attempting a repair and reloading a checkpoint do not renew it. The activity feed records extensions. The per-call limit remains `Agctor:SceneMemory:Interpretation:CallTimeoutSeconds`, three minutes by default.
+
+The worker limits each review turn to the smaller of nine minutes and the configured preview limit. At a validated boundary it reserves enough time for one call plus 15 seconds of queueing, up to half that limit. If less time remains, it saves the checked work and schedules the next turn immediately. A fresh worker can continue with the completeness check, the next section or final continuity. This does not consume a retry, accept a plan or submit a render. A genuine stall still uses bounded recovery. Cancellation and changes to Scene Memory retain their usual safeguards.
 
 ### Audio Engineer
 
