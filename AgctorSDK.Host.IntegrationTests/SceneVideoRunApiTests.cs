@@ -14,6 +14,30 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneVideoRunApiTests
 {
+    private sealed record StoredScript(StoredInput Input);
+    private sealed record StoredInput(string Prompt);
+
+    [Theory]
+    [InlineData("scene-stage-3d")]
+    [InlineData("scene-video-chain")]
+    public async Task Full_script_survives_admission_and_oversized_input_gets_a_specific_error(string scenario)
+    {
+        await using var factory = new Factory();
+        using var http = factory.CreateClient();
+        var path = $"/api/scenarios/{scenario}/runs";
+        var prompt = "Shot 1 (0-10s) ".PadRight(31970, 'x') + "\nShot 2 (10-20s) You remember.";
+        Assert.Equal(32000, prompt.Length);
+        using var result = await http.PostAsJsonAsync(path, new { requestId = Guid.NewGuid().ToString("N"), prompt });
+        Assert.Equal(HttpStatusCode.Accepted, result.StatusCode);
+        var run = await result.Content.ReadFromJsonAsync<AgentRun>();
+        var state = run!.State.Deserialize<StoredScript>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal(prompt, state!.Input.Prompt);
+
+        using var invalid = await http.PostAsJsonAsync(path, new { requestId = Guid.NewGuid().ToString("N"), prompt = prompt + "!" });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Contains("32,001", await invalid.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task Start_review_answer_complete_and_reconnect_over_http()
     {

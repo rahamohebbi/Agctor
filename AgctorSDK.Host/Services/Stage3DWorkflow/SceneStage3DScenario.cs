@@ -101,8 +101,7 @@ public sealed class SceneStage3DScenario(
         bool hasRefs = input.ReferenceImages is { Count: > 0 };
         if (string.IsNullOrWhiteSpace(input.Prompt) && !hasAnnotations && !hasRefs)
             throw new ArgumentException("Provide a prompt, reference image, or 3D viewport annotation.");
-        if (input.Prompt?.Length > 12000)
-            throw new ArgumentException("Prompt must be at most 12,000 characters.");
+        ProductionPrompt.CheckLength(input.Prompt);
 
         // Honor an explicit film length in the prompt (e.g. 30s in three 10s shots) so CompileStage is not the 10s default.
         var filmSec = SceneShotDuration.ResolveFilm(input.Prompt);

@@ -165,8 +165,9 @@ public sealed class SceneVideoScenario(
             input.ClipSeconds != input.TotalSeconds || input.ContinuityMedia != "original" || input.ReviewPlan ||
             input.NarrationMode != "native" || input.References is { Count: > 0 }))
             throw new ArgumentException("Replace one existing take at its saved duration.");
+        ProductionPrompt.CheckLength(input.Prompt);
         if (string.IsNullOrWhiteSpace(input.RequestId) || input.RequestId.Length > 128 ||
-            input.WorkspaceId?.Length > 100 || string.IsNullOrWhiteSpace(input.Prompt) || input.Prompt.Length > 12000 ||
+            input.WorkspaceId?.Length > 100 || string.IsNullOrWhiteSpace(input.Prompt) ||
             input.TotalSeconds is < 1 or > 360 || input.ClipSeconds is < 1 or > 15 ||
             Math.Ceiling((double)input.TotalSeconds / input.ClipSeconds) > 24 || input.Model?.Length > 200)
             throw new ArgumentException("Provide a request ID, prompt, 1–360 total seconds, and 1–15 seconds per clip (maximum 24 clips).");
