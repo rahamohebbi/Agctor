@@ -148,10 +148,16 @@ public sealed class SceneStage3DLoop(
             bool deterministicRepeat = ex is ArgumentException or JsonException or NotSupportedException && state.RepeatedFailureCount >= 2;
             summary = Stage3DStepFailure.DirectorPrompt(ex, run.Failures, run.Phase);
 
-            if (deterministicRepeat || run.Failures >= 3)
+            var planner = run.Phase is "architect" or "blocking" or "cinematography" or "critic";
+            var needsAttention = planner && (ex is TimeoutException ||
+                ex is HttpRequestException { StatusCode: { } status } && (int)status is >= 400 and < 500 and not (408 or 429));
+            if (needsAttention || deterministicRepeat || run.Failures >= 3)
             {
-                Ask(run, "retry", summary + " Check that Cynelo3D is running and retry, or adjust your instructions.",
-                    BuildChoices(state, isEscalation: true), deterministicRepeat ? "repeated_error" : "step_failed");
+                var choices = BuildChoices(state, isEscalation: true);
+                if (planner)
+                    choices = choices.Select(c => c.Id == "guide" ? c with { Label = $"Retry {run.Phase}" } : c).ToArray();
+                Ask(run, "retry", planner ? summary : summary + " Check that Cynelo3D is running and retry, or adjust your instructions.",
+                    choices, deterministicRepeat ? "repeated_error" : "step_failed");
             }
             else
             {
@@ -457,6 +463,7 @@ public sealed class SceneStage3DLoop(
 
     private async Task<string> ResumeFromHumanAsync(AgentRun run, SceneStage3DState state, CancellationToken ct)
     {
+        var retryStep = run.Question?.Kind == "retry";
         var reply = run.Reply!;
         run.Reply = null;
         run.Question = null;
@@ -493,7 +500,10 @@ public sealed class SceneStage3DLoop(
                 return $"Restored best attempt (#{state.BestCandidate?.Attempt ?? state.Attempt}) and committing to Scene Memory.";
 
             default:
-                // User provided guidance or clicked continue/guide -> grant a fresh attempt pass!
+                // A blank retry must never bypass the failed specialist or compile an empty draft.
+                if (retryStep && string.IsNullOrWhiteSpace(reply.Text))
+                    return $"Retrying 3D {run.Phase}.";
+                // New creative guidance starts a fresh attempt.
                 if (state.Attempt >= state.MaxAutoIterations)
                 {
                     state.Attempt = 1;

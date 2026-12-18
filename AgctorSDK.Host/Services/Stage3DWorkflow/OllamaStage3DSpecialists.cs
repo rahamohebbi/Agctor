@@ -120,18 +120,41 @@ internal static partial class Stage3DOllamaHelper
         return null;
     }
 
+    // Keep the full script in prompt and in persisted state, but send it only once.
+    public static Stage3DCreativeBrief? BriefForRequest(SceneStage3DState state) =>
+        state.CreativeBrief is { } brief && brief.StoryIntention == state.Input.Prompt.Trim()
+            ? brief with { StoryIntention = "Use the full script in prompt." }
+            : state.CreativeBrief;
+
+    public static JsonObject? DraftForRequest(SceneStage3DState state)
+    {
+        if (state.DraftDocument is not { ValueKind: JsonValueKind.Object }) return null;
+        var draft = CloneDraftOrDefault(state);
+        if (draft["originalPrompt"] is JsonValue value && value.TryGetValue<string>(out var original)
+            && original == state.Input.Prompt)
+            draft.Remove("originalPrompt");
+        return draft;
+    }
+
+    // Include model load, prompt evaluation, image encoding and generation. Leave
+    // headroom under the 10-minute director-to-specialist mailbox deadline.
+    internal static int PlanningSeconds(int characters, int images) =>
+        Math.Clamp(180 + 15 * (characters / 1000) + 45 * images, 180, 480);
+
     public static async Task<JsonObject?> ChatJsonAsync(
         IHttpClientFactory clients,
         string model,
         string systemPrompt,
         string userPrompt,
         string[]? base64Images,
-        int timeoutSeconds,
         CancellationToken ct,
+        int? timeoutSeconds = null,
         object? formatSchema = null)
     {
+        var seconds = timeoutSeconds ?? PlanningSeconds(userPrompt.Length, base64Images?.Length ?? 0);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 15, 240)));
+        deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+        var token = deadline.Token;
 
         var effectiveModel = base64Images is { Length: > 0 }
             ? (string.IsNullOrWhiteSpace(OllamaRuntimeConfiguration.GetVisionModel()) ? model : OllamaRuntimeConfiguration.GetVisionModel())
@@ -144,27 +167,49 @@ internal static partial class Stage3DOllamaHelper
             : new { role = "user", content = userPrompt };
 
         using var http = clients.CreateClient("SceneVideoPlanner");
-        using var res = await http.PostAsJsonAsync(
-            OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat",
-            new
-            {
-                model = effectiveModel,
-                stream = false,
-                think = false,
-                format = formatSchema ?? (object)"json",
-                messages = new object[]
-                {
-                    new { role = "system", content = systemPrompt },
-                    userMsg
-                },
-                options = new { temperature = 0.15, num_ctx = 16384, num_predict = 4096 }
-            },
-            deadline.Token);
+        var url = OllamaRuntimeConfiguration.GetApiUrlWithTrailingSlash() + "api/chat";
+        var request = new Dictionary<string, object>
+        {
+            ["model"] = effectiveModel,
+            ["stream"] = false,
+            ["think"] = false,
+            ["format"] = formatSchema ?? "json",
+            ["messages"] = new object[] { new { role = "system", content = systemPrompt }, userMsg },
+            ["options"] = new { temperature = 0.15, num_ctx = 16384, num_predict = 4096 }
+        };
 
-        res.EnsureSuccessStatusCode();
-        var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, deadline.Token);
-        var content = body.GetProperty("message").GetProperty("content").GetString() ?? "{}";
-        return SanitizeAndParseJsonObject(content);
+        try
+        {
+            while (true)
+            {
+                using var res = await http.PostAsJsonAsync(url, request, token);
+                if (!res.IsSuccessStatusCode)
+                {
+                    var error = Stage3DStepFailure.ExtractJsonError(await res.Content.ReadAsStringAsync(token));
+                    // Some model templates reject even think=false. Only retry an explicit
+                    // rejection of that option, once, within the original time budget.
+                    if (res.StatusCode == System.Net.HttpStatusCode.BadRequest &&
+                        error.Contains("think", StringComparison.OrdinalIgnoreCase) &&
+                        (error.Contains("support", StringComparison.OrdinalIgnoreCase) ||
+                         error.Contains("unknown field", StringComparison.OrdinalIgnoreCase)) &&
+                        request.Remove("think"))
+                        continue;
+
+                    var detail = string.IsNullOrWhiteSpace(error) ? res.ReasonPhrase :
+                        error.Length > 320 ? error[..320] + "…" : error;
+                    throw new HttpRequestException($"Ollama ({effectiveModel}) returned HTTP {(int)res.StatusCode}: {detail}",
+                        null, res.StatusCode);
+                }
+
+                var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, token);
+                var content = body.GetProperty("message").GetProperty("content").GetString();
+                return SanitizeAndParseJsonObject(content);
+            }
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Ollama ({effectiveModel}) timed out after {seconds} seconds. Check the model load or select a faster model in Settings.", ex);
+        }
     }
 
     public static JsonObject CloneDraftOrDefault(SceneStage3DState state)
@@ -321,10 +366,10 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             prompt = state.Input.Prompt,
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
-            directorCreativeBrief = state.CreativeBrief,
+            directorCreativeBrief = Stage3DOllamaHelper.BriefForRequest(state),
             criticFeedbackToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             directorRepairOrder = state.PendingRepairs,
-            currentDraft = state.DraftDocument,
+            currentDraft = Stage3DOllamaHelper.DraftForRequest(state),
             sceneMemoryEntities = workspace.Entities.Select(e => new { e.Id, e.Name, e.Kind }),
             savedSetBlueprints = existingBlueprints,
             savedEntityProfiles = existingProfiles,
@@ -333,7 +378,7 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
 
         // An empty model response is not a design. Let the Director retry the
         // failed step instead of compiling a generic set or reusing an old draft.
-        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct)
+        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, ct)
             ?? throw new JsonException("The 3D architect returned invalid JSON. Check the selected Ollama model.");
         if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "objects", "assets", "actors") is not JsonArray entArr ||
             !entArr.OfType<JsonObject>().Any(e => Stage3DOllamaHelper.GetNodeCI(e, "name", "id") is JsonValue v &&
@@ -645,7 +690,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             durationSec = draft["durationSec"],
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
-            directorCreativeBrief = state.CreativeBrief,
+            directorCreativeBrief = Stage3DOllamaHelper.BriefForRequest(state),
             annotations = state.Input.Annotations,
             criticIssuesToFix = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             directorRepairOrder = state.PendingRepairs,
@@ -654,7 +699,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             priorShotEndingTransforms = priorEnd?.EntityTransforms
         }, Stage3DOllamaHelper.WebJson);
 
-        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct)
+        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, ct)
             ?? throw new JsonException("The 3D blocking agent returned invalid JSON.");
         if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "placements", "objects") is JsonArray incomingPlacements &&
             draft["entities"] is JsonArray existingEntities)
@@ -961,7 +1006,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
             durationSec = draft["durationSec"],
             attempt = state.Attempt,
             guidance = state.GuidanceNote,
-            directorCreativeBrief = state.CreativeBrief,
+            directorCreativeBrief = Stage3DOllamaHelper.BriefForRequest(state),
             annotations = state.Input.Annotations,
             criticCameraFixes = state.LatestCritique?.ConcreteFixes ?? state.LatestCritique?.Issues,
             directorRepairOrder = state.PendingRepairs,
@@ -975,7 +1020,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
 
         try
         {
-            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, 120, ct);
+            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, ct);
             if (reply != null && Stage3DOllamaHelper.GetNodeCI(reply, "shots", "cameraShots", "cameras") is JsonArray shots && shots.Count > 0)
             {
                 draft["shots"] = NormalizeAndEnrichShots(shots, draft, state);
@@ -1367,7 +1412,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         {
             prompt = state.Input.Prompt,
             guidance = state.GuidanceNote,
-            directorCreativeBrief = state.CreativeBrief,
+            directorCreativeBrief = Stage3DOllamaHelper.BriefForRequest(state),
             attempt = state.Attempt,
             maxAttempts = state.MaxAutoIterations,
             attachedImageOrder = new
@@ -1380,7 +1425,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
 
         try
         {
-            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, CriticSystemPrompt, evidenceContext, allImages, 120, ct);
+            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, CriticSystemPrompt, evidenceContext, allImages, ct);
             if (reply != null)
             {
                 bool llmPassed = Stage3DOllamaHelper.GetNodeCI(reply, "passed")?.GetValue<bool>() ?? (detIssues.Count == 0);
@@ -1490,7 +1535,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
                 latestRootCause = rootHint
             }, Stage3DOllamaHelper.WebJson);
 
-            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, explainSystem, payload, null, 30, ct);
+            var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, explainSystem, payload, null, ct, timeoutSeconds: 30);
             var text = Stage3DOllamaHelper.GetNodeCI(reply ?? new JsonObject(), "explanation")?.GetValue<string>()?.Trim();
             if (!string.IsNullOrWhiteSpace(text) && text.Length <= 650)
                 return text;

@@ -42,6 +42,11 @@ internal static class Stage3DStepFailure
 
     public static string DirectorPrompt(Exception ex, int failures, string? phase)
     {
+        if (phase is "architect" or "blocking" or "cinematography" or "critic")
+        {
+            var reason = IsUnreachable(ex) ? $"Could not reach Ollama. {ex.Message}" : ex.Message;
+            return $"3D {phase} failed (attempt {failures}). {reason}";
+        }
         var headline = IsUnreachable(ex) ? UnreachableMarker : GenericMarker;
         var phaseBit = string.IsNullOrWhiteSpace(phase) ? "" : $" during {phase}";
         return $"{headline}{phaseBit} ({failures}/3): {Flatten(ex)}";
@@ -63,6 +68,7 @@ internal static class Stage3DStepFailure
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return "";
             foreach (var name in new[] { "error", "detail", "title", "message" })
             {
                 if (root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String)

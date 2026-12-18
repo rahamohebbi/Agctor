@@ -906,6 +906,87 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Contains("pan-left", mismatch);
     }
 
+    [Fact]
+    public async Task LongScriptIsSentOnceAndRetryResumesTheFailedArchitect()
+    {
+        var ws = await _memory.CreateAsync("Night");
+        var script = "Shot 1: " + new string('x', 17000);
+        var http = new PlannerHttp((call, _) => Task.FromResult(call == 1
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+                { Content = new StringContent("""{"error":"model does not support chat"}""") }
+            : new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new StringContent(JsonSerializer.Serialize(new { message = new { content = """{"entities":[{"id":"robot","name":"Robot"}]}""" } })) }));
+        var loop = CreateLoop(new FakeCynelo3DClient(), new ScriptedVisionCritic([]),
+            architect: new OllamaStage3DSetArchitect(http));
+        var run = await CreateQueuedStage3DRunAsync(ws.Id, "slow-set", script);
+        async Task Tick() => await loop.StepAsync((await _runs.ClaimAsync(TimeSpan.FromSeconds(30)))!, default);
+        await Tick();
+        await Tick();
+        var paused = (await _runs.GetAsync(run.Id))!;
+        Assert.Equal("waiting", paused.Status);
+        Assert.Contains("HTTP 400: model does not support chat", paused.Question!.Prompt);
+        Assert.DoesNotContain("Cynelo3D", paused.Question.Prompt);
+        Assert.Equal("Retry architect", Assert.Single(paused.Question.Choices).Label);
+        var payload = Assert.Single(http.Requests).GetProperty("messages")[1].GetProperty("content").GetString()!;
+        Assert.Equal(2, payload.Split(script).Length);
+        Assert.Equal(script, SceneStage3DLoop.State(paused).CreativeBrief!.StoryIntention);
+        Assert.InRange(Stage3DOllamaHelper.PlanningSeconds(payload.Length, 0), 420, 480);
+        await _runs.ReplyAsync(run.Id, paused.Revision, new AgentReply(paused.Question.Id, "guide", ""));
+        await Tick();
+        Assert.Equal("architect", (await _runs.GetAsync(run.Id))!.Phase);
+        await Tick();
+        var resumed = (await _runs.GetAsync(run.Id))!;
+        Assert.Equal("blocking", resumed.Phase);
+        Assert.Equal(2, http.Requests.Count);
+        var state = SceneStage3DLoop.State(resumed);
+        Assert.False(Stage3DOllamaHelper.DraftForRequest(state)!.ContainsKey("originalPrompt"));
+        Assert.Equal(script, state.DraftDocument!.Value.GetProperty("originalPrompt").GetString());
+    }
+
+    [Fact]
+    public async Task PlanningDeadlineIsDistinctFromUserCancellation()
+    {
+        var http = new PlannerHttp(async (_, token) =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return new HttpResponseMessage();
+        });
+        var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+            Stage3DOllamaHelper.ChatJsonAsync(http, "slow-model", "system", "input", null, default, timeoutSeconds: 1));
+        Assert.Contains("slow-model", error.Message);
+        Assert.Contains("1 seconds", error.Message);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Stage3DOllamaHelper.ChatJsonAsync(http, "slow-model", "system", "input", null, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public async Task ExplicitThinkingRejectionRetriesOnceWithoutChangingModelOrPrompt()
+    {
+        var http = new PlannerHttp((_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"error":"model does not support thinking"}""")
+        }));
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            Stage3DOllamaHelper.ChatJsonAsync(http, "small", "system", "script", null, default));
+        Assert.Equal(2, http.Requests.Count);
+        Assert.False(http.Requests[0].GetProperty("think").GetBoolean());
+        Assert.False(http.Requests[1].TryGetProperty("think", out _));
+        Assert.All(http.Requests, r => Assert.Equal("small", r.GetProperty("model").GetString()));
+        Assert.Equal(http.Requests[0].GetProperty("messages").GetRawText(), http.Requests[1].GetProperty("messages").GetRawText());
+    }
+
+    private sealed class PlannerHttp(Func<int, CancellationToken, Task<HttpResponseMessage>> respond)
+        : HttpMessageHandler, IHttpClientFactory
+    {
+        public List<JsonElement> Requests { get; } = [];
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests.Add(JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct)));
+            return await respond(Requests.Count, ct);
+        }
+    }
+
     private sealed class QueuedOllamaHttpClientFactory(Queue<string> responses) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(new QueuedHandler(responses)) { BaseAddress = new Uri("http://127.0.0.1:11434/") };
@@ -928,13 +1009,14 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         ScriptedVisionCritic critic,
         IStage3DCinematographer? cinematographer = null,
         IStage3DSpatialBlocker? blocker = null,
-        ILogger<SceneStage3DLoop>? logger = null)
+        ILogger<SceneStage3DLoop>? logger = null,
+        IStage3DSetArchitect? architect = null)
     {
         var opts = new StaticOptionsMonitor<Stage3DOptions>(new Stage3DOptions { MaxAutoIterations = 3, RequestVisualSnapshots = false });
         return new SceneStage3DLoop(
             _runs,
             _memory,
-            new StubArchitect(),
+            architect ?? new StubArchitect(),
             blocker ?? new StubBlocker(),
             cinematographer ?? new StubCinematographer(),
             cynelo3d,
