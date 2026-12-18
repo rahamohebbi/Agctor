@@ -1032,6 +1032,32 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Equal(http.Requests[0].GetProperty("messages").GetRawText(), http.Requests[1].GetProperty("messages").GetRawText());
     }
 
+    [Fact]
+    public async Task LongPerformanceKeepsBirdRigAndDialogueOutsideSilentShot()
+    {
+        var workspace = await _memory.CreateAsync("A duet");
+        const string prompt = "Shot 1 (0-10s) <d>Hello</d> Shot 2 (10-20s) NO SPEECH. A bird lands.";
+        var state = new SceneStage3DState
+        {
+            Input = new StartStage3DRun("duet", prompt, WorkspaceId: workspace.Id, DurationSeconds: 60),
+            Model = "test", StoryName = "A duet"
+        };
+        var http = new PlannerHttp((i, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(new { message = new { content = i == 1
+                ? """{"entities":[{"id":"chick","kind":"Bird","name":"Chick","shape":"Kitbash"},{"id":"bot","kind":"Character","name":"Robot","shape":"Mannequin","asset":{"kitbashParts":[{"name":"head"}]}}]}"""
+                : """{"actionClips":[{"entityId":"chick","startSec":10,"endSec":12,"action":"FlyTo"}]}""" } })
+        }));
+        state.DraftDocument = await new OllamaStage3DSetArchitect(http).DesignSetAndAssetsAsync(workspace, [], [], state, default);
+        var entities = state.DraftDocument.Value.GetProperty("entities");
+        Assert.Equal("Bird", entities[0].GetProperty("shape").GetString());
+        Assert.Equal("Kitbash", entities[1].GetProperty("shape").GetString());
+        Assert.StartsWith("dialogue_present", state.CreativeBrief!.SoundAndDialoguePolicy);
+        await new OllamaStage3DSpatialBlocker(http).PlanBlockingAndActionsAsync(workspace, [], state, default);
+        Assert.Equal(8192, http.Requests.Last().GetProperty("options").GetProperty("num_predict").GetInt32());
+        Assert.False(Stage3DOllamaHelper.HasExplicitSpeechRequest("NO SPEECH."));
+    }
+
     private sealed class PlannerHttp(Func<int, CancellationToken, Task<HttpResponseMessage>> respond)
         : HttpMessageHandler, IHttpClientFactory
     {

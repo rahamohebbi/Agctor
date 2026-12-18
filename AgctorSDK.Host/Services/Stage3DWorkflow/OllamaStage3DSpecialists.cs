@@ -43,10 +43,14 @@ internal static partial class Stage3DOllamaHelper
     public static bool HasExplicitStaticCamera(string? prompt) =>
         !string.IsNullOrWhiteSpace(prompt) && ExplicitStaticCameraRegex().IsMatch(prompt);
 
+    // A silent beat in one shot cannot cancel authored lines elsewhere.
+    [GeneratedRegex(@"<d>\s*[^<\s][^<]*</d>", RegexOptions.IgnoreCase)]
+    private static partial Regex TaggedDialogueRegex();
+
     public static bool HasExplicitSpeechRequest(string? prompt) =>
         !string.IsNullOrWhiteSpace(prompt) &&
-        !ExplicitSilenceRegex().IsMatch(prompt) &&
-        ExplicitSpeechRegex().IsMatch(prompt);
+        (TaggedDialogueRegex().IsMatch(prompt) ||
+         (!ExplicitSilenceRegex().IsMatch(prompt) && ExplicitSpeechRegex().IsMatch(prompt)));
 
     public static string[] ExtractImages(IReadOnlyList<Stage3DReferenceImage>? refs, int maxCount = 4)
     {
@@ -149,7 +153,8 @@ internal static partial class Stage3DOllamaHelper
         string[]? base64Images,
         CancellationToken ct,
         int? timeoutSeconds = null,
-        object? formatSchema = null)
+        object? formatSchema = null,
+        bool longBlockingPlan = false)
     {
         var seconds = timeoutSeconds ?? PlanningSeconds(userPrompt.Length, base64Images?.Length ?? 0);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -175,7 +180,8 @@ internal static partial class Stage3DOllamaHelper
             ["think"] = false,
             ["format"] = formatSchema ?? "json",
             ["messages"] = new object[] { new { role = "system", content = systemPrompt }, userMsg },
-            ["options"] = new { temperature = 0.15, num_ctx = 16384, num_predict = 4096 }
+            ["options"] = new { temperature = 0.15, num_ctx = longBlockingPlan ? 24576 : 16384,
+                num_predict = longBlockingPlan ? 8192 : 4096 }
         };
 
         try
@@ -203,7 +209,10 @@ internal static partial class Stage3DOllamaHelper
 
                 var body = await res.Content.ReadFromJsonAsync<JsonElement>(WebJson, token);
                 var content = body.GetProperty("message").GetProperty("content").GetString();
-                return SanitizeAndParseJsonObject(content);
+                var parsed = SanitizeAndParseJsonObject(content);
+                if (parsed == null && body.TryGetProperty("done_reason", out var reason) && reason.GetString() == "length")
+                    throw new JsonException("Ollama reached the output limit before completing the 3D plan. Use shorter action descriptions or split the sequence.");
+                return parsed;
             }
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
@@ -307,7 +316,9 @@ internal static partial class Stage3DOllamaHelper
                 "Choreograph a complete, motivated performance arc (purposeful entrance/approach -> prop or furniture interaction / expressive gesture -> settled closing hold) instead of static poses."),
             StartingCameraPlan: ReadBriefField("startingCameraPlan", defaultStartCam),
             CameraTransitionPlan: ReadBriefField("cameraTransitionPlan", defaultTrans),
-            SoundAndDialoguePolicy: ReadBriefField("soundAndDialoguePolicy", defaultSound),
+            SoundAndDialoguePolicy: TaggedDialogueRegex().IsMatch(prompt)
+                ? "dialogue_present: Keep tagged lines at their scripted times. Respect shot-specific silence and facial constraints."
+                : ReadBriefField("soundAndDialoguePolicy", defaultSound),
             CameraPositionWasInferred: camPosInferred,
             CameraTransitionWasInferred: camTransInferred,
             SoundWasInferred: soundInferred);
@@ -425,7 +436,12 @@ public sealed class OllamaStage3DSetArchitect(IHttpClientFactory clients) : ISta
             if (Stage3DOllamaHelper.GetNodeCI(node, "scale", "size") is JsonObject sc)
                 clone["scale"] = sc.DeepClone();
             if (Stage3DOllamaHelper.GetNodeCI(node, "asset") is JsonObject asset)
+            {
                 clone["asset"] = asset.DeepClone();
+                if (kind == "Character" && asset["kitbashParts"] is JsonArray { Count: > 0 })
+                    clone["shape"] = "Kitbash";
+            }
+            if (kind == "Bird") clone["shape"] = "Bird";
             if (Stage3DOllamaHelper.GetNodeCI(node, "spatial") is JsonObject sp)
                 clone["spatial"] = sp.DeepClone();
             if (Stage3DOllamaHelper.GetNodeCI(node, "placementHint") is { } ph)
@@ -665,6 +681,8 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         2. ROOM LAYOUT: Place wall furniture with "spatial": { "relation": "AgainstWall", "wall": "North|South|East|West", "alongWallNormalized": 0.0, "wallGapMeters": 0.25 } and companion seating with "spatial": { "relation": "Beside", "anchorEntityId": "<table_id>", "side": "Left|Right|Front|Back", "distanceMeters": 0.16, "facingEntityId": "<table_id>" }. Projection walls / cinema screens go AgainstWall North (NOT OnSurface on a desk) at ~2.8m wide so a Z-axis dolly keeps them in frame.
         3. FILL INCOMPLETE ANIMATION GAPS: If the creator's prompt gives incomplete movement details, choreograph an impressive multi-beat performance across [0, durationSec] (e.g. purposeful WalkTo/SneakTo entrance -> PickUp/PlaceOn/Sit/Gesture interaction -> expressive closing hold) with clear unobstructed sightlines to the camera.
         4. VIEWPORT ANNOTATIONS: Honor any supplied 3D viewport pins/arrows via "placementHint": "explicit" + "initialPosition" or actionClip "targetPosition".
+        5. Preserve small performers: position a perched bird explicitly at its support height. Give each landing a separate targetPosition in metres at the actual perch and targetEntityId of the supporting actor. Keep nearby hops short.
+        Keep promptSpan brief. Omit unused optional fields instead of repeating nulls. Include every timed shot.
         Supported actions: Idle, WalkTo, SneakTo, RunTo, JumpTo, FlyTo, GlideTo, DriveTo, TurnToward, Sit, PickUp, PlaceOn, Gesture, Reach, Fall.
         Return ONLY valid JSON:
         {
@@ -699,7 +717,8 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
             priorShotEndingTransforms = priorEnd?.EntityTransforms
         }, Stage3DOllamaHelper.WebJson);
 
-        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, ct)
+        var reply = await Stage3DOllamaHelper.ChatJsonAsync(clients, state.Model, SystemPrompt, context, images, ct,
+            longBlockingPlan: state.Input.Prompt?.Length >= 8000 || Stage3DOllamaHelper.ResolvedDurationSec(state) >= 40)
             ?? throw new JsonException("The 3D blocking agent returned invalid JSON.");
         if (Stage3DOllamaHelper.GetNodeCI(reply, "entities", "placements", "objects") is JsonArray incomingPlacements &&
             draft["entities"] is JsonArray existingEntities)
@@ -707,7 +726,7 @@ public sealed class OllamaStage3DSpatialBlocker(IHttpClientFactory clients) : IS
         if (Stage3DOllamaHelper.GetNodeCI(reply, "actionClips", "actions", "animations", "choreography") is JsonArray clips && clips.Count > 0)
             draft["actionClips"] = clips.DeepClone();
         else if (Regex.IsMatch(state.Input.Prompt ?? "", @"(?im)^\s*(?:shot|clip)\s+\d+\b") &&
-                 draft["entities"] is JsonArray actors && actors.OfType<JsonObject>().Any(e => e["kind"]?.GetValue<string>() is "Character" or "Animal"))
+                 draft["entities"] is JsonArray actors && actors.OfType<JsonObject>().Any(e => e["kind"]?.GetValue<string>() is "Character" or "Animal" or "Bird"))
             throw new JsonException("The blocking agent omitted the scripted actions. Retry the shot plan.");
 
         EnsureRelationalDefaults(draft, state.Input.Prompt);
@@ -954,6 +973,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
         3. EXPLICIT CREATOR / REFERENCE LOCK:
            - Layout reference images may use "ArchitecturalLock" ONLY while the subject is stationary. If she walks, switch to SubjectTrack.
            - Honor requested LowAngle / HighAngle / Overhead / movement names.
+           - Set targetEntityId to the subject of each scripted close-up, even a tiny animal. For an exchange include secondaryEntityId and frame both performers. Give the viewer time to see arrivals and departures.
         Supported enums:
         - "framingMode": SubjectTrack | ArchitecturalLock | ScreenSpaceCompose | TwoPointSpline
         - "shotSize": EWS | WS | MS | MCU | CU | ECU | OTS | POV | TwoShot
@@ -976,6 +996,7 @@ public sealed class OllamaStage3DCinematographer(IHttpClientFactory clients) : I
               "framingMode": string,
               "lensMm": number,
               "targetEntityId": string|null,
+              "secondaryEntityId": string|null,
               "distanceMultiplier": number,
               "azimuthOffsetDeg": number,
               "heightOffsetMeters": number,

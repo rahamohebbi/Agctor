@@ -22,6 +22,7 @@ public static class Stage3DDirectorRepairRouter
         "dolly_not_forward",
         "backdrop_out_of_frame",
         "target_out_of_frame",
+        "interaction_out_of_frame",
         "abrupt_camera_jump",
         "shot_camera_jump"
     };
@@ -36,6 +37,8 @@ public static class Stage3DDirectorRepairRouter
             "Place the projection/Screen AgainstWall North at ~2.8x1.55 so a Z-axis dolly keeps it in frame.",
         "target_out_of_frame" =>
             "framingMode=SubjectTrack and Follow (or Z-axis DollyIn) so the walking subject stays in frame.",
+        "interaction_out_of_frame" =>
+            "Frame both performers with TwoShot and secondaryEntityId or track the smaller subject for its close-up. Check the arrival and landing before cutting away.",
         "abrupt_camera_jump" or "shot_camera_jump" =>
             "continuityIn=Blend, transitionDurationSec>=1.4, azimuthOffsetDeg within 42° of the previous shot.",
         _ => "Repair the flagged 3D issue with numeric camera or placement changes."
