@@ -59,7 +59,7 @@ internal static class VisualBrowser
             try
             {
                 var frames = JsonSerializer.Deserialize<BrowserFrame[]>(frame.AsSpan(gallery.Length), JsonSerializerOptions.Web);
-                if (frames is { Length: > 0 and <= 9 } && frames.All(f => f is { Boxes.Length: <= 160, Jpeg.Length: > 0 and <= 2_097_152 }))
+                if (frames is { Length: > 0 and <= 11 } && frames.All(f => f is { Boxes.Length: <= 160, Jpeg.Length: > 0 and <= 2_097_152 }))
                     return new(0, "") { Frames = frames, Screenshot = frames[0].Jpeg };
             }
             catch (JsonException) { }

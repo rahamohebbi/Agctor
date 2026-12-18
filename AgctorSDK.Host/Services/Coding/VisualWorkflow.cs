@@ -128,53 +128,74 @@ internal sealed partial class CodingWork
     private string FinalVerdict(VisualCheck check)
     {
         var pages = check.Frames.Where(f => f.Step is "page" or "alternate").ToArray();
+        string Label(VisualTest test) => pages.FirstOrDefault(f => f.Step == test.View) is { } f
+            ? $"{test.Name} ({f.Width} × {f.Height})" : test.Name;
         var failed = check.Tests.FirstOrDefault(t => t.Status == "failed");
         var mismatch = pages.FirstOrDefault(f => f.Status == "failed");
         if (failed != null || mismatch != null)
-            return FinishVisual("failed", failed != null ? failed.Name + " failed." : mismatch!.Detail!);
+            return FinishVisual("failed", failed != null ? Label(failed) + " failed." : mismatch!.Detail!);
         if (check.Tests.FirstOrDefault(t => t.Status != "passed") is { } missing)
-            return FinishVisual("inconclusive", missing.Name + " needs review.");
+            return FinishVisual("inconclusive", Label(missing) + " needs review.");
         if (!check.SendToVision) return FinishVisual("inconclusive", "Saved locally. No screenshot was sent to Vision.");
         if (pages.FirstOrDefault(f => f.Status != "passed") is { } uncertain)
             return FinishVisual("inconclusive", uncertain.Detail ?? "Some views could not be verified.");
+        if (pages.FirstOrDefault(f => f.BrowserVerified) is { } fallback)
+            return FinishVisual("passed", fallback.Detail!);
         return FinishVisual("passed", pages.Length == 1 ? pages[0].Detail! : $"Vision reviewed {pages.Length} views. Open the gallery for findings.");
-    }
-
-    private string ReviewUnavailable(string reason)
-    {
-        if (state.Visual is { } check && (check.Tests.Any(t => t.Status == "failed") || check.Frames.Any(f => f.Status == "failed")))
-            return FinalVerdict(check);
-        return FinishVisual("inconclusive", reason);
     }
 
     internal async Task<string> See()
     {
         if (Run.Phase == "Vision") return await InspectImages();
+        if (state.Visual is not { Status: "captured", SendToVision: true, Screenshot: { } key } check)
+            return FinishVisual("inconclusive", "Request a fresh visual check.");
+        // One page per turn. Never send interaction shots or baselines to Vision.
+        var next = check.NextView;
+        if (next == null && check.Frames.Length > 0) return FinalVerdict(check);
+        VisualFinding finding;
+        var browserVerified = false;
+        string? unavailable = null;
         try
         {
-            if (state.Visual is not { Status: "captured", SendToVision: true, Screenshot: { } key } check)
-                return FinishVisual("inconclusive", "Request a fresh visual check.");
-            // One page per turn, including after a worker restart. Baselines and
-            // interaction evidence remain local. Old single-image checkpoints still work.
-            var next = check.Frames.FirstOrDefault(f => f.Status == "captured" && f.Step is "page" or "alternate");
-            if (workspace.Screenshots.Read(Run.Id, next?.Capture ?? key) is not { } jpeg ||
-                await model.SupportsVisionAsync(state, ct) != true)
-                return ReviewUnavailable("Screenshot or approved vision model unavailable.");
-            var finding = await AskModel(() => model.VerifyVisualAsync(state, jpeg, ct));
+            if (workspace.Screenshots.Read(Run.Id, next?.Capture ?? key) is not { } jpeg)
+                finding = new("inconclusive", "Screenshot unavailable. Recheck this view.");
+            else if (await model.SupportsVisionAsync(state, ct) != true)
+                finding = new("inconclusive", unavailable = "The approved vision model is unavailable.");
+            else
+                finding = await AskModel(() => model.VerifyVisualAsync(state, jpeg, ct));
             if (finding.Verdict is not ("passed" or "failed" or "inconclusive") || string.IsNullOrWhiteSpace(finding.Evidence))
-                finding = new("inconclusive", "Vision returned no usable evidence.");
-            if (next == null) return FinishVisual(finding.Verdict, finding.Evidence.Trim());
-            var frames = check.Frames.Select(f => f == next
-                ? f with { Status = finding.Verdict, Detail = finding.Evidence.Trim().TakeText(600) } : f).ToArray();
-            state.Visual = check with { Frames = frames };
-            if (frames.Any(f => f.Status == "captured" && f.Step is "page" or "alternate"))
-                return $"Reviewed {next.Route} at {next.Width} × {next.Height}.";
-            return FinalVerdict(state.Visual);
+                finding = new("inconclusive", unavailable = "Vision returned no usable evidence.");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return ReviewUnavailable("Vision could not verify the result. Inspect the screenshots or retry.");
+            unavailable = ex switch
+            {
+                OperationCanceledException or TimeoutException => "Vision timed out.",
+                System.Text.Json.JsonException => "Vision returned an invalid response.",
+                _ => "Vision request failed."
+            };
+            finding = new("inconclusive", unavailable + " Inspect this view or retry.");
         }
+        if (unavailable != null)
+        {
+            // Only substitute direct interaction evidence for an unavailable secondary
+            // review. Never override a model finding or infer success from desktop alone.
+            if (next?.Step == "alternate" && check.Approval?.Browser?.Fullscreen == true &&
+                check.Frames.Any(f => f.Route == next.Route && f.Step == "page" && f.Status == "passed") &&
+                check.Tests.Count(t => t.View == "alternate") == 3 && check.Tests.All(t => t.Status == "passed") &&
+                !System.Text.RegularExpressions.Regex.IsMatch(state.Input.Goal, @"(?i)(mobile|phone|desktop|responsive|layout|breakpoints?|color|spacing|style|alignment)"))
+            {
+                browserVerified = true;
+                finding = new("passed", $"Browser verified the fullscreen button, expansion and Escape at {next.Width} × {next.Height}. {unavailable} The primary view passed Vision.");
+            }
+        }
+        if (next == null) return FinishVisual(finding.Verdict, finding.Evidence.Trim());
+        var frames = check.Frames.Select(f => f == next
+            ? f with { Status = finding.Verdict, Detail = finding.Evidence.Trim().TakeText(600), BrowserVerified = browserVerified } : f).ToArray();
+        state.Visual = check with { Frames = frames };
+        if (state.Visual.NextView != null)
+            return $"Reviewed {next.Route} at {next.Width} × {next.Height} · {finding.Verdict}.";
+        return FinalVerdict(state.Visual);
     }
 }

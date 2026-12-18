@@ -11,11 +11,14 @@ public sealed record VisualCheck(string Status, string Detail, bool Draft, Sandb
     public VisualFrame[] Frames { get; init; } = [];
     public string[] RefreshedFiles { get; init; } = [];
     public VisualTest[] Tests { get; init; } = [];
+    internal VisualFrame? NextView => Frames.FirstOrDefault(f => f.Status == "captured" && f.Step is "page" or "alternate");
+    internal IEnumerable<VisualTest> ChecksFor(VisualFrame? frame) =>
+        Tests.Where(t => t.View == null || frame?.Route == Approval?.Browser?.Route && t.View == frame?.Step);
 }
-public sealed record VisualTest(string Name, string Status);
+public sealed record VisualTest(string Name, string Status, string? View = null);
 public sealed record VisualMark(string Kind, string Label, int X, int Y, int Width, int Height, string? Source = null);
 public sealed record VisualFrame(string Route, string Step, int Width, int Height, string Capture, string? Before,
-    bool NewPage, bool? Success, string Status = "captured", string? Detail = null, VisualMark[]? Marks = null);
+    bool NewPage, bool? Success, string Status = "captured", string? Detail = null, VisualMark[]? Marks = null, bool BrowserVerified = false);
 
 // The planner may suggest a page. Only host-owned launch profiles and a relative route
 // can cross the sandbox boundary. No arbitrary URL, shell or browser script in a plan.

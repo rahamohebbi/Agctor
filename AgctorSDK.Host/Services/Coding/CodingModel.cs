@@ -1,4 +1,9 @@
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Ollama;
 using AgctorSDK.Host.Services.Models;
 
@@ -65,8 +70,9 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
             Never claim that clicks, keyboard actions or tests ran based on a screenshot.
             """,
             JsonSerializer.Serialize(new { state.Input.Goal, expected = state.Plan?.Summary,
-                page = state.Visual?.Frames.FirstOrDefault(f => f.Status == "captured" && f.Step is "page" or "alternate")?.Route ?? state.Visual?.Approval?.Browser?.Route,
-                browserChecks = state.Visual?.Tests,
+                page = state.Visual?.NextView?.Route ?? state.Visual?.Approval?.Browser?.Route,
+                viewport = state.Visual?.NextView is { } view ? new { view.Width, view.Height, view.Step } : null,
+                browserChecks = state.Visual?.ChecksFor(state.Visual.NextView),
                 scope = state.Visual?.Approval?.Browser?.App == "diagram" ? "Isolated Mermaid renderer with a sample diagram. Only the visible component can be assessed." : "Application page" }, JsonSerializerOptions.Web),
             new { type = "object", additionalProperties = false, required = new[] { "verdict", "evidence" },
                 properties = new { verdict = new { type = "string", @enum = new[] { "passed", "failed", "inconclusive" } },
@@ -130,11 +136,43 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
                 operation = new { type = "string", @enum = new[] { "create", "edit", "delete" } } }, "path", "instruction", "operation") } },
         1800, ct);
 
+    // A planner often names the exact function even when retrieval picked the
+    // file header. Prefer specific symbols and keep the excerpt literal for patches.
+    internal static (string? Text, int Line) SourceWindow(string? source, FileTask task, SourceHit? hit)
+    {
+        const int budget = 9500;
+        if (source == null || source.Length <= budget) return (source, 1);
+        var anchor = hit is { Excerpt.Length: > 0 } ? source.IndexOf(hit.Excerpt, StringComparison.Ordinal) : -1;
+        int best = 0;
+        foreach (var symbol in Regex.Matches(task.Instruction, @"\b[A-Za-z_$][A-Za-z0-9_$]{3,79}\b")
+            .Select(m => m.Value).Distinct(StringComparer.Ordinal).Take(32))
+        {
+            // Skip ordinary prose. Recognize code identifiers and explicit function names.
+            if (!symbol.Skip(1).Any(c => char.IsUpper(c) || c == '_' || char.IsDigit(c)) &&
+                !task.Instruction.Contains(symbol + "(", StringComparison.Ordinal) &&
+                !task.Instruction.Contains("`" + symbol + "`", StringComparison.Ordinal)) continue;
+            int found = source.IndexOf(symbol, StringComparison.Ordinal);
+            if (found < 0) continue;
+            int score = symbol.Length + (source.LastIndexOf(symbol, StringComparison.Ordinal) == found ? 80 : 0);
+            if (score <= best) continue;
+            best = score;
+            anchor = found;
+        }
+        int start = Math.Clamp(anchor - 3000, 0, source.Length - budget);
+        if (start > 0)
+        {
+            int next = source.IndexOf('\n', start, 500);
+            if (next >= 0) start = next + 1;
+            else if (char.IsLowSurrogate(source[start])) start++;
+        }
+        int end = Math.Min(start + budget, source.Length);
+        if (end < source.Length && char.IsLowSurrogate(source[end])) end--;
+        return (source[start..end], 1 + source.AsSpan(0, start).Count('\n'));
+    }
+
     public Task<Patch> DraftAsync(CodingState state, FileTask task, string? source, Action<string> preview, CancellationToken ct)
     {
-        var hit = state.Context!.Hits.FirstOrDefault(h => h.Path == task.Path);
-        int start = source != null && hit != null ? Math.Max(0, source.IndexOf(hit.Excerpt, StringComparison.Ordinal) - 3000) : 0;
-        if (source?.Length <= 9500) start = 0;
+        var window = SourceWindow(source, task, state.Context!.Hits.FirstOrDefault(h => h.Path == task.Path));
         return ChatAsync<Patch>(state,
             """
             You are the Coder. Implement only the current file. Return JSON edits. Never use placeholders, ellipses or markdown fences.
@@ -146,7 +184,7 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
             new
             {
                 plan = state.Plan, current = task, newFile = source == null,
-                source = source == null ? null : source.Substring(start, Math.Min(9500, source.Length - start)),
+                source = window.Text, sourceStartLine = window.Line, partialSource = window.Text?.Length < source?.Length,
                 prior = state.Changes.TakeLast(3).Select(c => new { c.Path, code = string.Concat(c.Edits.Select(e => e.Replace)).TakeText(850) }),
                 related = state.Context.Hits.Where(h => h.Path != task.Path).Take(2).Select(h => new { h.Path, text = h.Excerpt.TakeText(700) })
             },
@@ -183,56 +221,118 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
             },
             options = new { temperature = 0.1, num_ctx = ContextWindow, num_predict = max }
         };
-        using var request = new HttpRequestMessage(HttpMethod.Post,
-            (state.Server?.Url ?? OllamaRuntimeConfiguration.GetOllamaApiUrl()).TrimEnd('/') + "/api/chat")
-            { Content = JsonContent.Create(body) };
+        var endpoint = (state.Server?.Url ?? OllamaRuntimeConfiguration.GetOllamaApiUrl()).TrimEnd('/') + "/api/chat";
         // ResponseHeadersRead ends HttpClient's timeout at the headers. Bound the body read as well.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        using var response = await RequestAsync(client, endpoint, body, deadline.Token);
         if (images != null && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
             throw new InvalidOperationException("Ollama rejected the photo request. Try one smaller photo or choose another vision model.");
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Ollama returned HTTP {(int)response.StatusCode}. Check the selected model and endpoint.");
         var (payload, raw) = await ReadAnswerAsync(response.Content, preview, deadline.Token);
+        if (raw.Length > MaxOutput) throw new JsonException("Model output exceeded the coding limit.");
         var agent = typeof(T) == typeof(VisionReport) || typeof(T) == typeof(VisualFinding) ? "Vision" : typeof(T) == typeof(ChatDecision) ? "Discussion" :
             typeof(T) == typeof(CodeCritique) ? "Reviewer" : typeof(T) == typeof(CodingPlan) ? "Planner" : "Coder";
         state.Usage = Measure(payload, agent, instructions, input, raw, images != null);
-        if (payload.TryGetProperty("done_reason", out var reason) && reason.GetString() == "length")
+        if (payload.TryGetProperty("done_reason", out var reason) && reason.ValueKind == JsonValueKind.String && reason.GetString() == "length")
             throw new JsonException(images == null ? "Output was truncated. Use smaller files or shorter edits."
                 : "The visual report was truncated. Use shorter observations.");
         var content = OllamaThinkBlockStripper.Strip(raw);
         return JsonSerializer.Deserialize<T>(content, JsonSerializerOptions.Web) ?? throw new JsonException("Empty model answer.");
     }
 
+    // Retry only explicit transient responses, before any model text has been
+    // consumed. Both attempts and streaming share the original deadline.
+    private static async Task<HttpResponseMessage> RequestAsync<T>(HttpClient client, string url, T body, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) };
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (attempt != 0 || response.StatusCode is not (HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable
+                or HttpStatusCode.GatewayTimeout or HttpStatusCode.TooManyRequests)) return response;
+            var retry = response.Headers.RetryAfter;
+            var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.FromMilliseconds(450);
+            if (delay > TimeSpan.FromSeconds(2)) return response;
+            response.Dispose();
+            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, ct);
+        }
+    }
+
+    private const int MaxOutput = 256 * 1024;
     private static async Task<(JsonElement Payload, string Raw)> ReadAnswerAsync(HttpContent content,
         Action<string>? preview, CancellationToken ct)
     {
         if (preview == null)
         {
+            await content.LoadIntoBufferAsync(1024 * 1024, ct);
             var payload = await content.ReadFromJsonAsync<JsonElement>(ct);
-            return (payload, payload.GetProperty("message").GetProperty("content").GetString() ?? "");
+            var text = Message(payload);
+            if (text == null || !Finished(payload, true)) throw new JsonException("Incomplete model answer.");
+            return (payload, text);
         }
 
-        using var reader = new StreamReader(await content.ReadAsStreamAsync(ct));
-        var buffer = new System.Text.StringBuilder();
-        while (await reader.ReadLineAsync(ct) is { } line)
+        var buffer = new StringBuilder();
+        bool single = content.Headers.ContentType?.MediaType == "application/json";
+        await foreach (var line in Frames(content, ct))
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var frame = JsonSerializer.Deserialize<JsonElement>(line);
-            if (frame.TryGetProperty("error", out _)) throw new HttpRequestException("Ollama interrupted file generation.");
-            if (frame.TryGetProperty("message", out var message) && message.TryGetProperty("content", out var value)
-                && value.GetString() is { Length: > 0 } chunk)
+            using var document = JsonDocument.Parse(line);
+            var frame = document.RootElement;
+            if (Message(frame) is { Length: > 0 } chunk)
             {
-                if (buffer.Length + chunk.Length > 256 * 1024) throw new JsonException("File patch is too large.");
+                if (buffer.Length + chunk.Length > MaxOutput) throw new JsonException("File patch is too large.");
                 buffer.Append(chunk);
                 preview(chunk);
             }
-            // Some compatible servers return a single JSON answer even with streaming enabled.
-            if (frame.TryGetProperty("done", out var done) ? done.GetBoolean() :
-                content.Headers.ContentType?.MediaType == "application/json")
-                return (frame, buffer.ToString());
+            if (Finished(frame, single)) return (frame.Clone(), buffer.ToString());
         }
         throw new JsonException("File stream ended before the model finished. Retry the complete patch.");
+    }
+
+    private static string? Message(JsonElement frame)
+    {
+        if (frame.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a model response object.");
+        if (frame.TryGetProperty("error", out _)) throw new HttpRequestException("Ollama interrupted generation.");
+        if (!frame.TryGetProperty("message", out var message)) return null;
+        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var text) ||
+            text.ValueKind != JsonValueKind.String) throw new JsonException("Invalid model message.");
+        return text.GetString();
+    }
+
+    private static bool Finished(JsonElement frame, bool single) =>
+        !frame.TryGetProperty("done", out var done) ? single : done.ValueKind switch
+        {
+            JsonValueKind.True => true, JsonValueKind.False => false,
+            _ => throw new JsonException("Invalid model completion flag.")
+        };
+
+    // Bound the frame before parsing, including a broken server that never sends
+    // a newline, unbounded thinking metadata or a stream of empty messages.
+    private static async IAsyncEnumerable<string> Frames(HttpContent content, [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var reader = new StreamReader(await content.ReadAsStreamAsync(ct), new UTF8Encoding(false, true));
+        var chars = new char[8192];
+        var line = new StringBuilder();
+        int total = 0;
+        while (true)
+        {
+            int count = await reader.ReadAsync(chars.AsMemory(), ct);
+            if (count == 0) break;
+            total += count;
+            if (total > 6 * 1024 * 1024) throw new JsonException("File stream exceeded the coding limit.");
+            for (int start = 0; start < count;)
+            {
+                int end = Array.IndexOf(chars, '\n', start, count - start);
+                line.Append(chars, start, (end < 0 ? count : end) - start);
+                if (line.Length > 512 * 1024) throw new JsonException("File stream frame is too large.");
+                if (end < 0) break;
+                var value = line.ToString();
+                line.Clear();
+                if (!string.IsNullOrWhiteSpace(value)) yield return value;
+                start = end + 1;
+            }
+        }
+        if (line.Length > 0 && !string.IsNullOrWhiteSpace(line.ToString())) yield return line.ToString();
     }
 
     private static ContextUsage? Measure(JsonElement payload, string agent, string system, string input, string output, bool hasImages)

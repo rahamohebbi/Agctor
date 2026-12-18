@@ -19,6 +19,7 @@ internal static class CodingTeam
         new("Planner", "Plans changes", ["Plan"], work => work.Plan()),
         new("Coder", "Edits files", ["Code", "Apply", "Revert"], work => work.Code()),
         new("Reviewer", "Reviews code", ["Critique", "CheckDraft", "Inspect", "Review", "Ignore"], work => work.Review()),
+        new("Repository", "Reviews Git changes and publishes approved commits", ["Git"], work => work.Repository()),
         new("Tester", "Runs approved tests", ["Verify"], work => work.Test()),
         new("Visual QA", "Scopes checks and requests sandbox approval", ["VisualCheck"], work => work.CheckVisual()),
         new("Browser Agent", "Captures pages and exercises approved controls", ["BrowserCapture"], work => work.CaptureVisual()),
@@ -142,9 +143,22 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
             query += " README.md Program.cs package.json main.py";
         // Older runs can resume at Index without a routing checkpoint.
         var route = state.Route ??= index.Router.Decide(state.Input, state.Feedback);
-        state.Context = await index.RetrieveAsync(workspace, state.Input, route, query, ct, state.Server?.Url);
-        state.Context = DiagramPreview.Ground(SourceRoot, state, state.Context);
-        var memory = await index.Router.RetrieveMemoryAsync(state.Input, route, ct);
+        // Collection lookup depends only on the authorized request. Run its
+        // network wait alongside local indexing without parallel model calls.
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var recall = index.Router.RetrieveMemoryAsync(state.Input, route, lookup.Token);
+        try
+        {
+            state.Context = await index.RetrieveAsync(workspace, state.Input, route, query, ct, state.Server?.Url);
+            state.Context = DiagramPreview.Ground(SourceRoot, state, state.Context);
+        }
+        catch
+        {
+            await lookup.CancelAsync();
+            try { await recall; } catch (OperationCanceledException) { }
+            throw;
+        }
+        var memory = await recall;
         state.Evidence = memory.Evidence;
         state.Retrieval = (state.Context.Ranking + " " + memory.Status).Trim();
         Run.Phase = state.Input.Mode switch

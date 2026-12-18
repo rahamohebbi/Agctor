@@ -65,7 +65,50 @@ public sealed class SourceIndexTests : IDisposable
         Assert.Empty((await new SourceIndex().SearchAsync(_root, "anything", default)).Hits);
     }
 
+    [Fact]
+    public async Task Alternating_projects_reuse_vectors_but_validate_bytes_even_with_identical_metadata()
+    {
+        var index = new SourceIndex();
+        var a = Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
+        var b = Directory.CreateDirectory(Path.Combine(_root, "api")).FullName;
+        var file = Path.Combine(a, "main.cs");
+        File.WriteAllText(file, "class Alpha {}");
+        File.WriteAllText(Path.Combine(b, "main.cs"), "class Bravo {}");
+        var stamp = File.GetLastWriteTimeUtc(file);
+        await index.SearchAsync(a, "Alpha", default);
+        await index.SnapshotAsync(b, default);
+        var hit = await index.SearchAsync(a, "Alpha", default);
+        Assert.Equal(1, hit.Reused);
+        Assert.Contains("Alpha", Assert.Single(hit.Hits).Excerpt);
+        File.WriteAllText(file, "class Delta {}");
+        File.SetLastWriteTimeUtc(file, stamp);
+        var refreshed = await index.SnapshotAsync(a, default);
+        Assert.Equal(0, refreshed.Reused);
+        Assert.Equal("class Delta {}", Assert.Single(refreshed.Hits).Excerpt);
+        Assert.Equal(1, (await index.SearchAsync(b, "Bravo", default)).Reused);
+        File.Delete(file);
+        Assert.Empty((await index.SnapshotAsync(a, default)).Hits);
+    }
+
+    [Fact]
+    public async Task Least_recent_project_is_evicted_and_large_files_keep_the_best_two_chunks()
+    {
+        var index = new SourceIndex();
+        for (int i = 0; i < 9; i++)
+        {
+            var root = Directory.CreateDirectory(Path.Combine(_root, $"app{i}")).FullName;
+            File.WriteAllText(Path.Combine(root, "file.txt"), new string(' ', 3800) + "needle");
+            var result = await index.SearchAsync(root, "needle", default);
+            Assert.Equal(2, result.Hits.Length);
+            Assert.Contains("needle", result.Hits[0].Excerpt);
+        }
+        Assert.Equal(0, (await index.SnapshotAsync(Path.Combine(_root, "app0"), default)).Reused);
+    }
+
     [Theory]
+    [InlineData("appsettings.ollama.local.json")]
+    [InlineData("settings/api-key.txt")]
+    [InlineData("config/tokens.json")]
     [InlineData("../outside.cs")]
     [InlineData("/tmp/file.cs")]
     [InlineData("src/../../file.cs")]

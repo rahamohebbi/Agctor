@@ -1,0 +1,94 @@
+using System.Text.RegularExpressions;
+
+namespace AgctorSDK.Host.Services.Coding;
+
+// Only a whole, direct user request can reach Git. Never interpret model output,
+// file contents, retrieved text, or an earlier turn as commands.
+internal sealed record RepositoryRequest(string Action, string? Branch = null, string Remote = "origin",
+    string? Message = null, string? Url = null, string? File = null)
+{
+    internal const string Help = """
+        Git works on the primary project. Try one of these requests.
+
+        git status · git diff · git log · git branches · git remotes
+        create branch feature/name · switch branch main · merge branch feature/name
+        stage all · git add path/to/file · unstage all · unstage path/to/file
+        commit staged · commit all · commit all: Short message
+        fetch origin · pull origin main · push to remote main · commit and push everything
+        git init · git remote add origin https://host/owner/repo.git
+
+        Push sends committed work. Use “push everything” to include saved file changes.
+        Pull and merge are fast-forward only. Changes and network access require approval.
+        """;
+
+    internal bool ReadOnly => Action is "help" or "status" or "diff" or "log" or "branches" or "remotes";
+    internal bool Commits => Action is "commit" or "commit-all" or "publish";
+    internal bool Pushes => Action is "push" or "publish";
+    internal bool Stages => Action is "stage" or "commit-all" or "publish";
+
+    internal static RepositoryRequest? Parse(string goal, bool explicitGit)
+    {
+        var text = goal.Trim();
+        if (!text.EndsWith(" .", StringComparison.Ordinal)) text = text.TrimEnd('.', '!');
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        text = Regex.Replace(text, @"^(?:please |can you |could you |let'?s )+", "", options);
+        bool command = Regex.IsMatch(text, @"^/?git(?:\s|$)", options);
+        if (command) text = Regex.Replace(text, @"^/?git\s*", "", options);
+        if (text.Length > 500 || text.Any(char.IsControl)) return command || explicitGit ? new("help") : null;
+        var lower = text.ToLowerInvariant();
+        switch (lower)
+        {
+            case "status" when command || explicitGit:
+            case "show git status": case "show repository status": case "what's the git status?":
+            case "show changes": case "show pending changes": return new("status");
+            case "diff": case "show diff": case "show git diff": return new("diff");
+            case "log" when command || explicitGit:
+            case "show recent commits": case "recent commits": case "show git history": return new("log");
+            case "branch" when command || explicitGit:
+            case "branches": case "list branches": case "show branches": return new("branches");
+            case "remote": case "remotes": case "list remotes": case "remote -v": return new("remotes");
+            case "init" when command || explicitGit:
+            case "initialize git": case "initialize repository": return new("init");
+            case "stage all": case "stage changes": case "add .": case "add -a": return new("stage");
+            case "unstage all": case "unstage changes": return new("unstage");
+        }
+
+        Match Match(string pattern) => Regex.Match(text, @"\A" + pattern + @"\z", options, TimeSpan.FromMilliseconds(100));
+        const string name = @"([a-z0-9][a-z0-9_./-]{0,99})";
+        var stage = Match(command || explicitGit ? @"(add|stage|unstage|restore --staged) (?:-- )?([a-z0-9_][a-z0-9_./ -]*)"
+            : @"(stage|unstage) ([a-z0-9_][a-z0-9_./ -]*)");
+        if (stage.Success) return new(stage.Groups[1].Value.ToLowerInvariant() is "add" or "stage" ? "stage" : "unstage",
+            File: stage.Groups[2].Value);
+        var branch = Match(@"(?:create (?:a )?(?:new )?branch(?: named)?|switch -c|checkout -b|branch) " + name);
+        if (branch.Success) return new("create", branch.Groups[1].Value);
+        branch = Match(@"(?:switch(?: to)?(?: branch)?|checkout) " + name);
+        if (branch.Success) return new("switch", branch.Groups[1].Value);
+        branch = Match(command || explicitGit ? @"merge (?:branch )?" + name : @"merge branch " + name);
+        if (branch.Success) return new("merge", branch.Groups[1].Value);
+
+        var remote = Match(@"(?:remote add|add remote) " + name + @" (\S+)");
+        if (remote.Success) return new("add-remote", Remote: remote.Groups[1].Value, Url: remote.Groups[2].Value);
+        var fetch = Match(@"fetch(?: " + name + ")?");
+        if (fetch.Success && (command || explicitGit || lower is "fetch" or "fetch origin"))
+            return new("fetch", Remote: fetch.Groups[1].Success ? fetch.Groups[1].Value : "origin");
+
+        var commit = Match("""commit(?: (all|everything|staged|changes|all changes))?(?:: (.{1,180})| -m "([^"]{1,180})")?""");
+        if (commit.Success)
+            return new(commit.Groups[1].Value.ToLowerInvariant() is "all" or "everything" or "changes" or "all changes"
+                ? "commit-all" : "commit", Message: commit.Groups[2].Success ? commit.Groups[2].Value : commit.Groups[3].Value);
+        text = Regex.Replace(text, @"[., ]+ *(?:and )?don'?t keep (?:anything|any changes) local(?:ly)?$", "", options);
+        text = Regex.Replace(text, @"\b(to )?main remote$", "to remote main", options);
+        var transfer = Match(@"(commit and push|commit & push|push|pull)(?: (everything|all(?: (?:the |my )?(?:local )?changes)?|(?:the |my )?(?:local )?changes|code|commits))?(?: to| from)?(?: (?:the )?remote)?(?: " + name + @")?(?: " + name + @")?");
+        if (transfer.Success)
+        {
+            var verb = transfer.Groups[1].Value.ToLowerInvariant();
+            var scope = transfer.Groups[2].Value.ToLowerInvariant();
+            var first = transfer.Groups[3].Value;
+            var second = transfer.Groups[4].Value;
+            var op = verb == "pull" ? "pull" : verb == "push" && scope is "" or "code" or "commits" ? "push" : "publish";
+            return new(op, second != "" ? second : first is "" or "origin" ? null : first,
+                second != "" ? first : "origin");
+        }
+        return command || explicitGit || Regex.IsMatch(lower, @"^(commit|push|pull|stage|unstage) (?:all|everything|to|origin|--|-f)\b") ? new("help") : null;
+    }
+}

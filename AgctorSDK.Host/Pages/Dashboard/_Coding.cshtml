@@ -32,6 +32,8 @@
                 <h2>What should we work on?</h2>
                 <p>Add one or more projects to this chat. Ask a question or describe a change.</p>
                 <div class="cc-actions">
+                    <button class="cc-btn" type="button" id="cc-self" hidden>Work on AGCTOR</button>
+                    <button class="cc-btn" data-prompt="git status">Git status</button>
                     <button class="cc-btn" data-prompt="What is this project all about? Show the main entry points.">Explain this project</button>
                     <button class="cc-btn" data-prompt="Draw a Mermaid diagram of the high-level architecture.">Map the architecture</button>
                     <button class="cc-btn" data-prompt="Run the unit tests.">Run unit tests</button>
@@ -49,6 +51,16 @@
                 <input id="cc-photo-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden />
                 <div id="cc-photos" class="cc-photos" aria-label="Attached photos" hidden></div>
                 <div id="cc-photo-status" role="status" aria-live="polite" hidden></div>
+                <div id="cc-git" hidden role="group" aria-label="Git shortcuts">
+                    <strong id="cc-git-target"></strong>
+                    <button type="button" data-git="git status">Status</button>
+                    <button type="button" data-git="git diff">Diff</button>
+                    <button type="button" data-git="git log">History</button>
+                    <button type="button" data-git="git branches">Branches</button>
+                    <button type="button" data-git="git pull">Pull</button>
+                    <button type="button" data-git="commit and push everything">Commit &amp; push</button>
+                    <button type="button" data-git="git help">More</button>
+                </div>
                 <textarea id="cc-goal" rows="2" aria-label="Message AGCTOR" required maxlength="4000" placeholder="Ask about your project, request changes, or run tests…"></textarea>
                 <div class="cc-bar">
                     <button type="button" id="cc-add-photo" class="cc-btn" aria-label="Add photo" title="Add photos, drop them here or paste with Ctrl+V or ⌘V">
@@ -58,7 +70,7 @@
                     </button>
                     <select id="cc-mode" aria-label="Request type">
                         <option value="auto">Auto</option><option value="ask">Ask only</option><option value="edit">Edit</option><option value="review">Review</option>
-                        <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option><option value="draft">Test draft</option>
+                        <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option><option value="draft">Test draft</option><option value="git">Git</option>
                     </select>
                     <button id="cc-model" type="button" aria-haspopup="dialog">Select model</button>
                     <button id="cc-context" type="button" aria-label="Context window" aria-expanded="false" aria-controls="cc-context-panel" hidden>

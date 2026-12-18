@@ -135,6 +135,53 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         }
         return Task.FromResult(run);
     }
+    // The coding sidebar needs neither full drafts and history nor live calls
+    // and interventions for each of the last 100 turns.
+    public sealed record CodingTurnSummary(string Id, string WorkspaceId, string Status, DateTimeOffset CreatedAt,
+        string ThreadId, string InputJson);
+
+    public IReadOnlyList<CodingTurnSummary> ListCodingTurns(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var cmd = Command(db, null, """
+            SELECT id, workspace, status, json_extract(body,'$.createdAt'),
+                   coalesce(json_extract(body,'$.state.threadId'),id), json_extract(body,'$.state.input')
+            FROM agent_runs WHERE scenario='coding' AND json_extract(body,'$.workflow')='coding'
+            ORDER BY rowid DESC LIMIT 100
+            """);
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<CodingTurnSummary>();
+        while (reader.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!reader.IsDBNull(5))
+                rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                    DateTimeOffset.Parse(reader.GetString(3)), reader.GetString(4), reader.GetString(5)));
+        }
+        return rows;
+    }
+
+    // Most polls during generation are for an unchanged revision. Avoid
+    // materializing the checkpoint while still returning lease-filtered activity.
+    public (string WorkspaceId, string Project, IReadOnlyList<AgentActiveCall> Calls)? PollCodingTurn(
+        string id, long revision, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var cmd = Command(db, null, """
+            SELECT workspace, json_extract(body,'$.state.input.project')
+            FROM agent_runs WHERE id=$id AND revision=$revision AND scenario='coding'
+                AND status IN ('queued','running','waiting') AND json_extract(body,'$.workflow')='coding'
+            """, ("$id", id), ("$revision", revision));
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read() || reader.IsDBNull(1)) return null;
+        var workspace = reader.GetString(0);
+        var project = reader.GetString(1);
+        reader.Close();
+        return (workspace, project, ActiveCalls(db, id));
+    }
+
     public Task<IReadOnlyList<AgentRun>> ListAsync(string? scenarioId = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); using var db = Open();
@@ -177,6 +224,20 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
             ("$until", (DateTimeOffset.UtcNow + lifetime).ToUnixTimeMilliseconds()), ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
             ("$id", lease.Run.Id), ("$lease", lease.Token), ("$revision", lease.Run.Revision));
         return Task.FromResult(cmd.ExecuteNonQuery() == 1);
+    }
+    // Durably consume a single-use approval before an external side effect. If the
+    // worker is interrupted the next lease will see no reply and must ask again.
+    public void ConsumeReply(AgentRunLease lease, string questionId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var db = Open();
+        using var cmd = Command(db, null, """
+            UPDATE agent_runs SET body=json_remove(body,'$.reply','$.question')
+            WHERE id=$id AND revision=$revision AND lease=$lease AND lease_until>$now
+              AND json_extract(body,'$.reply.questionId')=$question
+            """, ("$id", lease.Run.Id), ("$revision", lease.Run.Revision), ("$lease", lease.Token),
+            ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), ("$question", questionId));
+        if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("This approval expired or was already used.");
     }
     public Task SaveAsync(AgentRunLease lease, string agent, string kind, string message, CancellationToken ct = default, AgentMessageRoute? route = null)
     {
@@ -306,6 +367,9 @@ public sealed class SqliteAgentRunStore : IAgentRunStore, IGraphBridge
         var run = Read(db, tx, id) ?? throw new KeyNotFoundException("Run not found.");
         if (!run.IsTerminal)
         {
+            // Check in the write transaction as a reply can race a cancellation.
+            if (run.Workflow == "coding" && (run.Phase is "Apply" or "Revert" || run.Phase == "Git" && run.Status != "waiting"))
+                throw new InvalidOperationException("An approved file or Git operation cannot be stopped.");
             run.Status = "cancelled"; run.Question = null; run.Revision++; run.UpdatedAt = DateTimeOffset.UtcNow;
             run.Summary = run.Workflow == "coding" ? "Run cancelled. Any files already saved remain on disk." : "Run cancelled. Already submitted provider jobs may still finish; no further clips will be submitted.";
             WriteInteractive(db, tx, run); Event(db, tx, id, run.Coordinator, "cancelled", run.Summary);

@@ -41,7 +41,7 @@ public sealed class CodingConversationTests : IDisposable
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
         var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
         Assert.Equal(CodingModel.ContextWindow, home.GetProperty("contextWindow").GetInt32());
-        Assert.Equal(new[] { "Vision", "RAG Router", "Indexer", "Discussion", "Planner", "Coder", "Reviewer", "Tester", "Visual QA", "Browser Agent", "Visual Inspector" },
+        Assert.Equal(new[] { "Vision", "RAG Router", "Indexer", "Discussion", "Planner", "Coder", "Reviewer", "Repository", "Tester", "Visual QA", "Browser Agent", "Visual Inspector" },
             home.GetProperty("team").EnumerateArray().Select(m => m.GetProperty("name").GetString()));
         Assert.Equal(6, home.GetProperty("historyLimit").GetInt32());
         var intro = await Send("What is this project about?");

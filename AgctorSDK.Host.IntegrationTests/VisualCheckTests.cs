@@ -321,6 +321,9 @@ public sealed class VisualCheckTests : IDisposable
     [InlineData("local")]
     [InlineData("comparison")]
     [InlineData("interaction")]
+    [InlineData("mobile-error")]
+    [InlineData("mobile-negative")]
+    [InlineData("mobile-stuck")]
     [InlineData("missing")]
     [InlineData("skip")]
     [InlineData("stale")]
@@ -336,7 +339,15 @@ public sealed class VisualCheckTests : IDisposable
             Respond = _ => Task.FromResult(new SandboxResult(scenario == "launch-error" ? 42 : 0, "secret-log")
                 {
                     Screenshot = Frame(scenario == "blank"),
-                    Frames = scenario == "interaction" ?
+                    Frames = scenario.StartsWith("mobile-") ?
+                    [
+                        new("/index.html", "page", Frame(), [new(10, 20, 100, 30, "button", "f-0", Toggle: true)]),
+                        new("/index.html", "fullscreen", Frame(), [], true),
+                        new("/index.html", "escape", Frame(), [], true),
+                        new("/index.html", "alternate", Frame(width:390, height:844), [new(287, 80, 69, 26, "button", "a-0", Toggle: true)]),
+                        new("/index.html", "alternate-fullscreen", Frame(width:390, height:844), [], true),
+                        new("/index.html", "alternate-escape", Frame(width:390, height:844), [], scenario != "mobile-stuck")
+                    ] : scenario == "interaction" ?
                     [
                         new("/index.html", "page", Frame(), [new(10, 20, 100, 30, "button", "f-0", Toggle: true)]),
                         new("/index.html", "fullscreen", Frame(), [], true),
@@ -379,7 +390,7 @@ public sealed class VisualCheckTests : IDisposable
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
         var started = await client.PostAsJsonAsync("/api/coding/runs", new CodingRequest("demo", false,
-            scenario is "interaction" or "missing" ? "Add fullscreen to the greeting button" : "Add a blue greeting button", "test", Guid.NewGuid().ToString(), Mode: "edit"));
+            scenario.StartsWith("mobile-") || scenario is "interaction" or "missing" ? "Add fullscreen to the greeting button" : "Add a blue greeting button", "test", Guid.NewGuid().ToString(), Mode: "edit"));
         started.EnsureSuccessStatusCode();
         var url = "/api/coding/runs/" + (await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
         async Task<AgentRun> Wait(string status)
@@ -506,7 +517,19 @@ public sealed class VisualCheckTests : IDisposable
             Assert.DoesNotContain("appsettings.json", job.Files.Keys);
             Assert.Equal("node", Assert.Single(job.Commands)[0]);
         }
-        if (scenario is "interaction" or "missing")
+        if (scenario.StartsWith("mobile-"))
+        {
+            var mobile = Assert.Single(check.Frames, f => f.Step == "alternate");
+            Assert.Equal(6, check.Tests.Length);
+            Assert.Contains(mobile.Marks!, m => m.Kind == "control" && m.X == 287 && m.Y == 80);
+            Assert.Equal(3, check.Tests.Count(t => t.View == "alternate"));
+            Assert.Equal(scenario == "mobile-error" ? "passed" : "failed", check.Status);
+            Assert.Equal(scenario == "mobile-error", mobile.BrowserVerified);
+            Assert.NotEqual("captured", mobile.Status);
+            Assert.Contains("390", stub.Images.Last().GetProperty("content").GetString());
+            if (mobile.BrowserVerified) Assert.Contains("Browser verified", check.Detail);
+        }
+        else if (scenario is "interaction" or "missing")
         {
             Assert.Equal(scenario == "interaction" ? "failed" : "inconclusive", check.Status);
             Assert.Equal(scenario == "interaction" ? 4 : 1, check.Frames.Length);
@@ -607,7 +630,7 @@ public sealed class VisualCheckTests : IDisposable
         Assert.Equal(frame.Jpeg, Assert.Single(VisualBrowser.Decode(0, payload).Frames!).Jpeg);
         Assert.Null(VisualBrowser.Decode(0, "log" + payload).Frames);
         Assert.Null(VisualBrowser.Decode(0, payload[..^1]).Frames);
-        Assert.Null(VisualBrowser.Decode(0, Pack(Enumerable.Repeat(frame,10).ToArray())).Frames);
+        Assert.Null(VisualBrowser.Decode(0, Pack(Enumerable.Repeat(frame,12).ToArray())).Frames);
         Assert.Null(VisualBrowser.Decode(0, Pack([frame with { Boxes = new BrowserBox[161] }])).Frames);
         Assert.Null(VisualBrowser.Decode(43, payload).Frames);
     }
@@ -634,11 +657,15 @@ public sealed class VisualCheckTests : IDisposable
             var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
             var user = body.GetProperty("messages")[1];
             if (user.TryGetProperty("images", out _)) Images.Add(user);
+            if (Images.Count == 2 && scenario is "mobile-error" or "mobile-stuck")
+                throw new HttpRequestException("Offline");
             var schema = body.GetProperty("format").GetProperty("properties");
             object answer = schema.TryGetProperty("files", out _)
                 ? new CodingPlan("Create button", [new FileTask("index.html", "Add button", scenario == "comparison" ? "edit" : "create")])
                 : schema.TryGetProperty("edits", out _)
                     ? new Patch([new Edit(scenario == "comparison" ? "<h1>Greeting</h1>" : "", "<button>Hello</button>")])
+                    : scenario.StartsWith("mobile-")
+                    ? new VisualFinding(Images.Count == 2 && scenario == "mobile-negative" ? "failed" : "passed", "Toolbar inspection")
                     : new VisualFinding(scenario is "interaction" or "missing" or "comparison" ? "passed" : scenario, "Blue button at top left");
             return Ok(new { message = new { content = JsonSerializer.Serialize(answer, JsonSerializerOptions.Web) } });
         }

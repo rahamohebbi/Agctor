@@ -53,7 +53,7 @@ The activity button beside **Graph** shows the current agent, task and elapsed t
 
 ## Arrange the agent graph
 
-Open **Agent graph** to see the coding team, even before sending your first message. The **Tech Lead** delegates work through eleven local actor mailboxes. **Vision** reads attachments, **RAG Router** chooses how to retrieve evidence, **Indexer** finds source excerpts, and **Discussion** answers questions or identifies the next task. **Planner** defines file changes, **Coder** drafts them, **Reviewer** checks the proposal, and **Tester** detects and runs approved test commands. **Visual QA** scopes the check and asks for approval. The **Browser Agent** captures the app in the sandbox. The **Visual Inspector** compares the images and marks differences. **Vision** assesses the approved views. The worker saves each handoff and runs one model request at a time.
+Open **Agent graph** to see the coding team, even before sending your first message. The **Tech Lead** delegates work through twelve local actor mailboxes. **Vision** reads attachments, **RAG Router** chooses how to retrieve evidence, **Indexer** finds source excerpts, and **Discussion** answers questions or identifies the next task. **Planner** defines file changes, **Coder** drafts them, **Reviewer** checks the proposal, and **Tester** detects and runs approved test commands. **Repository** handles direct Git requests. **Visual QA** scopes the check and asks for approval. The **Browser Agent** captures the app in the sandbox. The **Visual Inspector** compares the images and marks differences. **Vision** assesses the approved views. The worker saves each handoff and runs one model request at a time.
 
 The **Coding team** view dims specialists that have no activity in this turn. Select **Conversation flow** to see just the recorded routes, including Ollama requests. Open **Graph** on an earlier reply to inspect that turn. Each view saves its own layout. Choose **Full screen** to expand the graph. Drag the background to pan and scroll to zoom around the pointer. **Fit graph** brings the visible nodes into view without changing their arrangement.
 
@@ -71,9 +71,29 @@ For a separate read-only assessment, choose **Review** in the message menu or as
 
 Only validated changes enter the proposal. The live preview stays in memory and the working files stay untouched until approval. A proposed change stays in the workspace database while you ask follow-up questions.
 
-- **Merge into project** creates, edits and deletes files after checking the whole batch against the original content. The dashboard lists deletions for confirmation. Merge does not create a Git commit or merge branches.
+- **Merge into project** creates, edits and deletes files after checking the whole batch against the original content. AGCTOR rechecks each file before writing. If a write fails, it attempts to roll back the batch, preserves intervening edits and lists paths that need manual review. The dashboard lists deletions for confirmation. Merge does not create a Git commit or merge branches.
 - **Ignore** closes a proposal without applying it.
 - **Revert** restores edited and deleted files and removes files created by that change. It checks all affected paths first and refuses if any changed or a deleted file was recreated. Empty directories can remain.
+
+## Work on AGCTOR and publish changes
+
+When running from source with the checkout under the coding root, choose **Work on AGCTOR** in a new chat. You can also select the checkout by folder name. Ask for an edit, inspect the proposal, run the checks, then **Merge into project**. Changes to compiled code take effect on the next build and restart. AGCTOR never launches a modified host as part of a Git request.
+
+Select **Git** in the composer or type a direct request in **Auto**. The Repository agent uses the primary project only. A local Git installation on the host handles the request. The agent does not send repository output to Ollama. The local chat database retains the output, including any diff you request.
+
+| Goal | Example messages |
+| --- | --- |
+| Inspect work | Git status, git diff, git log, git branches, git remotes |
+| Prepare a repository | git init, git remote add origin https://host/owner/project.git |
+| Work on a branch | Create branch feature/toolbar, switch branch main, merge branch feature/toolbar |
+| Stage files | git add README.md, unstage README.md, stage all, unstage all |
+| Commit | commit all: Improve diagram controls, git commit -m "Update toolbar" |
+| Synchronize | fetch origin, pull origin main, push to remote main |
+| Include saved changes | Commit and push everything |
+
+**Commit & push** fills the composer. Review the primary project, branch, remote and pending files before approving. It includes all eligible saved changes, including edits made outside chat. Unmerged proposals stay in chat. **Push** alone sends existing commits. Pull and merge require a clean working tree and a fast-forward. If a commit succeeds and the push fails, the commit remains local for review and another push.
+
+Only use trusted checkouts. Git runs on the host and may invoke installed hooks, signing tools and saved credentials. Use a regular repository under the coding root and a credential-free HTTPS or SSH remote. The agent also accepts a sibling bare repository for local testing. Staging follows the coding workspace source policy and also accepts the root .gitignore. Force pushes, destructive resets, arbitrary shell commands and custom repository transport settings are excluded.
 
 ## Verify a UI change
 
@@ -91,7 +111,7 @@ The inspector compares element positions and pixel differences. Green indicates 
 
 A comparison runs the original source separately in a second disposable sandbox after checking the revised app. Only matching routes and viewport sizes can be compared. When the original cannot run, the current screenshot remains available. Baselines and interaction screenshots stay local unless you explicitly attach one to a message. Screenshots are stored separately from attachments in the local coding database without encryption. **Recheck UI** requests fresh approval and a new gallery replaces the previous captures for that turn. Older single screenshots remain readable. A failed or stopped check leaves the original merge and revert controls available.
 
-Each check includes up to six concrete routes, with the planner’s route first. Detection covers static HTML, Razor Pages, explicit Razor component routes and common file-based JavaScript page routes. Dynamic routes need a concrete path. The default viewport is 1280 × 800. Mobile, responsive and fullscreen requests also check the primary route at the alternate size of 390 × 844 or 1280 × 800. A fullscreen request exercises one unambiguous fullscreen button and Escape in the guest. Other actions, authenticated screens and pages that require prior navigation may still need manual review. No personal cookies, host browser session or host project directory is mounted.
+Each check includes up to six concrete routes, with the planner’s route first. Detection covers static HTML, Razor Pages, explicit Razor component routes and common file-based JavaScript page routes. Dynamic routes need a concrete path. The default viewport is 1280 × 800. Mobile, responsive and fullscreen requests also check the primary route at the alternate size of 390 × 844 or 1280 × 800. A fullscreen request checks the button, expansion and Escape independently at both sizes. The inspector highlights the detected control even if it already appeared in the baseline. If Vision reviewed the primary view successfully but its second request fails, the inspector can report **Browser verified** for the fullscreen interaction when all six checks pass. A negative Vision verdict, incomplete checks or additional layout requirements still need attention. Use **Recheck UI** to rerun an older gallery. Other actions, authenticated screens and pages that require prior navigation may still need manual review. No personal cookies, host browser session or host project directory is mounted.
 
 For AGCTOR CodeGraph diagram edits, the built-in browser runs the Mermaid component with a sample flowchart. It uses the selected draft or saved renderer, page styles and AGCTOR’s bundled Mermaid and DOMPurify libraries. The approval and report label this as a component check. This preview does not launch ASP.NET or read previous chats.
 
@@ -209,8 +229,10 @@ For history, decisions and documentation, the router can use a mapped local Grap
 ## Cost and limits
 
 - The worker uses AGCTOR in-memory mailboxes. SQLite checkpoints each turn. A browser refresh does not cancel work. Concurrent runs with the same primary project are rejected.
-- A scan reads supported UTF-8 text files up to 256 KiB each, with a limit of 8,000 files or 24 million characters. The UI marks a partial index. The last workspace's content hashes and sparse vectors stay in memory. Refreshes reread content to detect edits and reuse unchanged vectors.
+- A scan reads supported UTF-8 text files up to 256 KiB each, with a limit of 8,000 files or 24 million characters. The UI marks a partial index. Up to eight recent projects share those same limits for cached hashes, symbols and sparse vectors. Refreshes verify file contents, reuse unchanged vectors and rebuild links. A scan retries once if a file changes during a read.
 - Retrieval scans each selected project separately. With multiple projects, filenames include the folder, such as `app/README.md` and `api/README.md`. Retrieval weights identifier parts and source terms by frequency and expands likely neighbors from unique declarations and imports. These links are estimates. For focused hybrid searches with coding embeddings enabled, one batch reranks up to 18 candidates by combining cosine and sparse ranks. An unavailable embedding model falls back to sparse ranking. Retrieval normally returns up to six excerpts, allowing one per project for larger selections.
-- Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. Plans can touch up to 12 supported source files. Existing files use unique literal replacements. Large edits may need a smaller task. Directory deletion and native renames are unsupported.
+- Hybrid retrieval caches embeddings for five minutes with a 4 MiB budget. It sends only missing inputs for the selected server and model. A rejected batch falls back to sparse ranking.
+- Chat uses structured JSON, a 16,384-token context setting and two correction attempts per invalid plan or file. A transient HTTP 429, 502, 503 or 504 may trigger one short retry within the original deadline. An interrupted stream cannot become a patch.
+- Plans can touch up to 12 supported source files. Existing files use unique literal replacements. In large files the Coder reads a window of up to 9,500 characters near a named symbol or retrieved excerpt. Large edits may need a smaller task. Directory deletion and native renames are unsupported.
 - Validation checks patch consistency and parses C#, JSON and selected XML files. Other formats receive text checks only. Successful syntax checks do not establish that a project builds.
 - Coding test execution requires an enabled sandbox and per-run approval. The default deadline is 120 seconds.

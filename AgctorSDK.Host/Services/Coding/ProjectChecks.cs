@@ -157,14 +157,23 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
                 (browser.Omitted > 0 ? $" · {browser.Omitted} more pages outside this check" : "");
         }
         // Bind the approval to the actual filtered inputs, argument boundaries and provider settings.
+        // Both views of unchanged files share the same immutable strings. Hash
+        // those bytes once per plan, never across approvals or disk rescans.
+        var hashes = new Dictionary<string, string>(ReferenceEqualityComparer.Instance);
+        string Digest(string source)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!hashes.TryGetValue(source, out var hash)) hashes[source] = hash = SourceFiles.Hash(source);
+            return hash;
+        }
         var fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
         {
-            policy, commands, files = files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
+            policy, commands, files = files.Select(pair => new { pair.Key, Hash = Digest(pair.Value) })
         }));
         if (baseline != null)
             fingerprint = SourceFiles.Hash(JsonSerializer.Serialize(new
             {
-                fingerprint, baseline.Commands, files = baseline.Files.Select(pair => new { pair.Key, Hash = SourceFiles.Hash(pair.Value) })
+                fingerprint, baseline.Commands, files = baseline.Files.Select(pair => new { pair.Key, Hash = Digest(pair.Value) })
             }));
         var approval = new SandboxApproval(agent, project, suite, description, fingerprint, provider.Name,
             policy.Settings.Image, policy.Revision, fileCount)

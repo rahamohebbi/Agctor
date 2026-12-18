@@ -162,7 +162,10 @@ async function capture() {
         }
         throw Error();
     }
-    async function exercise(box) {
+    async function exercise(boxes, prefix = '') {
+        const toggles = boxes.filter(b => b.toggle);
+        if (!target.fullscreen || toggles.length !== 1) return;
+        const box = toggles[0];
         const point = {x:box.x + box.width/2, y:box.y + box.height/2};
         if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
         const measure = () => evaluate('(' + fullscreenState.toString() + ')(' + point.x + ',' + point.y + ')');
@@ -173,12 +176,12 @@ async function capture() {
             await call('Input.dispatchMouseEvent', {...point,type,button:'left',clickCount:1});
         await sleep(450);
         const expanded = await measure();
-        await shot(target.route, 'fullscreen', expanded.full);
+        await shot(target.route, prefix + 'fullscreen', expanded.full);
         for (const type of ['keyDown','keyUp'])
             await call('Input.dispatchKeyEvent', {type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
         await sleep(450);
         const restored = await measure();
-        await shot(target.route, 'escape', expanded.full && !restored.full && restored.hit &&
+        await shot(target.route, prefix + 'escape', expanded.full && !restored.full && restored.hit &&
             start.rect.every((v,i) => Math.abs(v-restored.rect[i]) <= 3));
     }
     stage = 'render';
@@ -189,11 +192,11 @@ async function capture() {
     }
     // No selectors, JavaScript or action sequences from the model. Only exercise a
     // unique visible fullscreen control. Missing states are reported by the host.
-    const toggles = boxes.filter(b => b.toggle);
-    if (target.fullscreen && toggles.length === 1) await exercise(toggles[0]).catch(() => {});
+    await exercise(boxes).catch(() => {});
     if (target.responsive) {
         const mobile = target.width !== 390;
-        await open(target.route, mobile ? 390 : 1280, mobile ? 844 : 800, 'alternate').catch(() => {});
+        await open(target.route, mobile ? 390 : 1280, mobile ? 844 : 800, 'alternate')
+            .then(view => exercise(view, 'alternate-')).catch(() => {});
     }
     for (const route of target.extraRoutes.split(',').filter(Boolean))
         await open(route, target.width, target.height, 'page').catch(() => {});

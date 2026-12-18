@@ -48,3 +48,20 @@ document.addEventListener('keydown', function (e) {
         }
     }
 });
+
+// Auto-inject fullscreen button into any diagram toolbar on DOMContentLoaded
+// so the button appears even if the .cshtml template doesn't include it.
+document.addEventListener('DOMContentLoaded', function () {
+    var toolbar = document.querySelector('.mermaid-toolbar')
+        || document.querySelector('[id*="diagram"] .toolbar')
+        || document.querySelector('.diagram-header');
+    if (toolbar && !document.getElementById('btn-fullscreen')) {
+        var btn = document.createElement('button');
+        btn.id = 'btn-fullscreen';
+        btn.className = 'btn btn-sm btn-outline-secondary';
+        btn.textContent = '\u26F6 Fullscreen';
+        btn.title = 'Toggle fullscreen (Esc to exit)';
+        btn.addEventListener('click', toggleMermaidFullscreen);
+        toolbar.appendChild(btn);
+    }
+});

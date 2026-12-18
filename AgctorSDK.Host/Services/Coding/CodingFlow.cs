@@ -37,7 +37,8 @@ public sealed class CodingFlow(CodingWorkspace workspace, CodingRetrieval index,
                 var required = role is "Apply" or "Revert"
                     ? state.Changes.Select(change => state.Input.Target(change.Path)).ToArray()
                     : state.Input.ProjectNames;
-                if (selection != null && !selection.Includes(required))
+                if (selection != null && (!selection.Includes(required) ||
+                    role == "Git" && selection.Projects.FirstOrDefault() != state.Input.Project))
                     throw new InvalidOperationException("Projects changed. Reopen the chat before continuing.");
             }
             summary = await dispatch(member, new CodingWork(workspace, index, model, editor, sandbox, lease, state, root, ct));

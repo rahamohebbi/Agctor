@@ -335,3 +335,9 @@
 @keyframes cc-write { 0%,100% { stroke-dashoffset:1 } 16%,68% { stroke-dashoffset:0 } }
 @keyframes cc-sweep { to { transform:translateY(43px) } }
 @keyframes cc-route { to { stroke-dashoffset:-104 } }
+
+#cc-git { display:flex; align-items:center; gap:4px; flex-wrap:wrap; padding:0 0 9px; font-size:12px }
+#cc-git[hidden], #coding #cc-model[hidden], #coding #cc-self[hidden] { display:none }
+#cc-git strong { color:var(--accent); max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:4px }
+#cc-git button { border:0; background:var(--soft); color:var(--ink); padding:5px 8px; border-radius:7px }
+#cc-git button:hover, #cc-git button:focus-visible { background:var(--tint); color:var(--accent) }

@@ -9,7 +9,7 @@ using System.Security.Cryptography;
 namespace AgctorSDK.Host.Controllers;
 
 [ApiController, LocalDashboard, Route("api/coding"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients, CodingMemory memory) : ControllerBase
+public sealed class CodingController(CodingWorkspace workspace, OllamaServers servers, IHttpClientFactory clients, CodingMemory memory, IWebHostEnvironment environment) : ControllerBase
 {
     public sealed record Decision(long Revision, string QuestionId, string Choice, string? Text);
 
@@ -17,28 +17,40 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     public sealed record RetryRequest(long Revision, string? Goal = null);
 
     [HttpGet]
-    public async Task<IActionResult> Home(CancellationToken ct)
+    public IActionResult Home(CancellationToken ct)
     {
-        var runs = await workspace.Store.ListAsync("coding", ct);
-        var visible = runs.Select(r => (Run: r, State: CodingState.Read(r)))
-            .Where(x => x.Run.WorkspaceId == CodingFlow.Key(Path.Combine(workspace.Root, x.State.Input.Project))).ToArray();
-        var selections = workspace.Selections.Read(visible.Select(x => x.State.ThreadId ?? x.Run.Id));
+        var visible = workspace.Store.ListCodingTurns(ct)
+            .Select(r => (Run: r, Input: JsonSerializer.Deserialize<CodingRequest>(r.InputJson, JsonSerializerOptions.Web)!))
+            .Where(x => InWorkspace(x.Run.WorkspaceId, x.Input.Project)).ToArray();
+        var selections = workspace.Selections.Read(visible.Select(x => x.Run.ThreadId));
         var projects = workspace.Projects().ToArray();
+        var hostRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(environment.ContentRootPath));
+        var selfProject = projects.FirstOrDefault(name =>
+            Path.Combine(workspace.Project(name), "AgctorSDK.Host").Equals(hostRoot,
+                OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) &&
+            System.IO.File.Exists(Path.Combine(hostRoot, "AgctorSDK.Host.csproj")));
         return Ok(new
         {
-            workspace.Root, projects, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
+            workspace.Root, projects, selfProject, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
             team = CodingTeam.Members.Select(m => new { m.Name, m.Purpose, m.Phases }),
             stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = CodingMemory.Limit,
             historyLookback = CodingMemory.Lookback, historyBudget = CodingMemory.TokenBudget,
             runs = visible.Select(x =>
             {
-                var threadId = x.State.ThreadId ?? x.Run.Id;
-                var selection = selections.GetValueOrDefault(threadId) ?? ChatProjects.From(x.State.Input);
+                var threadId = x.Run.ThreadId;
+                var selection = selections.GetValueOrDefault(threadId) ?? ChatProjects.From(x.Input);
                 if (selection.Create && projects.Contains(selection.Projects[0])) selection = selection with { Create = false };
-                return new { x.Run.Id, x.Run.Status, x.Run.CreatedAt, x.State.Input, threadId, selection };
+                return new { x.Run.Id, x.Run.Status, x.Run.CreatedAt, x.Input, threadId, selection };
             })
         });
     }
+
+    private bool InWorkspace(string key, string project) => SourceFiles.Allowed(project) &&
+        key == CodingFlow.Key(Path.Combine(workspace.Root, project));
+
+    private bool InWorkspace(AgentRun run) => run.Workflow == "coding" &&
+        run.State.TryGetProperty("input", out var input) && input.TryGetProperty("project", out var project) &&
+        project.GetString() is { } name && InWorkspace(run.WorkspaceId, name);
 
     [HttpPost("runs/{id}/projects")]
     public async Task<IActionResult> SetProjects(string id, ChatProjects selection, CancellationToken ct)
@@ -95,6 +107,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         var selection = workspace.Selections.Read([thread]).GetValueOrDefault(thread);
         if (selection != null && !selection.Includes(input.ProjectNames))
             return Conflict(new { error = "Reattach the original projects before retrying this message." });
+        if (selection != null && input.Mode == "git" && selection.Projects.FirstOrDefault() != input.Project)
+            return Conflict(new { error = "The primary project has changed. Start a new Git request." });
         // Only the text is editable. Never silently send existing images to a different server.
         return await Queue(input with
         {
@@ -106,18 +120,29 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     private async Task<IActionResult> Queue(CodingRequest input, CancellationToken ct, AgentRun? retry = null, int photoCount = 0)
     {
         var path = workspace.Project(input.Project);
-        var settings = servers.Read();
-        var server = settings.Find(input.ServerId ?? settings.EffectiveCoding.ServerId);
-        if (input.Model == null && server.Id != settings.EffectiveCoding.ServerId)
-            return BadRequest(new { error = "Select a model on the chosen server." });
-        input = input with { ServerId = server.Id, Model = input.Model ?? settings.EffectiveCoding.Model };
-        OllamaServers.ValidateChoice(new(server.Id, input.Model));
         if (!Guid.TryParse(input.RequestId, out _) || string.IsNullOrWhiteSpace(input.Goal) || input.Goal.Length > 4000)
             return BadRequest(new { error = "Provide a project, model, request ID and task up to 4,000 characters." });
         if (input.ProjectNames.FirstOrDefault() != input.Project || input.Multi && input.Mode == null)
             return BadRequest(new { error = "Choose a primary project and a chat mode." });
         workspace.ValidateProjects(ChatProjects.From(input));
-        if (input.Mode is not (null or "auto" or "ask" or "edit" or "review" or "draft" or "test" or "unit" or "integration"))
+        var git = input.Mode == "git" || input.Mode == "auto" && input.Images is not { Length: > 0 } &&
+            photoCount == 0 && RepositoryRequest.Parse(input.Goal, false) != null;
+        OllamaServer? server = null;
+        if (git)
+        {
+            if (input.Create) return BadRequest(new { error = "Create the project first, then use Git." });
+            input = input with { Mode = "git", Model = null, ServerId = null };
+        }
+        else
+        {
+            var settings = servers.Read();
+            server = settings.Find(input.ServerId ?? settings.EffectiveCoding.ServerId);
+            if (input.Model == null && server.Id != settings.EffectiveCoding.ServerId)
+                return BadRequest(new { error = "Select a model on the chosen server." });
+            input = input with { ServerId = server.Id, Model = input.Model ?? settings.EffectiveCoding.Model };
+            OllamaServers.ValidateChoice(new(server.Id, input.Model));
+        }
+        if (input.Mode is not (null or "git" or "auto" or "ask" or "edit" or "review" or "draft" or "test" or "unit" or "integration"))
             return BadRequest(new { error = "Unknown coding mode." });
         if (input.Mode == "draft" && (input.ParentId == null || input.Multi))
             return BadRequest(new { error = "Test a draft immediately after a single-project proposal." });
@@ -129,8 +154,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             if (input.Mode is not ("auto" or "ask" or "edit" or "review"))
                 return BadRequest(new { error = "Use Auto, Ask only, Edit or Review for a photo message." });
             if (retry == null) CodingPhotos.Validate(photos);
-            var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server, input.Model, ct);
-            if (PhotoWarning(supported, input.Model) is { } warning)
+            var supported = await ModelCapabilitiesService.CheckVisionAsync(clients, server!, input.Model!, ct);
+            if (PhotoWarning(supported, input.Model!) is { } warning)
                 return BadRequest(new { error = warning });
         }
         var id = retry?.Id ?? Guid.NewGuid().ToString("N");
@@ -153,7 +178,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
                 if (!ChatProjects.From(input).Includes(last.Input.ProjectNames)) continue;
                 history.Add((previous.Id, HistoryTurn(previous, last, history.Count == 0)));
             }
-            await memory.RecallAsync(state, history, ct);
+            if (!git) await memory.RecallAsync(state, history, ct);
         }
         state.Suite = input.Mode switch
         {
@@ -168,7 +193,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             },
             _ => null
         };
-        var phase = photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "RouteRag" : "Verify";
+        var phase = git ? "Git" : photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "RouteRag" : "Verify";
         var snapshot = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
         if (retry != null)
         {
@@ -212,6 +237,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
 
     private static CodingTurn HistoryTurn(AgentRun previous, CodingState last, bool latest)
     {
+        // Repository output and arbitrary commit text must not enter an LLM prompt.
+        if (last.Input.Mode == "git") return new("Git request", "Git " + previous.Status + ".");
         var answer = last.Answer ?? previous.Summary;
         if (last.Visual is { } check && last.Disposition is "proposed" or "merged")
         {
@@ -338,7 +365,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     public async Task<IActionResult> Graph(string id, long after = 0, CancellationToken ct = default)
     {
         var run = await workspace.Store.GetAsync(id, ct);
-        if (run == null) return NotFound();
+        if (run == null || !InWorkspace(run)) return NotFound();
         var graph = await workspace.Store.GraphAsync(id, ct);
         var events = await workspace.Store.EventsAsync(id, after, ct);
         // Old conversations keep their original audit records and appear under the current coding role.
@@ -388,13 +415,14 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     [HttpGet("runs/{id}")]
     public async Task<IActionResult> Get(string id, CancellationToken ct, [FromQuery] bool compact = false, [FromQuery] long? revision = null)
     {
-        var run = await workspace.Store.GetAsync(id, ct);
-        if (run == null) return NotFound();
-        if (compact)
+        if (compact && revision is >= 0 && workspace.Store.PollCodingTurn(id, revision.Value, ct) is { } poll)
         {
-            if (run.Revision == revision && !run.IsTerminal) return Ok(new { run.Revision, run.ActiveCalls });
-            return Ok(new { run = Message(run) });
+            if (!InWorkspace(poll.WorkspaceId, poll.Project)) return NotFound();
+            return Ok(new { revision, activeCalls = poll.Calls });
         }
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || !InWorkspace(run)) return NotFound();
+        if (compact) return Ok(new { run = Message(run) });
         var events = await workspace.Store.EventsAsync(id, 0, ct);
         return Ok(new { run, events });
     }
@@ -404,6 +432,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     {
         if (string.IsNullOrWhiteSpace(decision.Choice) || decision.Choice == "revise" && string.IsNullOrWhiteSpace(decision.Text))
             return BadRequest(new { error = "Enter revision instructions." });
+        var run = await workspace.Store.GetAsync(id, ct);
+        if (run == null || !InWorkspace(run)) return NotFound();
         await workspace.Store.ReplyAsync(id, decision.Revision, new(decision.QuestionId, decision.Choice, decision.Text), ct);
         workspace.Wake();
         return Ok(new { id });
@@ -413,7 +443,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     public async Task<IActionResult> Cancel(string id, CancellationToken ct)
     {
         var run = await workspace.Store.GetAsync(id, ct);
-        if (run?.Phase is "Apply" or "Revert") return Conflict(new { error = "A file operation cannot be stopped." });
+        if (run == null || !InWorkspace(run)) return NotFound();
         await workspace.Store.CancelAsync(id, ct);
         return Ok(new { id });
     }

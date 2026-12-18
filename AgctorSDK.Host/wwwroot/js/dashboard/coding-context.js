@@ -64,9 +64,9 @@ window.createCodingContext = function ({ el, goal, mode, getHome, getProjects, p
                 (data.relevant ? ' · ' + data.relevant + ' by relevance' : '') : '';
         }
         if (part('map')) part('map').hidden = !turns.size || !window.createCodingMemory;
-        const tests = ['test', 'unit', 'integration', 'draft'].includes(mode.value);
+        const tests = ['test', 'unit', 'integration', 'draft', 'git'].includes(mode.value);
         part('estimate').textContent = tests ? 'No model call' : (next ? '≈' : '') + fmt(next) + ' tokens';
-        part('history').textContent = tests ? 'Test commands require sandbox approval.' :
+        part('history').textContent = mode.value === 'git' ? 'Git uses only the primary project. Changes require approval.' : tests ? 'Test commands require sandbox approval.' :
             (count < eligible.length ? 'Up to ' + count + ' of ' + eligible.length + ' eligible turns' :
                 count + (count === 1 ? ' earlier turn' : ' earlier turns')) +
             (draft ? ' + draft' : '') + (photoCount() ? ' · Images excluded' : '');

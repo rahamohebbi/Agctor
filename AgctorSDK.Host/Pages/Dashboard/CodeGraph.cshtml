@@ -105,6 +105,13 @@
         max-width: 100%;
         max-height: 100vh;
     }
+
+    .mermaid-fullscreen .mermaid-toolbar {
+        position: fixed;
+        top: 0.5rem;
+        right: 0.5rem;
+        z-index: 10000;
+    }
 </style>
 
 @section Scripts {
@@ -121,4 +128,5 @@
 <script src="~/js/dashboard/coding.js" asp-append-version="true"></script>
 @* Page orchestration lives in wwwroot/js/dashboard/codegraph-page.js (PRD-007 Phase 4). *@
 <script src="~/js/dashboard/codegraph-page.js" asp-append-version="true"></script>
+<script src="~/js/dashboard/code-graph.js" asp-append-version="true"></script>
 }

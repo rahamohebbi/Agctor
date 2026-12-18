@@ -1,8 +1,14 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace AgctorSDK.CodeGraph.Workspace;
+
+internal sealed class SourceChangedException : IOException
+{
+    public SourceChangedException() : base("Source is still changing. Retry after saving the files.") { }
+}
 
 /// <summary>The scanner, prompt reader and edit tool share the same path and text policy.</summary>
 public static class SourceFiles
@@ -28,7 +34,7 @@ public static class SourceFiles
 
     public static bool Source(string name) => Allowed(name) &&
         (Extensions.Contains(Path.GetExtension(name)) || name is "Dockerfile" or "Makefile" or "go.mod") &&
-        !Regex.IsMatch(name, @"(secret|credential|private[-_]?key|\.min\.|\.g\.cs$|\.user\.|^appsettings\.(local|production))", RegexOptions.IgnoreCase);
+        !Regex.IsMatch(name, @"(secret|credential|private[-_]?key|\.local\.(json|ya?ml|xml|toml)$|(?:^|[._-])(?:tokens?|passwords?|api[-_]?key)\.(?:txt|json|ya?ml|toml)$|\.min\.|\.g\.cs$|\.user\.|^appsettings\.(local|production))", RegexOptions.IgnoreCase);
 
     public static bool Linked(string path) => new FileInfo(path).LinkTarget != null ||
         ((File.Exists(path) || Directory.Exists(path)) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint));
@@ -71,14 +77,29 @@ public static class SourceFiles
         }
     }
 
-    public static string Read(string path)
+    private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+    public static string Read(string path) => ReadFile(path, false, null).Text!;
+
+    internal static (string Hash, string? Text) ReadIndexed(string path, string? knownHash) =>
+        ReadFile(path, true, knownHash);
+
+    private static (string Hash, string? Text) ReadFile(string path, bool indexed, string? knownHash)
     {
         using var file = File.OpenRead(path);
-        if (file.Length > MaxBytes) throw new InvalidDataException("File exceeds the source size limit.");
-        var data = new byte[(int)file.Length];
-        file.ReadExactly(data);
-        if (data.Contains((byte)0)) throw new InvalidDataException("Binary file.");
-        return new UTF8Encoding(false, true).GetString(data);
+        var size = file.Length;
+        if (size > MaxBytes) throw new InvalidDataException("File exceeds the source size limit.");
+        var buffer = ArrayPool<byte>.Shared.Rent((int)size);
+        try
+        {
+            var bytes = buffer.AsSpan(0, (int)size);
+            try { file.ReadExactly(bytes); }
+            catch (EndOfStreamException) { throw new SourceChangedException(); }
+            if (file.Length != size) throw new SourceChangedException();
+            if (bytes.Contains((byte)0)) throw new InvalidDataException("Binary file.");
+            var hash = indexed ? Convert.ToHexString(SHA256.HashData(bytes)) : "";
+            return (hash, hash == knownHash ? null : Utf8.GetString(bytes));
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
     public static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

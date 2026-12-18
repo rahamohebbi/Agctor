@@ -4,6 +4,7 @@
     const form = el('form');
     const live = el('live'), work = live.closest('.cc-work');
     const phases = {
+        Git: ['Repository', 'Checking the primary Git repository'],
         Vision: ['Vision', 'Reading attached images'],
         VisualCheck: ['Visual QA', 'Preparing the visual check'],
         BrowserCapture: ['Browser Agent', 'Capturing approved sandbox views'],
@@ -273,11 +274,31 @@
         b.onclick = click;
         return b;
     }
+    const initialPlaceholder = goal.placeholder;
+    function gitControls() {
+        const git = mode.value === 'git';
+        el('git').hidden = !git;
+        el('git-target').textContent = chosen() || 'Choose a project';
+        goal.placeholder = git ? 'Describe a Git action or choose a shortcut…' : initialPlaceholder;
+        el('model').hidden = git;
+    }
+    mode.addEventListener('change', gitControls);
+    function gitPrompt(text) {
+        if (goal.value.trim() && !Array.from(el('git').querySelectorAll('[data-git]')).some(b => b.dataset.git === goal.value))
+            return error('Finish your draft before choosing a Git shortcut.');
+        if (photos?.count) return error('Remove photos before using Git.');
+        prompt(text, 'git');
+    }
+    el('git').querySelectorAll('[data-git]').forEach(b => b.onclick = () => gitPrompt(b.dataset.git));
+    el('self').onclick = () => saveProjects({ projects: [home.selfProject], create: false });
     function controls() {
         const editor = el('messages').querySelector('.cc-edit-message');
         const locked = busy || !!watching || !!editor;
+        gitControls();
+        el('self').hidden = !home?.selfProject || !!chosen();
+        el('self').disabled = locked;
         el('send').disabled = locked || !home || photos?.ready() === false;
-        el('stop').hidden = !watching || ['Apply', 'Revert'].includes(watching.phase);
+        el('stop').hidden = !watching || ['Apply', 'Revert', 'Git'].includes(watching.phase);
         el('stop').disabled = busy;
         el('graph').disabled = !head && !home?.team?.length;
         if (memory) memory.disabled = !head;
@@ -289,6 +310,10 @@
         for (const b of el('messages').querySelectorAll('.cc-message-tools button')) b.disabled = locked;
         if (editor) for (const field of editor.elements) field.disabled = busy;
         el('new').disabled = busy || !home;
+        for (const b of el('messages').querySelectorAll('[data-publish]')) {
+            b.hidden = b.dataset.publish !== head;
+            b.disabled = locked;
+        }
         for (const b of el('messages').querySelectorAll('[data-test-draft]')) {
             b.hidden = b.dataset.testDraft !== head;
             b.disabled = locked;
@@ -598,7 +623,7 @@
         item.id = 'cc-turn-' + run.id;
         item.dataset.revision = run.revision;
         const header = make('div', '', 'cc-byline');
-        header.append(make('strong', 'AGCTOR'), make('span', [s.input.model, s.server?.name].filter(Boolean).join(' · '), 'cc-model-name'),
+        header.append(make('strong', 'AGCTOR'), make('span', s.input.mode === 'git' ? 'Repository · Git' : [s.input.model, s.server?.name].filter(Boolean).join(' · '), 'cc-model-name'),
             button('Graph', () => openGraph(run.id)));
         const user = make('div', s.input.goal, 'cc-user');
         if (s.photoCount && photos) user.append(photos.history(run.id, s.photoCount));
@@ -606,7 +631,7 @@
         row.append(user);
         if (run.isTerminal && !s.applied && s.disposition !== 'merged') messageTools(run, row);
         item.append(row, header);
-        const scope = s.input.projects || [s.input.project];
+        const scope = s.input.mode === 'git' ? [s.input.project] : s.input.projects || [s.input.project];
         const info = make('span', scope.join(' · '), 'cc-turn-projects');
         info.title = 'Projects for this message: ' + scope.join(', ');
         header.insertBefore(info, header.lastChild);
@@ -708,7 +733,7 @@
             for (const [i, c] of run.question.choices.entries()) {
                 decide(c.label, 'reply', { questionId: run.question.id, choice: c.id }, !i);
             }
-            if (run.question.kind !== 'visual') decide('Cancel', 'cancel', {});
+            if (!['visual', 'git'].includes(run.question.kind)) decide('Cancel', 'cancel', {});
         }
         const editable = run.status === 'completed' ||
             (run.isTerminal && ['VisualCheck', 'VisualReview', 'BrowserCapture', 'VisualInspect'].includes(run.phase));
@@ -733,6 +758,14 @@
             decide('Ignore', 'changes', { choice: 'ignore' });
         }
         if (editable && s.disposition === 'merged') {
+            if (run.id === head && scope.length === 1 && chosen() === s.input.project) {
+                const publish = button('Commit & push', () => {
+                    if (run.id !== head || chosen() !== s.input.project) return error('Open the latest turn for this project.');
+                    gitPrompt('commit and push everything');
+                });
+                publish.dataset.publish = run.id;
+                actions.append(publish);
+            }
             decide('Revert', 'changes', { choice: 'revert' });
             visual();
             if (run.id === head) actions.append(button('Run unit tests', () => prompt('Run the unit tests.', 'unit')),
@@ -787,7 +820,7 @@
                 saveProjects({ projects: [name, ...projects.filter(p => p !== name)], create: false });
             });
             label.className = 'cc-project-label';
-            label.title = index ? 'Set ' + name + ' as the test target' : name + ' · Test target';
+            label.title = index ? 'Set ' + name + ' as the primary project for Git and tests' : name + ' · Primary project for Git and tests';
             label.setAttribute('aria-pressed', String(index === 0));
             const remove = button('×', () => saveProjects({
                 projects: projects.filter(p => p !== name), create: create && index !== 0
@@ -797,7 +830,7 @@
             remove.setAttribute('aria-label', remove.title);
             chip.append(label);
             if (missing || isNew || (index === 0 && projects.length > 1)) {
-                chip.append(make('small', missing ? 'Missing' : isNew ? 'New' : 'Tests'));
+                chip.append(make('small', missing ? 'Missing' : isNew ? 'New' : 'Git & tests'));
             }
             chip.append(remove);
             projectList.append(chip);
@@ -1003,6 +1036,7 @@
     }
     function prompt(text, type = 'auto') {
         mode.value = type;
+        gitControls();
         photos?.refresh();
         goal.value = text;
         contextMeter?.refresh();
@@ -1024,7 +1058,7 @@
         } else saveProjects({ ...selection, projects: [...selection.projects, name] });
     };
     el('idle').querySelectorAll('[data-prompt]').forEach(b => b.onclick = () =>
-        prompt(b.dataset.prompt, b.dataset.prompt.startsWith('Run') ? 'unit' : 'ask'));
+        b.dataset.prompt === 'git status' ? gitPrompt(b.dataset.prompt) : prompt(b.dataset.prompt, b.dataset.prompt.startsWith('Run') ? 'unit' : 'ask'));
     goal.oninput = () => {
         goal.style.height = 'auto';
         goal.style.height = Math.min(180, goal.scrollHeight) + 'px';
@@ -1040,7 +1074,7 @@
         if (busy || watching || el('messages').querySelector('.cc-edit-message') || (!goal.value.trim() && !photos?.count)) return;
         if (photos && !photos.ready()) { photos.refresh(); return; }
         const model = window.ollamaPicker.selection();
-        if (!model) { picker.showModal(); return; }
+        if (!model && mode.value !== 'git' && !(mode.value === 'auto' && /^\/?git\b/i.test(goal.value.trim()))) { picker.showModal(); return; }
         if (!newFolder.hidden && !await addFolder()) return;
         const name = chosen();
         if (!name) { project.focus(); return error('Add a project to this chat before sending.'); }

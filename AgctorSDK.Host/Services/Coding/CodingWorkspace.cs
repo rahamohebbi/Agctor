@@ -69,6 +69,7 @@ public sealed class CodingState(CodingRequest input)
     public Sandboxes.SandboxApproval? Sandbox { get; set; }
     public string? Test { get; set; }
     public string? Output { get; set; }
+    public string? GitFingerprint { get; set; }
     public static CodingState Read(AgentRun run) => run.State.Deserialize<CodingState>(JsonSerializerOptions.Web)!;
 }
 
@@ -218,22 +219,21 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                 throw new ArgumentException("Each search must match exactly once. Copy a unique block from the source.");
             replacements.Add((pos, search.Length, edit.Replace.ReplaceLineEndings(newline)));
         }
-        var result = original;
-        int boundary = original.Length;
-        foreach (var (pos, length, value) in replacements.OrderByDescending(e => e.Start))
+        var builder = new StringBuilder(original.Length);
+        int cursor = 0;
+        var ranges = new List<UndoRange>(replacements.Count);
+        foreach (var (pos, length, value) in replacements.OrderBy(e => e.Start))
         {
-            if (pos + length > boundary) throw new ArgumentException("Search blocks overlap.");
-            result = result.Remove(pos, length).Insert(pos, value);
-            boundary = pos;
+            if (pos < cursor) throw new ArgumentException("Search blocks overlap.");
+            builder.Append(original, cursor, pos - cursor);
+            ranges.Add(new(builder.Length, value.Length, original.Substring(pos, length)));
+            builder.Append(value);
+            cursor = pos + length;
         }
+        builder.Append(original, cursor, original.Length - cursor);
+        var result = builder.ToString();
         if (original == result || string.IsNullOrWhiteSpace(result)) throw new ArgumentException("The patch is empty.");
-        int offset = 0;
-        undo = replacements.OrderBy(e => e.Start).Select(e =>
-        {
-            var range = new UndoRange(e.Start + offset, e.Value.Length, original.Substring(e.Start, e.Length));
-            offset += e.Value.Length - e.Length;
-            return range;
-        }).ToArray();
+        undo = ranges.ToArray();
         return result;
     }
 
@@ -252,7 +252,12 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                 using (JsonDocument.Parse(clean, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip })) { }
                 return "JSON syntax";
             case ".csproj": case ".xml": case ".slnx":
-                System.Xml.Linq.XDocument.Parse(clean);
+                using (var xml = System.Xml.XmlReader.Create(new StringReader(clean), new System.Xml.XmlReaderSettings
+                {
+                    DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null,
+                    MaxCharactersInDocument = SourceFiles.MaxBytes
+                }))
+                    while (xml.Read()) { }
                 return "XML syntax";
             default: return "Text and patch checks only";
         }
@@ -263,15 +268,17 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     {
         var primary = root;
         if (state.Input.Multi) root = Path.GetDirectoryName(root)!;
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var batch = state.Changes.Select(change =>
         {
+            if (!paths.Add(change.Path.Normalize())) throw new IOException("A file occurs twice in this change set.");
             var target = state.Input.Target(change.Path);
             if (state.Input.Multi && target != state.Input.Project && !Directory.Exists(Path.Combine(root, target)))
                 throw new IOException($"Project '{target}' was removed.");
             var before = Original(root, change.Path);
             if (change.Delete)
             {
-                if (change.Hash == null || change.ResultHash != null || change.Edits.Length != 1 ||
+                if (change.Hash == null || change.ResultHash != null || change.Edits is not [{ Replace: "" }] ||
                     SourceFiles.Hash(change.Edits[0].Search) != change.Hash)
                     throw new IOException("Invalid deletion snapshot.");
                 if (revert && before != null)
@@ -296,10 +303,14 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             }
             if ((before == null ? null : SourceFiles.Hash(before)) != change.Hash)
                 throw new IOException($"{change.Path} changed since review. Start a fresh run.");
-            return (change.Path, Before: before, After: (string?)Render(before, change.Edits), change.Mode);
+            var after = Render(before, change.Edits, out var undo);
+            if (SourceFiles.Hash(after) != change.ResultHash || change.Undo == null || !undo.SequenceEqual(change.Undo))
+                throw new IOException($"The reviewed content or rollback data for {change.Path} no longer matches.");
+            return (change.Path, Before: before, After: (string?)after, change.Mode);
         }).ToArray();
         if (!revert && state.Input.Create && Directory.Exists(primary)) throw new IOException("Project already exists.");
         if (!state.Input.Create && !Directory.Exists(primary)) throw new IOException("Project was removed.");
+        var created = new Stack<string>();
         var written = new Stack<(string Path, string? Before, string? After, UnixFileMode? Mode)>();
         try
         {
@@ -310,10 +321,24 @@ public sealed class CodingWorkspace(IConfiguration configuration)
                 writtenFile?.Invoke(item.Path);
             }
         }
-        catch
+        catch (Exception failure)
         {
+            // An external editor may have changed one already-written file. Preserve
+            // it and still compensate every other safe file in the batch.
+            var conflicts = new List<string>();
             while (written.TryPop(out var item))
-                Write(item.Path, item.After, item.Before, item.Mode);
+            {
+                try { Write(item.Path, item.After, item.Before, item.Mode); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                { conflicts.Add(item.Path); }
+            }
+            while (created.TryPop(out var directory))
+            {
+                try { if (!SourceFiles.Linked(directory)) Directory.Delete(directory, recursive: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            if (conflicts.Count != 0)
+                throw new IOException("Rollback incomplete. Review these files before retrying. " + string.Join(", ", conflicts), failure);
             throw;
         }
 
@@ -322,16 +347,32 @@ public sealed class CodingWorkspace(IConfiguration configuration)
             var path = SourceFiles.Resolve(root, relative);
             if (Original(root, relative) != expected) throw new IOException($"Concurrent change to {relative}.");
             if (value == null) { File.Delete(path); return; }
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var parent = Path.GetDirectoryName(path)!;
+            if (!Directory.Exists(parent))
+            {
+                var missing = new Stack<string>();
+                for (var dir = parent; dir != null && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
+                    missing.Push(dir);
+                Directory.CreateDirectory(parent);
+                foreach (var dir in missing) created.Push(dir);
+            }
+            path = SourceFiles.Resolve(root, relative);
+            var temp = Path.Combine(parent, "." + Guid.NewGuid().ToString("N") + ".tmp");
+            var owned = false;
             try
             {
-                File.WriteAllText(temp, value);
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    owned = true;
+                    file.Write(Encoding.UTF8.GetBytes(value));
+                }
                 if (expected != null && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
                 if (mode != null && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, mode.Value);
+                if (Original(root, relative) != expected) throw new IOException($"Concurrent change to {relative}.");
                 File.Move(temp, path, expected != null);
+                owned = false;
             }
-            finally { File.Delete(temp); }
+            finally { if (owned) File.Delete(temp); }
         }
     }
 }

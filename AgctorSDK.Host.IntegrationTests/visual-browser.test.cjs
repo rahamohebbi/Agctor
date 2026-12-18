@@ -61,8 +61,10 @@ async function run(scenario) {
 test('records genuine click, Escape, alternate viewport and extra route separately', async () => {
     const {code,clicks,frames} = await run('ok');
     assert.equal(code,0);
-    assert.equal(clicks,1);
-    assert.deepEqual(frames.map(f=>f.step),['page','fullscreen','escape','alternate','page']);
+    assert.equal(clicks,2);
+    assert.deepEqual(frames.map(f=>f.step),['page','fullscreen','escape','alternate','alternate-fullscreen','alternate-escape','page']);
+    assert.equal(frames[4].success,true);
+    assert.equal(frames[5].success,true);
     assert.equal(frames[0].boxes[0].toggle,true);
     assert.equal(frames[1].success,true);
     assert.equal(frames[2].success,true);

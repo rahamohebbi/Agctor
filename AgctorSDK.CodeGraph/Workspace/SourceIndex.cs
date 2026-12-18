@@ -6,14 +6,26 @@ namespace AgctorSDK.CodeGraph.Workspace;
 public sealed record SourceHit(string Path, int Line, string Hash, string Excerpt, string[] Related);
 public sealed record SourceContext(int Files, int Vectors, int Links, int Reused, bool Limited, SourceHit[] Hits, string? Ranking = null);
 
-/// <summary>One hot workspace. Reuse content-addressed sparse vectors, rebuild links on every
-/// refresh so deleted files and ambiguous symbol names never retain stale edges.</summary>
+/// <summary>Share a bounded cache across attached projects. Validate contents on every
+/// scan and rebuild links from the current set of files, including after deletions.</summary>
 public sealed class SourceIndex
 {
     private sealed record Chunk(int Start, int Length, int Line, Dictionary<int, int> Terms);
     private sealed record Document(string Hash, string[] Defines, string[] References, List<Chunk> Chunks);
-    private Dictionary<string, Document> _cache = new();
-    private string? _root;
+    private const int MaxFiles = 8000, MaxCharacters = 24_000_000;
+    private sealed record Workspace(string Root, int Characters, Dictionary<string, Document> Documents);
+    // Ordered most recently used first. No source text or user queries are retained.
+    private readonly List<Workspace> _recent = new();
+
+    private void Remember(string root, int length, Dictionary<string, Document> docs)
+    {
+        _recent.RemoveAll(item => item.Root == root);
+        _recent.Insert(0, new(root, length, docs));
+        while (_recent.Count > 8 || _recent.Sum(w => w.Characters) > MaxCharacters ||
+               _recent.Sum(w => w.Documents.Count) > MaxFiles)
+            _recent.RemoveAt(_recent.Count - 1);
+    }
+
     private readonly SemaphoreSlim _gate = new(1);
     private static readonly Regex Word = new(@"[a-zA-Z][a-zA-Z0-9_]{1,79}", RegexOptions.Compiled);
     private static readonly Regex Parts = new(@"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", RegexOptions.Compiled);
@@ -27,11 +39,12 @@ public sealed class SourceIndex
     private static Dictionary<int, int> Vector(string text)
     {
         var terms = new Dictionary<int, int>();
-        foreach (Match match in Word.Matches(text))
+        foreach (var match in Word.EnumerateMatches(text))
         {
-            Add(match.Value);
-            foreach (Match part in Parts.Matches(match.Value))
-                if (part.Length != match.Length) Add(part.Value);
+            var word = text.Substring(match.Index, match.Length);
+            Add(word);
+            foreach (var part in Parts.EnumerateMatches(word))
+                if (part.Length > 1 && part.Length != word.Length) Add(word.Substring(part.Index, part.Length));
         }
         return terms;
 
@@ -66,55 +79,79 @@ public sealed class SourceIndex
             .Distinct().Take(128).ToArray();
         var assets = Path.GetExtension(path) is ".html" or ".cshtml" or ".razor" or ".vue" or ".svelte"
             ? Asset.Matches(text).Take(128).Select(m => "asset:" + m.Groups[1].Value) : [];
-        var refs = Word.Matches(text).Select(m => m.Value).Where(t => t.Length > 2 && !Common.Contains(t))
-            .Take(8192).Distinct().Take(1024)
-            .Concat(Import.Matches(text).Take(128).Select(m => "file:" + m.Groups[1].Value)).Concat(assets).ToArray();
+        var identifiers = new HashSet<string>(StringComparer.Ordinal);
+        int scanned = 0;
+        foreach (var match in Word.EnumerateMatches(text))
+        {
+            if (match.Length <= 2) continue;
+            var term = text.Substring(match.Index, match.Length);
+            if (Common.Contains(term)) continue;
+            identifiers.Add(term);
+            if (++scanned >= 8192 || identifiers.Count == 1024) break;
+        }
+        var refs = identifiers.Concat(Import.Matches(text).Take(128).Select(m => "file:" + m.Groups[1].Value))
+            .Concat(assets).ToArray();
         return new(hash, names, refs, chunks);
     }
 
-    public async Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits = 6)
-        => await SearchAsync(root, query, ct, maxHits, false);
+    public Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits = 6)
+        => SearchAsync(root, query, ct, maxHits, false);
 
-    public async Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits, bool preferUi)
-    {
-        await _gate.WaitAsync(ct);
-        try { return Search(root, query, ct, Math.Clamp(maxHits, 1, 24), preferUi); }
-        finally { _gate.Release(); }
-    }
+    public Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits, bool preferUi)
+        => ScanAsync(root, query, ct, Math.Clamp(maxHits, 1, 24), preferUi);
 
     /// <summary>All allowed chunks for graph retrieval, within the same file and character limits as search.</summary>
-    public async Task<SourceContext> SnapshotAsync(string root, CancellationToken ct)
+    public Task<SourceContext> SnapshotAsync(string root, CancellationToken ct)
+        => ScanAsync(root, "", ct, 0, false);
+
+    private async Task<SourceContext> ScanAsync(string root, string query, CancellationToken ct, int limit, bool preferUi)
     {
         await _gate.WaitAsync(ct);
-        try { return Search(root, "", ct, 0); }
+        try
+        {
+            try { return Search(root, query, ct, limit, preferUi); }
+            catch (Exception ex) when (ex is SourceChangedException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                // An editor may have replaced a file between scanning and fetching its excerpt.
+                ct.ThrowIfCancellationRequested();
+                return Search(root, query, ct, limit, preferUi);
+            }
+        }
         finally { _gate.Release(); }
     }
 
     private SourceContext Search(string root, string query, CancellationToken ct, int maxHits, bool preferUi = false)
     {
         var snapshot = maxHits == 0 ? new Dictionary<string, string>() : null;
-        var docs = new Dictionary<string, Document>();
+        var previous = _recent.FirstOrDefault(w => w.Root == root)?.Documents;
+        var docs = new Dictionary<string, Document>(previous?.Count ?? 0, StringComparer.Ordinal);
         int reused = 0, length = 0, count = 0;
         bool limited = false;
         foreach (var path in SourceFiles.Enumerate(root, ct))
         {
-            string text;
-            try { text = SourceFiles.Read(SourceFiles.Resolve(root, path)); }
-            catch (Exception ex) when (ex is DecoderFallbackException or InvalidDataException) { continue; }
-            length += text.Length;
-            if (length > 24_000_000 || docs.Count >= 8000) { limited = true; break; }
-            if (snapshot != null) snapshot[path] = text;
-            var hash = SourceFiles.Hash(text);
-            if (root == _root && _cache.TryGetValue(path, out var old) && old.Hash == hash)
+            if (docs.Count >= MaxFiles) { limited = true; break; }
+            var old = previous?.GetValueOrDefault(path);
+            string? text;
+            string hash;
+            try
+            {
+                (hash, text) = SourceFiles.ReadIndexed(SourceFiles.Resolve(root, path), snapshot == null ? old?.Hash : null);
+            }
+            catch (Exception ex) when (ex is DecoderFallbackException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            { continue; }
+            var chars = text?.Length ?? old!.Chunks.Sum(c => c.Length);
+            if (length + chars > MaxCharacters) { limited = true; break; }
+            length += chars;
+            if (snapshot != null) snapshot[path] = text!;
+            if (old != null && old.Hash == hash)
             {
                 docs[path] = old;
                 reused++;
             }
-            else docs[path] = Analyze(path, hash, text);
+            else docs[path] = Analyze(path, hash, text!);
             count += docs[path].Chunks.Count;
         }
-        _root = root;
-        _cache = docs;
+        Remember(root, length, docs);
 
         // Only unique declarations/file stems can be inferred as targets. No quadratic file joins.
         var symbols = new Dictionary<string, string?>();
@@ -153,13 +190,17 @@ public sealed class SourceIndex
                 foreach (var term in terms)
                     if (chunk.Terms.ContainsKey(term)) frequencies[term]++;
         var weights = frequencies.ToDictionary(k => k.Key, k => Math.Log(1 + (count + 1.0) / (1 + k.Value)));
-        var ranked = new List<(string Path, Chunk Chunk, double Score)>();
+        var ranked = new List<(string Path, Chunk Chunk, double Score)>(Math.Min(count, docs.Count * 2));
         foreach (var (path, doc) in docs)
         {
             ct.ThrowIfCancellationRequested();
             var filename = Path.GetFileName(path);
             var boost = query.Contains(filename, StringComparison.OrdinalIgnoreCase) ? 20 :
                 filename is "AGENTS.md" or "README.md" or "package.json" || filename.EndsWith(".csproj") ? 0.2 : 0;
+            // The link bonus is constant per file. Only the two best chunks
+            // can ever survive the diversity cap, even after applying that bonus.
+            Chunk? first = null, second = null;
+            double best = -1, runnerUp = -1;
             foreach (var chunk in doc.Chunks)
             {
                 double score = boost;
@@ -173,18 +214,32 @@ public sealed class SourceIndex
                         score *= links[path].Count > 0 ? 1.65 : 1.35;
                     else if (path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) score *= .25;
                 }
-                ranked.Add((path, chunk, score));
+                if (score > best)
+                {
+                    (second, runnerUp) = (first, best);
+                    (first, best) = (chunk, score);
+                }
+                else if (score > runnerUp) (second, runnerUp) = (chunk, score);
             }
+            if (first != null) ranked.Add((path, first, best));
+            if (second != null) ranked.Add((path, second, runnerUp));
         }
         var seeds = ranked.OrderByDescending(x => x.Score).DistinctBy(x => x.Path).Take(3).ToArray();
         var near = seeds.Where(x => x.Score > 0).SelectMany(x => links[x.Path]).ToHashSet();
         var hits = new List<SourceHit>();
+        var verified = new Dictionary<string, string>();
         foreach (var (path, chunk, _) in ranked.OrderByDescending(x => x.Score + (near.Contains(x.Path) ? 1 : 0)))
         {
             if (hits.Count == maxHits) break;
-            if (hits.Count(h => h.Path == path) >= 2) continue;
-            var text = SourceFiles.Read(SourceFiles.Resolve(root, path));
-            if (SourceFiles.Hash(text) != docs[path].Hash) throw new IOException("Source changed during indexing. Retry.");
+            if (!verified.TryGetValue(path, out var text))
+            {
+                (string Hash, string? Text) current;
+                try { current = SourceFiles.ReadIndexed(SourceFiles.Resolve(root, path), null); }
+                catch (Exception e) when (e is InvalidDataException or DecoderFallbackException)
+                { throw new SourceChangedException(); }
+                if (current.Hash != docs[path].Hash) throw new SourceChangedException();
+                text = verified[path] = current.Text!;
+            }
             hits.Add(new(path, chunk.Line, docs[path].Hash, text.Substring(chunk.Start, chunk.Length),
                 links[path].Order(StringComparer.Ordinal).Take(5).ToArray()));
         }

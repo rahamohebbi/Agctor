@@ -251,6 +251,10 @@ public sealed class CodingFileAgentTests : IDisposable
         var id = await Start(confirm, "auto", intro);
         await model.Started.Task.WaitAsync(ct);
         var active = await Read(id);
+        var poll = await client.GetFromJsonAsync<JsonElement>($"/api/coding/runs/{id}?compact=true&revision={active.Revision}", ct);
+        Assert.Equal(active.Revision, poll.GetProperty("revision").GetInt64());
+        Assert.False(poll.TryGetProperty("run", out _));
+        Assert.Contains(poll.GetProperty("activeCalls").EnumerateArray(), call => call.GetProperty("to").GetString() == "Ollama");
         var path = $"/api/coding/runs/{id}/files?revision={active.Revision}";
         using var preview = await client.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, ct);
         preview.EnsureSuccessStatusCode();
@@ -345,6 +349,39 @@ public sealed class CodingFileAgentTests : IDisposable
         foreach (var invalid in new[] { "../escape.txt", "missing.txt", ".env", "bin/other.cs" })
             Assert.Throws<ArgumentException>(() => CodingWorkspace.ValidatePlan(_root,
                 new("Remove", [new(invalid, "remove", "delete")]), input));
+    }
+
+    [Fact]
+    public void Apply_validates_rollback_and_content_before_writing_any_file()
+    {
+        var state = new CodingState(new("project", false, "edit", "stub", "id"));
+        state.Changes.Add(new("a.txt", null, [new("", "alpha")], "text", SourceFiles.Hash("alpha"), []));
+        state.Changes.Add(new("b.txt", null, [new("", "bravo")], "text", SourceFiles.Hash("other"), []));
+        Assert.Throws<IOException>(() => CodingWorkspace.Apply(_root, state));
+        Assert.Empty(Directory.GetFiles(_root));
+        state.Changes[1] = state.Changes[1] with { ResultHash = SourceFiles.Hash("bravo"), Undo = [new(2, 0, "bad")] };
+        Assert.Throws<IOException>(() => CodingWorkspace.Apply(_root, state));
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public void Rollback_preserves_concurrent_edits_and_restores_every_other_file()
+    {
+        var state = new CodingState(new("project", false, "edit", "stub", "id"));
+        foreach (var name in new[] { "new/first.txt", "second.txt", "last.txt" })
+            state.Changes.Add(new(name, null, [new("", "agent")], "text", SourceFiles.Hash("agent"), []));
+        var second = Path.Combine(_root, "second.txt");
+        var last = Path.Combine(_root, "last.txt");
+        var error = Assert.Throws<IOException>(() => CodingWorkspace.Apply(_root, state, writtenFile: path =>
+        {
+            if (path != "second.txt") return;
+            File.WriteAllText(second, "external");
+            File.WriteAllText(last, "other");
+        }));
+        Assert.Contains("second.txt", error.Message);
+        Assert.Equal("external", File.ReadAllText(second));
+        Assert.Equal("other", File.ReadAllText(last));
+        Assert.False(Directory.Exists(Path.Combine(_root, "new")));
     }
 
     private sealed class Model : HttpMessageHandler

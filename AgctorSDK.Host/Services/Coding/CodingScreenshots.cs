@@ -34,16 +34,19 @@ internal sealed class CodingScreenshots(string database)
         if (result is not { Code: 0 }) return [];
         var frames = result.Frames ?? (result.Screenshot == null ? [] :
             new[] { new BrowserFrame(target.Route, "page", result.Screenshot, []) });
-        if (frames.Length > 9 || frames.Sum(f => (long)f.Jpeg.Length) > 6_000_000)
+        if (frames.Length > 11 || frames.Sum(f => (long)f.Jpeg.Length) > 6_000_000)
             throw new InvalidDataException("Oversized visual report.");
         var valid = new List<BrowserFrame>();
         foreach (var f in frames)
         {
+            var alternate = f.Step is "alternate" or "alternate-fullscreen" or "alternate-escape";
+            var interaction = f.Step is "fullscreen" or "escape" or "alternate-fullscreen" or "alternate-escape";
             if (!target.Routes.Contains(f.Route) || before && target.IsNew(f.Route) ||
                 valid.Any(old => old.Route == f.Route && old.Step == f.Step) ||
-                f.Step != "page" && (f.Route != target.Route || !(f.Step == "alternate" && target.Responsive ||
-                    !before && target.Fullscreen && f.Step is "fullscreen" or "escape"))) continue;
-            var size = f.Step == "alternate" ? target.Alternate() : target;
+                alternate && !target.Responsive ||
+                f.Step != "page" && (f.Route != target.Route || !(f.Step == "alternate" ||
+                    !before && target.Fullscreen && interaction))) continue;
+            var size = alternate ? target.Alternate() : target;
             try
             {
                 var jpeg = VisualBrowser.Sanitize(f.Jpeg, size);
@@ -54,7 +57,7 @@ internal sealed class CodingScreenshots(string database)
                     b.Key is { Length: <= 14 } && Regex.IsMatch(b.Key, @"\A[0-9a-f]{1,8}-[0-9]{1,3}\z") &&
                     (b.Hook == null || Regex.IsMatch(b.Hook, @"\A[A-Za-z][a-zA-Z0-9_-]{1,63}\z")))
                     .DistinctBy(b => b.Key).ToArray();
-                valid.Add(f with { Jpeg = jpeg, Boxes = boxes, Success = f.Step is "fullscreen" or "escape" ? f.Success : null });
+                valid.Add(f with { Jpeg = jpeg, Boxes = boxes, Success = interaction ? f.Success : null });
             }
             catch (Exception ex) when (ex is InvalidDataException or ImageFormatException or NotSupportedException)
             {
@@ -100,7 +103,7 @@ internal sealed class CodingScreenshots(string database)
         var gallery = after.OrderByDescending(f => f.Route == target.Route && f.Step == "page").Select(frame =>
         {
             var prior = before.FirstOrDefault(f => f.Route == frame.Route && f.Step == frame.Step);
-            var size = frame.Step == "alternate" ? target.Alternate() : target;
+            var size = frame.Step.StartsWith("alternate", StringComparison.Ordinal) ? target.Alternate() : target;
             return new VisualFrame(frame.Route, frame.Step, size.Width, size.Height, Insert(frame),
                 prior == null ? null : Insert(prior), target.IsNew(frame.Route), frame.Success);
         }).ToArray();

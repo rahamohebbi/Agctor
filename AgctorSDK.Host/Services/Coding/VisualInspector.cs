@@ -10,11 +10,21 @@ internal static class VisualInspector
     internal static VisualCheck Inspect(CodingScreenshots store, string run, VisualCheck check, CodingState state)
     {
         var target = check.Approval!.Browser!;
+        var toggles = new Dictionary<string, int>();
         var frames = check.Frames.Select(frame =>
         {
             var after = store.Evidence(run, frame.Capture);
             var before = frame.Before == null ? default : store.Evidence(run, frame.Before);
             var marks = Compare(state, after.Image!, after.Boxes, before.Image, before.Boxes ?? [], frame.NewPage);
+            if (target.Fullscreen && frame.Route == target.Route && frame.Step is "page" or "alternate")
+            {
+                var buttons = after.Boxes.Where(b => b.Toggle && b.Tag == "button").ToArray();
+                toggles[frame.Step] = buttons.Length;
+                // A saved change can already be present in the baseline. Locate the
+                // control without claiming it was added by the most recent patch.
+                if (buttons is [var button] && !marks.Any(m => m.Label == "Fullscreen button"))
+                    marks = [new("control", "Fullscreen button", button.X, button.Y, button.Width, button.Height), .. marks];
+            }
             return frame with { Marks = marks, Status = frame.Success switch
             {
                 true => "passed", false => "failed", _ => "captured"
@@ -29,13 +39,19 @@ internal static class VisualInspector
             tests.Add(new("Alternate viewport missing", "inconclusive"));
         if (target.Fullscreen)
         {
-            var toggle = store.Evidence(run, frames[0].Capture).Boxes.Count(b => b.Toggle && b.Tag == "button");
-            tests.Add(new("Identify fullscreen control", toggle == 1 ? "passed" : "inconclusive"));
+            CheckFullscreen(frames[0], "");
+            if (target.Responsive && frames.FirstOrDefault(f => f.Step == "alternate") is { } alternate)
+                CheckFullscreen(alternate, "alternate-");
+        }
+        void CheckFullscreen(VisualFrame view, string prefix)
+        {
+            var toggle = toggles[view.Step];
+            tests.Add(new("Identify fullscreen control", toggle == 1 ? "passed" : "inconclusive", view.Step));
             foreach (var step in new[] { "fullscreen", "escape" })
             {
-                var success = frames.FirstOrDefault(f => f.Step == step)?.Success;
+                var success = frames.FirstOrDefault(f => f.Step == prefix + step)?.Success;
                 tests.Add(new(step == "fullscreen" ? "Expand to fullscreen" : "Escape restores the page",
-                    success switch { false => "failed", true when toggle == 1 => "passed", _ => "inconclusive" }));
+                    success switch { false => "failed", true when toggle == 1 => "passed", _ => "inconclusive" }, view.Step));
             }
         }
         if (frames.Any(f => f.Marks!.Any(m => m.Kind == "issue")))

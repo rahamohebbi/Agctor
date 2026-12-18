@@ -4,11 +4,13 @@ window.codingInspector = function ({card, summary, run, make, button, api, refin
     const check = run.state.visual, frames = check.frames, tests = check.tests || [];
     const pages = frames.filter(f => f.step === 'page');
     const marks = f => f.marks || [];
-    const kind = {added:'Added', modified:'Modified', fix:'Fix area', removed:'Removed', issue:'Check overflow', region:'Selection'};
-    const title = f => ({page:f.route, alternate:f.width < 600 ? 'Mobile' : 'Desktop',
+    const kind = {control:'Detected', added:'Added', modified:'Modified', fix:'Fix area', removed:'Removed', issue:'Check overflow', region:'Selection'};
+    const device = f => f.width < 600 ? 'Mobile' : 'Desktop';
+    const title = f => ({page:f.route, alternate:device(f),
+        'alternate-fullscreen':device(f)+' · Click', 'alternate-escape':device(f)+' · Escape',
         fullscreen:'After click', escape:'After Escape'})[f.step];
     const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
-    const describe = f => f.status === 'passed' ? '✓ Passed' : f.status === 'failed' ? '× Failed' :
+    const describe = f => f.browserVerified ? '✓ Browser verified' : f.status === 'passed' ? '✓ Passed' : f.status === 'failed' ? '× Failed' :
         f.status === 'captured' ? 'Captured' : 'Needs review';
     const info = [plural(pages.length,'page'), plural(frames.length,'view')];
     if (pages.some(f => f.newPage)) info.push(pages.filter(f => f.newPage).length + ' new');
@@ -291,6 +293,7 @@ window.codingInspector = function ({card, summary, run, make, button, api, refin
             if (list.length) side.append(make('h3','Highlighted areas'),actions);
             if (selected) {
                 const explanation = {
+                    control:'The browser found this control in the current view. See the interaction checks below.',
                     added:'This element appears in the updated view.',
                     removed:'This element was visible in the original view only.',
                     modified:'This part of the screenshot changed.',
@@ -308,9 +311,13 @@ window.codingInspector = function ({card, summary, run, make, button, api, refin
             include.type = 'checkbox';
             share.append(include, 'Attach screenshot to message');
             side.append(edit, share);
-            if (tests.length) {
+            const view = frame.step.startsWith('alternate') ? 'alternate' : 'page';
+            const legacy = !tests.some(t => t.view) && check.approval.browser.fullscreen;
+            const scoped = tests.filter(t => !t.view ? !(view === 'alternate' && legacy) :
+                t.view === view && frame.route === frames[0].route);
+            if (scoped.length) {
                 side.append(make('h3','Browser checks'));
-                for (const test of tests) {
+                for (const test of scoped) {
                     const row = make('div','','vi-test');
                     row.append(make('span',test.name),badge(test));
                     side.append(row);
