@@ -95,6 +95,8 @@ public sealed class SceneStage3DState
     public string? LocationEntityId { get; set; }
     public int Attempt { get; set; } = 1;
     public int MaxAutoIterations { get; set; } = 3;
+    [JsonIgnore]
+    public int DisplayAttemptLimit => Math.Max(Attempt, MaxAutoIterations);
     public string? CurrentStageId { get; set; }
     public int CurrentRevision { get; set; }
     public string? CurrentGlbUrl { get; set; }

@@ -406,6 +406,63 @@ public sealed class SceneStage3DWorkflowTests : IDisposable
         Assert.Equal(15, shots[2].GetProperty("azimuthOffsetDeg").GetDouble());
     }
 
+    [Theory]
+    [InlineData("Six shots with continuous lighting.", true, false, true)]
+    [InlineData("A single continuous take.", true, false, false)]
+    [InlineData("No hard cuts.", true, false, false)]
+    [InlineData("Six shots.", false, false, false)]
+    [InlineData("Six shots.", true, true, false)]
+    public async Task FramingRepair_UsesBothFailedBoundaries_AndProtectsCameraIntent(
+        string prompt, bool middleVisible, bool edited, bool shouldRepair)
+    {
+        object Sample(string label, bool inFrame) =>
+            new { label, projections = new[] { new { entityId = "actor", inFrame } } };
+        object Trace(string shotId, bool opening, bool ending) =>
+            new { shotId, targetEntityId = "actor", samples = new[]
+                { Sample("opening", opening), Sample("middle", middleVisible), Sample("ending", ending) } };
+        var diagnostics = JsonSerializer.SerializeToElement(new
+        {
+            qualityScore = 40,
+            shots = new[] { Trace("s3", true, false), Trace("s5", false, true) },
+            issues = new[]
+            {
+                new { code = "target_out_of_frame", severity = "error", shotId = "s3", targetAgent = "Cinematographer" },
+                new { code = "angle_not_high", severity = "warning", shotId = "s4", targetAgent = "Cinematographer" },
+                new { code = "target_out_of_frame", severity = "error", shotId = "s5", targetAgent = "Cinematographer" }
+            }
+        });
+        var original = JsonSerializer.SerializeToElement(new
+        {
+            shots = Enumerable.Range(1, 6).Select(i => new {
+                id = $"s{i}", startSec = (i - 1) * 10, endSec = i * 10, targetEntityId = i == 4 ? "tower" : "actor",
+                movement = i == 5 ? "DollyIn" : "Follow", continuityIn = "Blend", cameraEdited = edited && i == 5
+            })
+        });
+        var state = new SceneStage3DState
+        {
+            Input = new("camera", prompt), Attempt = 4, DraftDocument = original, LatestDiagnostics = diagnostics
+        };
+        var critic = new OllamaStage3DVisionCritic(new QueuedOllamaHttpClientFactory(new Queue<string>()));
+        var report = await critic.EvaluateAsync(state, new("stage", 4, diagnostics, []), CancellationToken.None);
+        var framing = report.Findings!.Where(f => f.Code == "target_out_of_frame").ToArray();
+        Assert.Equal(new[] { "s3", "s5" }, framing.Select(f => f.ShotId));
+        Assert.Equal(shouldRepair, Stage3DTransitionRepair.TryApply(state));
+        var result = state.DraftDocument!.Value.GetProperty("shots");
+        for (int i = 0; i < 6; i++)
+        {
+            var expected = JsonNode.Parse(original.GetProperty("shots")[i].GetRawText())!;
+            if (shouldRepair && i is 3 or 4)
+            {
+                expected["explicitCutIn"] = true;
+                expected["continuityIn"] = "Cut";
+            }
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(result[i].GetRawText())));
+        }
+        state.LatestCritique = report with { Findings = framing };
+        Assert.Equal(4, state.DisplayAttemptLimit);
+        Assert.Contains("4 attempts", await critic.ExplainThreeAttemptFailureAsync(state, CancellationToken.None));
+    }
+
     [Fact]
     public async Task ThreeFailedAttempts_StopsWithoutLooping_ExplainsWhy_AndRestoresBestAttempt()
     {

@@ -1519,11 +1519,18 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         var rootHint = state.LatestCritique?.RootCauseExplanation;
 
         var fallbackExplanation = BuildConciseFallbackExplanation(state, best, lastIssues, rootHint);
+        if (state.LatestCritique?.Findings is { Count: > 0 } findings &&
+            findings.All(f => f.Code == "target_out_of_frame" && !string.IsNullOrWhiteSpace(f.ShotId)))
+        {
+            var shots = string.Join(", ", findings.Select(f => f.ShotId).Distinct());
+            return BuildConciseFallbackExplanation(state, best, lastIssues,
+                $"The camera lost its subject in {shots}. Try a wider view or a cut at the transition.");
+        }
 
         try
         {
             const string explainSystem = """
-                Summarize in 2 short, plain-English sentences WHY the 3D agents could not satisfy every constraint after 3 attempts,
+                Summarize in 2 short, plain-English sentences WHY the 3D agents could not satisfy every constraint after the supplied attempts,
                 and mention which attempt got closest so the creator can either accept it or guide the 3D Director.
                 Return JSON: { "explanation": string }.
                 """;
@@ -1563,7 +1570,7 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
         var bestNote = best != null
             ? $" Attempt #{best.Attempt} (rev {best.Revision}, score {best.Score}/100) got closest."
             : "";
-        return $"Paused after {state.MaxAutoIterations} auto-refinement attempts: {coreReason}{bestNote}";
+        return $"Paused after {state.Attempt} attempts. {coreReason}{bestNote}";
     }
 
     private static string NormalizeTargetAgent(string? raw)
@@ -1586,7 +1593,11 @@ public sealed class OllamaStage3DVisionCritic(IHttpClientFactory clients) : ISta
 
         void Add(Stage3DRepairFinding finding)
         {
-            if (string.IsNullOrWhiteSpace(finding.Code) || !seen.Add(finding.Code)) return;
+            if (string.IsNullOrWhiteSpace(finding.Code)) return;
+            // A generic model hint must not turn a precise telemetry repair into a global edit.
+            if (string.IsNullOrWhiteSpace(finding.ShotId) &&
+                merged.Any(f => string.Equals(f.Code, finding.Code, StringComparison.OrdinalIgnoreCase))) return;
+            if (!seen.Add($"{finding.Code}:{finding.ShotId}")) return;
             merged.Add(finding);
         }
 

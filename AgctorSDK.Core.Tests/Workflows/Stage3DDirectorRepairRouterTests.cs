@@ -102,7 +102,8 @@ public sealed class Stage3DDirectorRepairRouterTests
     [Fact]
     public void Plan_EscalatesWhenSelfHealSignatureRepeats()
     {
-        var sig = "pitch_too_steep";
+        var sig = Stage3DDirectorRepairRouter.Signature([Pitch()]);
+        Assert.NotEqual(sig, Stage3DDirectorRepairRouter.Signature([Pitch("s3")]));
         var plan = Stage3DDirectorRepairRouter.Plan(
             [Pitch()],
             SceneStage3DRoles.Cinematographer,

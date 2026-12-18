@@ -77,8 +77,8 @@ public sealed class SceneStage3DLoop(
                     state.GuidanceNote = AppendGuidance(state.GuidanceNote, intervention.Note);
 
                 var stageNote = state.CurrentStageId != null
-                    ? $"Paused at Attempt {state.Attempt}/{state.MaxAutoIterations} (Stage {state.CurrentStageId} rev {state.CurrentRevision}). "
-                    : $"Paused at Attempt {state.Attempt}/{state.MaxAutoIterations}. ";
+                    ? $"Paused at Attempt {state.Attempt}/{state.DisplayAttemptLimit} (Stage {state.CurrentStageId} rev {state.CurrentRevision}). "
+                    : $"Paused at Attempt {state.Attempt}/{state.DisplayAttemptLimit}. ";
                 var prompt = stageNote + "Add 3D viewport annotations or type guidance for the 3D Director, or resume/accept below.";
                 Ask(run, "stage3d-intervene", prompt, BuildChoices(state, isEscalation: false), "user_intervened");
                 run.State = JsonSerializer.SerializeToElement(state, WebJson);
@@ -106,11 +106,11 @@ public sealed class SceneStage3DLoop(
         var exchangeId = Guid.NewGuid().ToString("N");
 
         await runs.ActivityAsync(lease, SceneStage3DRoles.Director,
-            $"Routing to {role}: {DescribeStep(run.Phase, state.Attempt, state.MaxAutoIterations)}", ct,
+            $"Routing to {role}: {DescribeStep(run.Phase, state.Attempt, state.DisplayAttemptLimit)}", ct,
             role == SceneStage3DRoles.Director
                 ? null
                 : new(SceneStage3DRoles.Director, role, dispatchedPhase, exchangeId,
-                    Operation: DescribeStep(run.Phase, state.Attempt, state.MaxAutoIterations), Outcome: "started"));
+                    Operation: DescribeStep(run.Phase, state.Attempt, state.DisplayAttemptLimit), Outcome: "started"));
 
         string summary;
         try
@@ -240,7 +240,7 @@ public sealed class SceneStage3DLoop(
 
                 // If this was a targeted Attempt 2/3 architect fix and blocking/shots already exist, still re-verify blocking -> compile
                 run.Phase = "blocking";
-                return $"Set & Asset Architect prepared 3D set and entities (Attempt {state.Attempt}/{state.MaxAutoIterations}).";
+                return $"Set & Asset Architect prepared 3D set and entities (Attempt {state.Attempt}/{state.DisplayAttemptLimit}).";
             }
 
             case "blocking":
@@ -260,7 +260,7 @@ public sealed class SceneStage3DLoop(
                 run.Phase = (state.Attempt > 1 && hasShots && state.PendingTargetAgent == SceneStage3DRoles.Blocking)
                     ? "compile"
                     : "cinematography";
-                return $"Spatial Blocking agent placed props/furniture and actor choreography (Attempt {state.Attempt}/{state.MaxAutoIterations}).";
+                return $"Spatial Blocking agent placed props/furniture and actor choreography (Attempt {state.Attempt}/{state.DisplayAttemptLimit}).";
             }
 
             case "cinematography":
@@ -275,7 +275,7 @@ public sealed class SceneStage3DLoop(
                 }, ct);
 
                 run.Phase = "compile";
-                return $"Cinematographer configured 6-DOF camera trajectory (Attempt {state.Attempt}/{state.MaxAutoIterations}).";
+                return $"Cinematographer configured 6-DOF camera trajectory (Attempt {state.Attempt}/{state.DisplayAttemptLimit}).";
             }
 
             case "compile":
@@ -285,15 +285,15 @@ public sealed class SceneStage3DLoop(
                 Cynelo3DCompileOutcome compiled = null!;
 
                 await ToolTraceAsync(lease, SceneStage3DRoles.Render, "Cynelo3D Stage Compiler", "tool", "compile",
-                    $"Compile .glb & frustum telemetry (Attempt {state.Attempt}/{state.MaxAutoIterations})", async () =>
+                    $"Compile .glb & frustum telemetry (Attempt {state.Attempt}/{state.DisplayAttemptLimit})", async () =>
                 {
                     compiled = await cynelo3d.CompileAsync(
                         state.CurrentStageId,
                         state.DraftDocument!.Value,
                         seed,
                         state.Attempt == 1 ? state.Input.ReferenceImages : null,
-                        $"AGCTOR 3D Agents · Attempt {state.Attempt}/{state.MaxAutoIterations}",
-                        $"Attempt {state.Attempt}/{state.MaxAutoIterations}: Compiling 3D stage (.glb)...",
+                        $"AGCTOR 3D Agents · Attempt {state.Attempt}/{state.DisplayAttemptLimit}",
+                        $"Attempt {state.Attempt}/{state.DisplayAttemptLimit}: Compiling 3D stage (.glb)...",
                         state.Input.Cynelo3DUrl,
                         ct);
                 }, ct);
@@ -354,8 +354,8 @@ public sealed class SceneStage3DLoop(
 
                 run.Phase = "triage";
                 return report.Passed
-                    ? $"3D Vision critic approved Attempt {state.Attempt}/{state.MaxAutoIterations} (score {report.Score}/100): {report.Summary}"
-                    : $"3D Vision critic flagged {report.Issues.Count} item(s) on Attempt {state.Attempt}/{state.MaxAutoIterations} (score {report.Score}/100) for {report.TargetAgent}.";
+                    ? $"3D Vision critic approved Attempt {state.Attempt}/{state.DisplayAttemptLimit} (score {report.Score}/100): {report.Summary}"
+                    : $"3D Vision critic flagged {report.Issues.Count} item(s) on Attempt {state.Attempt}/{state.DisplayAttemptLimit} (score {report.Score}/100) for {report.TargetAgent}.";
             }
 
             case "triage":
@@ -399,6 +399,12 @@ public sealed class SceneStage3DLoop(
                 state.Attempt++;
                 run.Phase = plan.Phase;
 
+                if (plan.Phase == "cinematography" && Stage3DTransitionRepair.TryApply(state))
+                {
+                    run.Phase = "compile";
+                    return $"Attempt {state.Attempt}/{state.DisplayAttemptLimit} · Rechecking framing after replacing failed camera blends with cuts.";
+                }
+
                 var order = $"3D Director repair order → {plan.TargetAgent}: {plan.Guidance}";
                 state.GuidanceNote = AppendGuidance(state.GuidanceNote, order);
                 if (critique.ConcreteFixes.Count > 0)
@@ -411,7 +417,7 @@ public sealed class SceneStage3DLoop(
 
                 var leadIssue = critique.Issues.FirstOrDefault() ?? critique.Summary;
                 var healNote = plan.Action == Stage3DDirectorRepairRouter.SelfHeal ? " (self-heal)" : "";
-                return $"Attempt {state.Attempt}/{state.MaxAutoIterations}{healNote} · Routing repair to {plan.TargetAgent}: {leadIssue}";
+                return $"Attempt {state.Attempt}/{state.DisplayAttemptLimit}{healNote} · Routing repair to {plan.TargetAgent}: {leadIssue}";
             }
 
             case "commit":
@@ -464,6 +470,7 @@ public sealed class SceneStage3DLoop(
     private async Task<string> ResumeFromHumanAsync(AgentRun run, SceneStage3DState state, CancellationToken ct)
     {
         var retryStep = run.Question?.Kind == "retry";
+        var exhausted = run.Question?.Code == "max_attempts_reached";
         var reply = run.Reply!;
         run.Reply = null;
         run.Question = null;
@@ -508,8 +515,16 @@ public sealed class SceneStage3DLoop(
                 {
                     state.Attempt = 1;
                     state.Attempts.Clear();
+                    state.SelfHealPasses = 0;
+                    state.LastRepairSignature = null;
                 }
                 state.FailureExplanation = null;
+                if (exhausted && reply.Choice == "guide" && string.IsNullOrWhiteSpace(reply.Text) &&
+                    Stage3DTransitionRepair.TryApply(state))
+                {
+                    run.Phase = "compile";
+                    return "Rechecking framing with cuts at the failed camera transitions.";
+                }
                 run.Phase = !string.IsNullOrWhiteSpace(reply.Text)
                     ? "architect"
                     : (state.PendingTargetAgent switch
@@ -842,7 +857,8 @@ public sealed class SceneStage3DLoop(
                 Recommended: true));
         }
         choices.Add(new AgentChoice("guide", "Guide 3D Director / apply annotations", Recommended: state.BestCandidate == null));
-        if (state.CurrentStageId != null)
+        if (state.CurrentStageId != null &&
+            (state.BestCandidate?.StageId != state.CurrentStageId || state.BestCandidate.Revision != state.CurrentRevision))
             choices.Add(new AgentChoice("accept_current", $"Keep latest attempt (#{state.Attempt})"));
         return choices;
     }

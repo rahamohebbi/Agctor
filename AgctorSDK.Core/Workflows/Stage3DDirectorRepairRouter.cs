@@ -123,7 +123,9 @@ public static class Stage3DDirectorRepairRouter
 
     public static string Signature(IEnumerable<Stage3DRepairFinding> findings) =>
         string.Join("|", findings
-            .Select(f => f.Code.Trim().ToLowerInvariant())
+            .Select(f => string.IsNullOrWhiteSpace(f.ShotId)
+                ? f.Code.Trim().ToLowerInvariant()
+                : $"{f.Code.Trim()}:{f.ShotId.Trim()}".ToLowerInvariant())
             .Distinct()
             .OrderBy(c => c, StringComparer.Ordinal));
 
