@@ -17,6 +17,29 @@ public sealed class SceneNativeSpeechTests
         Assert.Equal(formatted,SceneNativeSpeech.Format(formatted,code));
     }
     [Fact]
+    public void Tag_instructions_do_not_become_speech_or_mask_the_first_language()
+    {
+        const string notes = "Speak only the exact dialogue enclosed in <d> tags.\n";
+        string[] shots = [
+            "<d>[English] Did my scarf just chirp?</d>\n<d>[English] Oh. Hello, you.</d>",
+            "<d>[English] Is that your family?</d>\n<d>[English] Last night, that was me.</d>\n<d>[English] Hoping someone would hear.</d>",
+            "<d>[English] I hear you.</d>\n<d>[English] Try it with me.</d>\n<d>[English] Hey, city. Pass it on.</d>",
+            "No speech.",
+            "<d>[English] Go on. I'll be okay.</d>",
+            "<d>[English] You remembered.</d>\n<d>[English] Cynelo. Keep the story going.</d>"
+        ];
+        var prompt = notes + new string('x', 2800) + "\n" + string.Join("\n", shots);
+        var lines = SceneNativeSpeech.Lines(prompt);
+        Assert.Equal(11, lines.Count);
+        Assert.Equal("Did my scarf just chirp?", lines[0]);
+        Assert.Null(SceneNativeSpeech.PlanConcern(prompt, "", shots, [10,10,10,10,10,10], "en"));
+        Assert.NotNull(SceneNativeSpeech.PlanConcern(prompt, "", shots.Skip(1).ToArray(), [10,10,10,10,10], "en"));
+        Assert.NotNull(SceneNativeSpeech.PlanConcern("", "", [notes + "<d>[French] Bonjour.</d>"], [10], "en"));
+        Assert.Equal("One\nline.", Assert.Single(SceneNativeSpeech.Lines("<d> [broken <d>[English] One\nline.</d>")));
+        Assert.Empty(SceneNativeSpeech.Lines(notes));
+    }
+
+    [Fact]
     public void A_written_sign_is_not_spoken_dialogue()
     {
         var text="The sign says: \"Welcome home.\"";

@@ -8,7 +8,9 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 public static partial class SceneNativeSpeech
 {
     // Existing H3 blocks are opaque: do not rewrite their spoken text or nested quotation marks.
-    [GeneratedRegex(@"<d>\s*(?:\[(?<language>[^\]\r\n]+)\]\s*)?(?<words>.*?)</d>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    // A direction may literally say "use <d> tags". A new opener invalidates
+    // the unfinished block. Never consume the next line's tag or language.
+    [GeneratedRegex(@"<d>\s*(?:\[(?<language>[^\]\r\n<]+)\]\s*)?(?<words>(?:[^<]|<(?!/?d>))*)</d>", RegexOptions.CultureInvariant)]
     private static partial Regex Dialogue();
     [GeneratedRegex("(?<cue>(?<!sign )(?<!label )(?<!banner )(?<!caption )(?<!subtitle )(?<!screen )\\b(?:says|say|asks|replies|whispers|shouts|narration|voiceover|dialogue|narrator)(?: in an? off-screen voiceover)?\\s*:?\\s*)[\"“](?<words>[^\"”\\r\\n]+)[\"”]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex QuotedSpeech();

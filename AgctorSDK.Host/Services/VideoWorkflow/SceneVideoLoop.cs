@@ -862,7 +862,7 @@ public sealed class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStore memory
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)
                 durations.Add(Math.Min(left, state.Input.ClipSeconds));
             state.ReplacementStageWindow = Stage3DVideoChoreographyCompiler.ReplacementWindow(state, workspace, durations.Count);
-            // Only explicit acceptance keeps a pending draft across ResumeAsync.
+            // A retained draft was accepted or matched the re-parsed source on retry.
             var plan = state.DialogueReview is { } accepted
                 ? new SceneVideoPlan(accepted.Prompts)
                 : await planner.PlanAsync(SceneVideoMemoryScope.ForPlanning(workspace, state), state, durations, ct);

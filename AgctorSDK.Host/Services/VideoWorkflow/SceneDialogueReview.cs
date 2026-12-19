@@ -81,6 +81,17 @@ public sealed record SceneDialogueReview(string[] Requested, string[] Proposed, 
                 state.DialogueOverride = [];
                 break;
             case "original":
+                // An older checkpoint can include production notes in Requested.
+                // Re-parse the source and reuse a matching draft. The normal plan
+                // step still validates the language, timing and approval gate.
+                var source = RequestedLines(state);
+                if (source.Length > 0 && Requested.Any(line => line.Contains("<d>", StringComparison.Ordinal)) &&
+                    SceneNativeSpeech.Matches(string.Join(" ", source), string.Join(" ", Prompts.SelectMany(SceneNativeSpeech.Lines))))
+                {
+                    state.DialogueReview = this with { Requested = source };
+                    state.DialogueRepairAttempted = true;
+                    return true;
+                }
                 break;
             default:
                 return false;

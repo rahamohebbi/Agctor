@@ -51,6 +51,28 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task Original_rechecks_a_stale_tag_capture_and_keeps_only_a_matching_draft()
+    {
+        const string tag = "<d>[English] Did my scarf just chirp?</d>";
+        const string source = "Speak only dialogue in <d> tags.\nCamera pushes in.\n" + tag;
+        var state = SceneVideoLoop.State(await DialoguePlan(null));
+        state.Input = state.Input with { Prompt = source };
+        string[] broken = ["tags.\nCamera pushes in.\n<d>[English] Did my scarf just chirp?"];
+        var saved = new SceneDialogueReview(broken, ["Did my scarf just chirp?"], [tag, "Wide shot."]);
+        state.DialogueReview = saved;
+        Assert.True(saved.Apply(state, new("question", "original", null)));
+        Assert.Equal("Did my scarf just chirp?", Assert.Single(state.DialogueReview!.Requested));
+        Assert.Null(SceneDialogueReview.Check(state, state.DialogueReview.Prompts, [15, 15]));
+        Assert.False(state.PlanReviewed);
+
+        state.DialogueReview = saved with { Prompts = ["<d>Different words.</d>", "Wide shot."] };
+        Assert.True(state.DialogueReview.Apply(state, new("question", "original", null)));
+        Assert.Null(state.DialogueReview);
+        Assert.Equal("Did my scarf just chirp?", Assert.Single(SceneDialogueReview.LockedLines(state)!));
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
     public async Task Six_shot_repair_sends_only_the_spoken_words_to_the_planner_lock()
     {
         var run = await DialoguePlan(null, 60);

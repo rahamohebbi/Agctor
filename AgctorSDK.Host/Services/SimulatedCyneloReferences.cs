@@ -83,7 +83,7 @@ internal static class SimulatedCyneloReferences
     private static string OutsideDialogue(string prompt, Func<string,string> transform)
     {
         var result = new System.Text.StringBuilder(); var start = 0;
-        foreach (System.Text.RegularExpressions.Match block in System.Text.RegularExpressions.Regex.Matches(prompt, @"<d>.*?</d>", System.Text.RegularExpressions.RegexOptions.Singleline)) {
+        foreach (System.Text.RegularExpressions.Match block in System.Text.RegularExpressions.Regex.Matches(prompt, @"<d>(?:[^<]|<(?!/?d>))*</d>")) {
             result.Append(transform(prompt[start..block.Index])).Append(block.Value);
             start = block.Index + block.Length;
         }
