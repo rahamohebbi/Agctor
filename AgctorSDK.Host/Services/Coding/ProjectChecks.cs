@@ -49,10 +49,14 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
                 throw new ArgumentException("Visual checks require one project and a current draft or merge.");
             if (visual.Applied) draft = null;
         }
-        else if (suite is not ("unit" or "integration" or "test") || (agent == "Reviewer") != (draft != null))
+        else if (suite is not ("unit" or "integration" or "test" or "coding") || (agent == "Reviewer") != (draft != null))
             throw new ArgumentException("Unsupported sandbox request.");
         var (policy, provider) = sandbox.ForAgent(agent, visual != null);
         var root = workspace.Project(project);
+        var agctor = AgctorCheckout.Matches(root);
+        if (suite == "coding" && !agctor) throw new InvalidOperationException("Coding tests require an AGCTOR checkout.");
+        if (agctor && visual == null && provider is MicrosandboxProvider && provider.Toolchains.Any(t => t.Image == policy.Settings.Image))
+            throw new InvalidOperationException("AGCTOR tests need a custom offline sandbox image with the .NET 10 SDK, cached NuGet packages and Git. Choose it in Overview. General unit tests also need the .NET 8 runtime.");
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
         int bytes = 0;
         foreach (var relative in SourceFiles.Enumerate(root, ct))
@@ -64,6 +68,19 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
             if (files.Count >= 5000 || bytes > 32 * 1024 * 1024)
                 throw new InvalidOperationException("Sandbox input exceeds 5,000 files or 32 MiB. Choose a smaller project.");
             files.Add(relative, text);
+        }
+
+        // The source policy excludes vendor folders and minified scripts. Supply only
+        // the two public Host assets that the integration tests load, bound to approval.
+        if (agctor && visual == null && suite != "unit" && host != null && files.ContainsKey(AgctorCheckout.TestProject))
+        {
+            foreach (var (path, asset) in DiagramPreview.BundledAssets(host.WebRootFileProvider))
+            {
+                bytes += Encoding.UTF8.GetByteCount(asset);
+                if (files.Count >= 5000 || bytes > 32 * 1024 * 1024)
+                    throw new InvalidOperationException("Sandbox input exceeds 5,000 files or 32 MiB.");
+                files.Add(AgctorCheckout.Host + "wwwroot/" + path, asset);
+            }
         }
 
         if (draft != null)
@@ -216,6 +233,15 @@ public sealed class ProjectChecks(CodingWorkspace workspace, SandboxService sand
 
     private static IEnumerable<string[]> Commands(SortedDictionary<string, string> files, string suite)
     {
+        if (suite == "coding")
+        {
+            if (!files.ContainsKey(AgctorCheckout.TestProject) || !files.ContainsKey(AgctorCheckout.HostProject))
+                throw new InvalidOperationException("The AGCTOR Host or its integration test project is missing.");
+            yield return ["dotnet", "test", "./" + AgctorCheckout.TestProject, "-f", "net10.0",
+                "--filter", "FullyQualifiedName~AgctorSDK.Host.IntegrationTests.Coding|FullyQualifiedName~AgctorSDK.Host.IntegrationTests.VisualCheckTests|FullyQualifiedName~AgctorSDK.Host.IntegrationTests.SandboxTests",
+                "-m:1", "-p:NuGetAudit=false", "-p:UseSharedCompilation=false"];
+            yield break;
+        }
         var top = files.Keys.Where(f => !f.Contains('/')).ToArray();
         var dotnet = top.Any(f => Path.GetExtension(f) is ".sln" or ".slnx" or ".csproj");
         bool Folder(string folder) => files.Keys.Any(p => p.StartsWith(folder + "/", StringComparison.Ordinal));

@@ -29,10 +29,12 @@
                     <rect x="4" y="4" width="56" height="56" rx="17" fill="var(--tint)"/>
                     <path d="M23 23l-9 9 9 9m18-18 9 9-9 9m-5-24-8 30" stroke="var(--accent)" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
                 </svg>
-                <h2>What should we work on?</h2>
-                <p>Add one or more projects to this chat. Ask a question or describe a change.</p>
+                <h2 id="cc-idle-title">What should we work on?</h2>
+                <p id="cc-idle-note">Add one or more projects to this chat. Ask a question or describe a change.</p>
                 <div class="cc-actions">
                     <button class="cc-btn" type="button" id="cc-self" hidden>Work on AGCTOR</button>
+                    <button class="cc-btn" type="button" id="cc-agent-map" hidden>Explore coding agents</button>
+                    <button class="cc-btn" type="button" id="cc-check-coding" hidden>Run coding tests</button>
                     <button class="cc-btn" data-prompt="git status">Git status</button>
                     <button class="cc-btn" data-prompt="What is this project all about? Show the main entry points.">Explain this project</button>
                     <button class="cc-btn" data-prompt="Draw a Mermaid diagram of the high-level architecture.">Map the architecture</button>
@@ -71,6 +73,7 @@
                     <select id="cc-mode" aria-label="Request type">
                         <option value="auto">Auto</option><option value="ask">Ask only</option><option value="edit">Edit</option><option value="review">Review</option>
                         <option value="unit">Unit tests</option><option value="integration">Integration tests</option><option value="test">All tests</option><option value="draft">Test draft</option><option value="git">Git</option>
+                        <option value="coding-tests" hidden>AGCTOR coding tests</option><option value="draft-coding" hidden>AGCTOR draft tests</option>
                     </select>
                     <button id="cc-model" type="button" aria-haspopup="dialog">Select model</button>
                     <button id="cc-context" type="button" aria-label="Context window" aria-expanded="false" aria-controls="cc-context-panel" hidden>

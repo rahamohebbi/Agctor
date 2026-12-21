@@ -77,9 +77,22 @@ Only validated changes enter the proposal. The live preview stays in memory and 
 
 ## Work on AGCTOR and publish changes
 
-When running from source with the checkout under the coding root, choose **Work on AGCTOR** in a new chat. You can also select the checkout by folder name. Ask for an edit, inspect the proposal, run the checks, then **Merge into project**. Changes to compiled code take effect on the next build and restart. AGCTOR never launches a modified host as part of a Git request.
+Keep the AGCTOR checkout under the coding root and choose **Work on AGCTOR** in a new chat. The shortcut prefers the running source checkout. A published host can also recognize a single checkout by its solution, Host project and coding team source. With multiple copies, pick the intended folder explicitly. Keep that project selected by itself for draft checks.
+
+1. Choose **Explore coding agents** or ask about a feature. AGCTOR prioritizes named source paths and related implementation and test files alongside retrieved excerpts. The normal source restrictions still apply.
+2. Request an edit and inspect the proposed diff. For Host C# changes the reviewer compares compiler diagnostics before and after the draft in memory, using the running dependencies. This advisory check excludes Razor, generators, other projects and tests. **Repair draft** prepares a follow-up message with the findings available to the agent. Review the replacement proposal before merging.
+3. Choose **Check coding draft** on the latest proposal or **Run coding tests** for saved files. Send the request and review the sandbox approval. These commands also work without Ollama. They target the Host coding, visual check and sandbox test classes. Use the broader unit and integration checks for changes outside this area. Run visual QA separately for UI changes.
+4. Choose **Merge into project** to write the reviewed changes. Rebuild and restart the Host to activate compiled changes. A published instance must be redeployed from the edited checkout. AGCTOR never launches a modified host as part of a Git request.
+
+For AGCTOR tests, select a custom offline image in **Overview → Coding sandbox** with the .NET 10 SDK, Git and the restored NuGet cache available to the guest user. Include the .NET 8 runtime for the multi-target unit suites. Prepare the cache from the trusted checkout before running drafts. The stock Python and browser images lack the build dependencies. The guest has no network access and AGCTOR will never fall back to running the project's tests on the host.
+
+The [sandbox image recipe](../docker/coding-sandbox/Dockerfile) restores dependencies in a separate build stage. On a trusted machine with Docker, run `docker build -f docker/coding-sandbox/Dockerfile -t agctor-checks:net10 .` from a reviewed repository root. Restore evaluates MSBuild files, so only build from trusted revisions. Rebuild when dependencies change. The image must already be in the selected provider’s local image store. A Docker build alone does not populate the Microsandbox cache.
+
+Use the custom image name `agctor-checks:net10` for tests, enable **Reviewer** and **Tester**, and set a separate browser image for visual checks. Allow up to 4 GiB RAM and 240 seconds for a clean build. The focused tests use the running Host’s bundled Mermaid and DOMPurify scripts. Those two assets are included in the approved snapshot. The test image has no browser. A full ASP.NET visual check needs a separate image with Chromium, Node.js and the offline .NET dependencies.
 
 Select **Git** in the composer or type a direct request in **Auto**. The Repository agent uses the primary project only. A local Git installation on the host handles the request. The agent does not send repository output to Ollama. The local chat database retains the output, including any diff you request.
+
+In **Auto** or **Ask only**, ask “Are there any outstanding changes in the current Git branch?” without attachments. The Repository agent checks the primary project directly, even without a selected model. It lists staged, unstaged, untracked and conflicted files. One file can have both staged and unstaged edits. A clean working tree can still have unpushed commits. Ahead and behind counts use the last known upstream state. To refresh it, request and approve a fetch, then ask again.
 
 | Goal | Example messages |
 | --- | --- |

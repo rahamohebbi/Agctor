@@ -96,11 +96,8 @@ internal static class DiagramPreview
         state.Changes.Any(c => c.Path == target.Directory + Page ||
             c.Path.StartsWith(target.Directory + "wwwroot/", StringComparison.Ordinal));
 
-    internal static (VisualTarget, SortedDictionary<string, string>) Create(VisualTarget target,
-        IReadOnlyDictionary<string, string> files, IFileProvider? assets)
+    internal static SortedDictionary<string, string> BundledAssets(IFileProvider? assets)
     {
-        var page = files[target.Directory + Page];
-        var web = target.Directory + "wwwroot/";
         var library = assets?.GetFileInfo(Library);
         if (library is not { Exists: true, Length: > 0 and <= 4_000_000 })
             throw new InvalidOperationException("The bundled Mermaid library is missing from the AGCTOR host.");
@@ -111,7 +108,15 @@ internal static class DiagramPreview
             throw new InvalidOperationException("The diagram sanitizer is missing from the AGCTOR host.");
         using var purifier = new StreamReader(sanitizer.CreateReadStream());
         bundle[Sanitizer] = purifier.ReadToEnd();
+        return bundle;
+    }
 
+    internal static (VisualTarget, SortedDictionary<string, string>) Create(VisualTarget target,
+        IReadOnlyDictionary<string, string> files, IFileProvider? assets)
+    {
+        var page = files[target.Directory + Page];
+        var web = target.Directory + "wwwroot/";
+        var bundle = BundledAssets(assets);
         // Respect which scripts the page actually loads. Including an unreferenced
         // draft script here would incorrectly make a missing control appear to work.
         var scripts = new List<string>();

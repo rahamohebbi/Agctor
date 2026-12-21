@@ -138,9 +138,8 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
 
     // A planner often names the exact function even when retrieval picked the
     // file header. Prefer specific symbols and keep the excerpt literal for patches.
-    internal static (string? Text, int Line) SourceWindow(string? source, FileTask task, SourceHit? hit)
+    internal static (string? Text, int Line) SourceWindow(string? source, FileTask task, SourceHit? hit, int budget = 9500)
     {
-        const int budget = 9500;
         if (source == null || source.Length <= budget) return (source, 1);
         var anchor = hit is { Excerpt.Length: > 0 } ? source.IndexOf(hit.Excerpt, StringComparison.Ordinal) : -1;
         int best = 0;
@@ -158,10 +157,10 @@ public sealed class CodingModel(IHttpClientFactory clients, OllamaServers? serve
             best = score;
             anchor = found;
         }
-        int start = Math.Clamp(anchor - 3000, 0, source.Length - budget);
+        int start = Math.Clamp(anchor - Math.Min(3000, budget / 3), 0, source.Length - budget);
         if (start > 0)
         {
-            int next = source.IndexOf('\n', start, 500);
+            int next = source.IndexOf('\n', start, Math.Min(500, budget / 3));
             if (next >= 0) start = next + 1;
             else if (char.IsLowSurrogate(source[start])) start++;
         }

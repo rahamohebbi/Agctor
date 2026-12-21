@@ -2,7 +2,10 @@ using AgctorSDK.CodeGraph.Workspace;
 
 namespace AgctorSDK.Host.Services.Coding;
 
-public sealed record CodingReview(string Summary, int Files, int SyntaxChecks, int Deletions, string[] Notes);
+public sealed record CodingReview(string Summary, int Files, int SyntaxChecks, int Deletions, string[] Notes)
+{
+    public string[]? HostErrors { get; init; }
+}
 
 internal sealed class DraftConflictException(string path, string reason)
     : IOException($"{path} {reason} No files were written.");

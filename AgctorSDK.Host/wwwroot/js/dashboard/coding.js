@@ -45,6 +45,7 @@
             body, keepalive: !!body && body.length <= 60000 && new Blob([body]).size <= 60000
         });
         const result = await response.json().catch(() => ({}));
+        if (response.status === 400 && result.modelRequired) picker.showModal();
         if (response.status === 404 && path.endsWith('/retry'))
             throw new Error('Retry unavailable. Restart the AGCTOR host and reopen this chat.');
         if (!response.ok) throw new Error(result.error || result.title || 'Request failed (' + response.status + ')');
@@ -291,6 +292,14 @@
     }
     el('git').querySelectorAll('[data-git]').forEach(b => b.onclick = () => gitPrompt(b.dataset.git));
     el('self').onclick = () => saveProjects({ projects: [home.selfProject], create: false });
+    const isAgctor = name => !!name && (home?.agctorProjects?.includes(name) || home?.selfProject === name);
+    const idleTitle = el('idle-title').textContent, idleNote = el('idle-note').textContent;
+    function offer(text, type) {
+        if (goal.value.trim() || photos?.count) return error('Finish the current message before choosing a shortcut.');
+        prompt(text, type);
+    }
+    el('agent-map').onclick = () => offer('Explain how AGCTOR coding agents handle a request. Trace the Tech Lead, Planner, Coder and Reviewer and show me where to change their behavior.', 'ask');
+    el('check-coding').onclick = () => offer('Run AGCTOR coding tests.', 'coding-tests');
     function controls() {
         const editor = el('messages').querySelector('.cc-edit-message');
         const locked = busy || !!watching || !!editor;
@@ -623,7 +632,9 @@
         item.id = 'cc-turn-' + run.id;
         item.dataset.revision = run.revision;
         const header = make('div', '', 'cc-byline');
-        header.append(make('strong', 'AGCTOR'), make('span', s.input.mode === 'git' ? 'Repository · Git' : [s.input.model, s.server?.name].filter(Boolean).join(' · '), 'cc-model-name'),
+        header.append(make('strong', 'AGCTOR'), make('span', s.input.mode === 'git' ? 'Repository · Git' :
+            !s.input.model && ['Verify', 'CheckDraft'].includes(run.phase) ? 'Sandbox checks' :
+                [s.input.model, s.server?.name].filter(Boolean).join(' · '), 'cc-model-name'),
             button('Graph', () => openGraph(run.id)));
         const user = make('div', s.input.goal, 'cc-user');
         if (s.photoCount && photos) user.append(photos.history(run.id, s.photoCount));
@@ -701,6 +712,12 @@
         }
         if (s.test) item.append(make('pre', s.test, 'cc-command'));
         if (s.output) item.append(make('pre', s.output));
+        if (s.review?.hostErrors?.length && s.disposition === 'proposed') {
+            const findings = make('details', '', 'cc-sources');
+            findings.open = true;
+            findings.append(make('summary', 'New Host C# errors', 'cc-danger'), make('pre', s.review.hostErrors.join('\n')));
+            item.append(findings);
+        }
         if (s.changes.length) {
             const patch = make('section', '', 'cc-patch');
             patch.append(make('strong', s.changes.length + (s.changes.length === 1 ? ' file' : ' files') +
@@ -744,8 +761,18 @@
         };
         if (editable && s.disposition === 'proposed') {
             const conflict = s.visual?.status === 'conflict';
+            if (s.review?.hostErrors?.length && run.id === head) {
+                const repair = button('Repair draft', () => offer('Recreate the previous unmerged proposal against saved files and fix the Host C# errors found by the reviewer. Keep the original changes and include a regression test.', 'edit'), 'primary');
+                repair.dataset.testDraft = run.id;
+                actions.append(repair);
+            }
             if (!conflict) decide(scope.length > 1 ? 'Merge changes' : 'Merge into project', 'changes', { choice: 'merge' }, true);
             if (!conflict && run.id === head && scope.length === 1) {
+                if (isAgctor(s.input.project) && chosen() === s.input.project) {
+                    const focused = button('Check coding draft', () => offer('Run AGCTOR coding tests on this draft.', 'draft-coding'));
+                    focused.dataset.testDraft = run.id;
+                    actions.append(focused);
+                }
                 const test = button('Test draft', () => {
                     if (run.id !== head) return error('Choose the latest unmerged draft.');
                     if (goal.value.trim() || photos?.count) return error('Finish your current message before testing this draft.');
@@ -758,6 +785,8 @@
             decide('Ignore', 'changes', { choice: 'ignore' });
         }
         if (editable && s.disposition === 'merged') {
+            if (s.input.project === home?.runningProject && s.changes.some(c => /\.(cs|csproj|cshtml|razor)$/i.test(c.path)))
+                item.append(make('p', 'Saved to the running AGCTOR checkout. Rebuild and restart the host to activate compiled changes.', 'cc-sources'));
             if (run.id === head && scope.length === 1 && chosen() === s.input.project) {
                 const publish = button('Commit & push', () => {
                     if (run.id !== head || chosen() !== s.input.project) return error('Open the latest turn for this project.');
@@ -803,6 +832,13 @@
     function showProjects(next) {
         selection = next;
         const { projects, create } = next;
+        const self = isAgctor(projects[0]) && !create;
+        el('idle-title').textContent = self ? 'Improve AGCTOR' : idleTitle;
+        el('idle-note').textContent = self ? projects[0] + (projects[0] === home.runningProject ? ' · Running checkout' : ' · Source checkout') +
+            ' · Edits stay in review until you merge.' : idleNote;
+        el('agent-map').hidden = el('check-coding').hidden = !self;
+        for (const option of mode.querySelectorAll('[value="coding-tests"],[value="draft-coding"]')) option.hidden = !self;
+        if (!self && ['coding-tests', 'draft-coding'].includes(mode.value)) mode.value = 'auto';
         newFolder.hidden = true;
         folder.value = '';
         project.replaceChildren(new Option(projects.length ? '＋ Add project' : 'Choose a project', ''),
@@ -1074,7 +1110,10 @@
         if (busy || watching || el('messages').querySelector('.cc-edit-message') || (!goal.value.trim() && !photos?.count)) return;
         if (photos && !photos.ready()) { photos.refresh(); return; }
         const model = window.ollamaPicker.selection();
-        if (!model && mode.value !== 'git' && !(mode.value === 'auto' && /^\/?git\b/i.test(goal.value.trim()))) { picker.showModal(); return; }
+        // Let the server recognize direct Git requests. Never silently fall back
+        // to a default model when the user has no selection.
+        const gitOnly = !model && mode.value !== 'git';
+        if (gitOnly && (photos?.count || !['auto', 'ask', 'unit', 'test', 'integration', 'draft', 'coding-tests', 'draft-coding'].includes(mode.value))) { picker.showModal(); return; }
         if (!newFolder.hidden && !await addFolder()) return;
         const name = chosen();
         if (!name) { project.focus(); return error('Add a project to this chat before sending.'); }
@@ -1091,7 +1130,7 @@
         try {
             const images = attached.length ? attached.map(p => p.url.split(',')[1]) : undefined;
             tabState('pending', { id: request.id, draft: head ? null : draftId, at: Date.now() });
-            const result = await api('/runs', { ...input, images, requestId: request.id });
+            const result = await api(gitOnly ? '/runs?gitOnly=true' : '/runs', { ...input, images, requestId: request.id });
             tabState('pending', null);
             if (head) tabState('composer:' + head, null);
             request = null;

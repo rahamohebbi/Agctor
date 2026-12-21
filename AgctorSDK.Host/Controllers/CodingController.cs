@@ -25,13 +25,16 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         var selections = workspace.Selections.Read(visible.Select(x => x.Run.ThreadId));
         var projects = workspace.Projects().ToArray();
         var hostRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(environment.ContentRootPath));
-        var selfProject = projects.FirstOrDefault(name =>
+        var agctorProjects = projects.Where(name => AgctorCheckout.Matches(workspace.Project(name))).ToArray();
+        var runningProject = agctorProjects.FirstOrDefault(name =>
             Path.Combine(workspace.Project(name), "AgctorSDK.Host").Equals(hostRoot,
                 OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) &&
             System.IO.File.Exists(Path.Combine(hostRoot, "AgctorSDK.Host.csproj")));
         return Ok(new
         {
-            workspace.Root, projects, selfProject, model = servers.Read().EffectiveCoding.Model, chatProjects = true,
+            workspace.Root, projects, agctorProjects, runningProject,
+            selfProject = runningProject ?? (agctorProjects.Length == 1 ? agctorProjects[0] : null),
+            model = servers.Read().EffectiveCoding.Model, chatProjects = true,
             team = CodingTeam.Members.Select(m => new { m.Name, m.Purpose, m.Phases }),
             stages = CodingFlow.Stages, contextWindow = CodingModel.ContextWindow, historyLimit = CodingMemory.Limit,
             historyLookback = CodingMemory.Lookback, historyBudget = CodingMemory.TokenBudget,
@@ -84,9 +87,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
     };
 
     [HttpPost("runs"), RequestSizeLimit(12 * 1024 * 1024)]
-    public Task<IActionResult> Start(CodingRequest input, [FromServices] IHostApplicationLifetime host) =>
+    public Task<IActionResult> Start(CodingRequest input, [FromServices] IHostApplicationLifetime host, [FromQuery] bool gitOnly = false) =>
         // Once the complete body has arrived, navigation must not interrupt validation or enqueueing.
-        Queue(input, host.ApplicationStopping);
+        Queue(input, host.ApplicationStopping, gitOnly: gitOnly);
 
     [HttpPost("runs/{id}/retry")]
     public async Task<IActionResult> Retry(string id, RetryRequest request, [FromServices] IHostApplicationLifetime host)
@@ -117,7 +120,8 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         }, ct, run, old.PhotoCount);
     }
 
-    private async Task<IActionResult> Queue(CodingRequest input, CancellationToken ct, AgentRun? retry = null, int photoCount = 0)
+    private async Task<IActionResult> Queue(CodingRequest input, CancellationToken ct, AgentRun? retry = null, int photoCount = 0,
+        bool gitOnly = false)
     {
         var path = workspace.Project(input.Project);
         if (!Guid.TryParse(input.RequestId, out _) || string.IsNullOrWhiteSpace(input.Goal) || input.Goal.Length > 4000)
@@ -125,13 +129,35 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
         if (input.ProjectNames.FirstOrDefault() != input.Project || input.Multi && input.Mode == null)
             return BadRequest(new { error = "Choose a primary project and a chat mode." });
         workspace.ValidateProjects(ChatProjects.From(input));
-        var git = input.Mode == "git" || input.Mode == "auto" && input.Images is not { Length: > 0 } &&
-            photoCount == 0 && RepositoryRequest.Parse(input.Goal, false) != null;
-        OllamaServer? server = null;
-        if (git)
+        var command = input.Mode is "auto" or "ask" && input.Images is not { Length: > 0 } && photoCount == 0
+            ? RepositoryRequest.Parse(input.Goal, false) : null;
+        var git = input.Mode == "git" || command != null && (input.Mode == "auto" || command.Action == "status");
+        var suite = input.Mode switch
         {
-            if (input.Create) return BadRequest(new { error = "Create the project first, then use Git." });
-            input = input with { Mode = "git", Model = null, ServerId = null };
+            "draft" => "test",
+            "coding-tests" or "draft-coding" => "coding",
+            "test" or "unit" or "integration" => input.Mode,
+            "auto" when photoCount == 0 && input.Images is not { Length: > 0 } =>
+                input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
+                {
+                    "run unit tests" or "run the unit tests" => "unit",
+                    "run integration tests" or "run the integration tests" => "integration",
+                    "run tests" or "run all tests" or "run the tests" => "test",
+                    "run coding tests" or "run the coding tests" or "run agctor coding tests" when AgctorCheckout.Matches(path) => "coding",
+                    _ => null
+                },
+            _ => null
+        };
+        var draft = input.Mode is "draft" or "draft-coding";
+        if (suite == "coding" && !AgctorCheckout.Matches(path))
+            return BadRequest(new { error = "Choose an AGCTOR checkout as the primary project for coding tests." });
+        if (gitOnly && !git && suite == null)
+            return BadRequest(new { modelRequired = true, error = "Select a model for this request." });
+        OllamaServer? server = null;
+        if (git || suite != null)
+        {
+            if (input.Create && !draft) return BadRequest(new { error = "Create the project first, then use Git or run checks." });
+            input = input with { Mode = git ? "git" : input.Mode, Model = null, ServerId = null };
         }
         else
         {
@@ -142,9 +168,9 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             input = input with { ServerId = server.Id, Model = input.Model ?? settings.EffectiveCoding.Model };
             OllamaServers.ValidateChoice(new(server.Id, input.Model));
         }
-        if (input.Mode is not (null or "git" or "auto" or "ask" or "edit" or "review" or "draft" or "test" or "unit" or "integration"))
+        if (input.Mode is not (null or "git" or "auto" or "ask" or "edit" or "review" or "draft" or "test" or "unit" or "integration" or "coding-tests" or "draft-coding"))
             return BadRequest(new { error = "Unknown coding mode." });
-        if (input.Mode == "draft" && (input.ParentId == null || input.Multi))
+        if (draft && (input.ParentId == null || input.Multi))
             return BadRequest(new { error = "Test a draft immediately after a single-project proposal." });
         var photos = input.Images ?? [];
         input = input with { Images = null };
@@ -178,22 +204,10 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
                 if (!ChatProjects.From(input).Includes(last.Input.ProjectNames)) continue;
                 history.Add((previous.Id, HistoryTurn(previous, last, history.Count == 0)));
             }
-            if (!git) await memory.RecallAsync(state, history, ct);
+            if (!git && suite == null) await memory.RecallAsync(state, history, ct);
         }
-        state.Suite = input.Mode switch
-        {
-            "draft" => "test",
-            "test" or "unit" or "integration" => input.Mode,
-            "auto" when photoCount == 0 => input.Goal.Trim().TrimEnd('.', '!').ToLowerInvariant() switch
-            {
-                "run unit tests" or "run the unit tests" => "unit",
-                "run integration tests" or "run the integration tests" => "integration",
-                "run tests" or "run all tests" or "run the tests" => "test",
-                _ => null
-            },
-            _ => null
-        };
-        var phase = git ? "Git" : photoCount > 0 ? "Vision" : input.Mode == "draft" ? "CheckDraft" : state.Suite == null ? "RouteRag" : "Verify";
+        state.Suite = suite;
+        var phase = git ? "Git" : photoCount > 0 ? "Vision" : draft ? "CheckDraft" : suite == null ? "RouteRag" : "Verify";
         var snapshot = JsonSerializer.SerializeToElement(state, JsonSerializerOptions.Web);
         if (retry != null)
         {
@@ -251,7 +265,11 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             answer += " " + (last.Disposition ?? previous.Status) + ": " + string.Join(", ",
                 last.Changes.Select(c => (c.Delete ? "delete " : c.Hash == null ? "create " : "edit ") + c.Path));
             if (latest && last.Disposition == "proposed")
+            {
+                if (last.Review?.HostErrors is { Length: > 0 } errors)
+                    answer = "Host C# diagnostics for the unmerged proposal: " + string.Join("\n", errors).TakeText(900) + "\n" + answer;
                 answer += " Draft only: " + JsonSerializer.Serialize(last.Changes.Where(c => !c.Delete).Select(c => c.Edits)).TakeText(2400);
+            }
         }
         if (last.Output != null && last.Sandbox == null) answer += " " + last.Output.TakeText(1600);
         return new(last.Input.Goal.TakeText(600), answer.TakeText(latest ? 3200 : 900));

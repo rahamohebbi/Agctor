@@ -39,10 +39,16 @@ public static class SourceFiles
     public static bool Linked(string path) => new FileInfo(path).LinkTarget != null ||
         ((File.Exists(path) || Directory.Exists(path)) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint));
 
+    // A .NET Tools/Build namespace can contain handwritten build helpers.
+    // Keep generated build trees, nested output and non-C# assets excluded.
+    private static bool BuildSource(string[] parts) =>
+        parts is [.., "Tools", "Build", var file] && file.EndsWith(".cs", StringComparison.Ordinal) &&
+        parts.Take(parts.Length - 2).All(Allowed);
+
     public static string Resolve(string root, string relative)
     {
         var parts = relative.Split('/');
-        if (parts.Length > 32 || !parts.All(Allowed) || !Source(parts[^1]) || Linked(root))
+        if (parts.Length > 32 || (!parts.All(Allowed) && !BuildSource(parts)) || !Source(parts[^1]) || Linked(root))
             throw new ArgumentException("Use a supported relative source path inside the project.");
         var path = root;
         foreach (var part in parts)
@@ -65,9 +71,12 @@ public static class SourceFiles
             {
                 ct.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(path);
-                if (!Allowed(name) || Linked(path)) continue;
+                bool build = name == "Build" && Path.GetFileName(directory) == "Tools" && directory != root;
+                if ((!Allowed(name) && !build) || Linked(path)) continue;
                 var relative = Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
                 if (relative.Count(c => c == '/') >= 32) continue;
+                if (directory != root && Path.GetFileName(directory) == "Build" &&
+                    (!BuildSource(relative.Split('/')) || Directory.Exists(path))) continue;
                 if (Directory.Exists(path))
                 {
                     if (!relative.EndsWith("wwwroot/lib", StringComparison.OrdinalIgnoreCase)) pending.Push(path);

@@ -15,6 +15,16 @@ public sealed class CodingRepositoryTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Theory]
+    [InlineData("are there any outstanding changes in the current git branch ?", "status")]
+    [InlineData("Do we have any uncommitted changes?", "status")]
+    [InlineData("Please check for pending changes on this branch.", "status")]
+    [InlineData("Any unpushed commits?", "status")]
+    [InlineData("Is my working tree clean?", "status")]
+    [InlineData("Does the current branch have any staged files?", "status")]
+    [InlineData("Which files have changed in this repo?", "status")]
+    [InlineData("What's the Git status ?", "status")]
+    [InlineData("git status?", "status")]
+    [InlineData("What branch am I on?", "status")]
     [InlineData("push to remote main", "push")]
     [InlineData("push everything to remote, don't keep anything local", "publish")]
     [InlineData("push all the changes to remote main and don't keep anything local", "publish")]
@@ -31,6 +41,48 @@ public sealed class CodingRepositoryTests : IDisposable
         Assert.Equal(expected, RepositoryRequest.Parse(text, false)?.Action);
         Assert.Null(RepositoryRequest.Parse("Explain how to push everything", false));
         Assert.Null(RepositoryRequest.Parse("Add a button for git push", false));
+    }
+
+    [Theory]
+    [InlineData("How do I check for outstanding changes?")]
+    [InlineData("Explain what uncommitted changes are")]
+    [InlineData("Are there any outstanding changes in the current git branch? Push them.")]
+    [InlineData("Show pending changes in the checkout UI")]
+    [InlineData("Are there any changes on branch other?")]
+    [InlineData("Is the repository clean?\ngit push")]
+    public void Questions_must_identify_a_single_current_repository_action(string text)
+    {
+        Assert.Null(RepositoryRequest.Parse(text, false));
+        Assert.Equal("help", RepositoryRequest.Parse(text, true)!.Action);
+    }
+
+    [Fact]
+    public async Task Status_distinguishes_local_edits_from_commits_ahead_of_the_last_known_upstream()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(root, "app")).FullName;
+        var git = await Init(project);
+        var repo = new CodingRepository(project, default);
+        var file = Path.Combine(project, "read me.md");
+        File.WriteAllText(file, "initial");
+        await git.Run("add", ".");
+        await git.Run("commit", "-m", "Initial");
+        await git.Run("branch", "base");
+        await git.Run("branch", "--set-upstream-to=base", "main");
+        File.WriteAllText(file, "committed");
+        await git.Run("commit", "-am", "Local");
+        var clean = await repo.Prepare(new("status"));
+        Assert.Contains("Working tree clean on main", clean.Description);
+        Assert.Contains("1 ahead · 0 behind (last known)", clean.Display);
+        File.WriteAllText(file, "staged");
+        await git.Run("add", ".");
+        File.WriteAllText(file, "unstaged");
+        File.WriteAllText(Path.Combine(project, "new file.md"), "new");
+        var status = await repo.Prepare(new("status"));
+        Assert.Contains("2 changed files on main", status.Description);
+        Assert.Contains("1 staged · 1 unstaged · 1 untracked", status.Display);
+        Assert.Contains("read me.md", status.Display);
+        Assert.Contains("new file.md", status.Display);
+        Assert.Equal("staged", await git.Run("show", ":read me.md"));
     }
 
     private static async Task<RepositoryGit> Init(string path)
@@ -91,6 +143,43 @@ public sealed class CodingRepositoryTests : IDisposable
     private const string After = "Plans source changes";
 
     [Fact]
+    public async Task Host_comparison_detects_broken_callers_without_running_or_changing_the_draft()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(root, "renamed")).FullName;
+        void Write(string path, string text)
+        {
+            var file = Path.Combine(project, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, text);
+        }
+        Write("Agctor.sln", "");
+        Write(AgctorCheckout.HostProject, "<Project/>");
+        Write("AgctorSDK.Host/Program.cs", "Console.WriteLine(Team.Next(1));");
+        const string original = "class Team { public static int Next(int count) => count + 1; }";
+        Write(Source, original);
+        var state = new CodingState(new("renamed", false, "Improve the coding agents", null, "id", Mode: "edit"))
+        {
+            Plan = new("Change the team", [new(Source, "Update the method", "edit")])
+        };
+        async Task<CodingReview> Compare(string before, string after)
+        {
+            state.Changes.Clear();
+            state.Changes.Add(await new CodingFileAgent().DraftAsync(new AgentRun(), project, state,
+                (_, _, _) => Task.FromResult(new Patch([new(before, after)]))));
+            return HostDraftCheck.Compare(project, state, CodingReviewer.Inspect(project, state, default), default);
+        }
+        var invalid = await Compare("Next(", "Renamed(");
+        Assert.Contains(invalid.HostErrors!, e => e.Contains("Program.cs:1") && e.Contains("CS0117"));
+        var valid = await Compare("count + 1", "count + 2");
+        Assert.Null(valid.HostErrors);
+        Assert.Contains("No new Host C# errors", valid.Summary);
+        Assert.Equal(original, File.ReadAllText(Path.Combine(project, Source)));
+        var context = AgctorCheckout.Ground(project, state, new(3, 3, 0, 0, false, []), default);
+        Assert.Contains(context.Hits, h => h.Path == Source && h.Excerpt.Contains("Team"));
+        Assert.False(AgctorCheckout.Matches(root));
+    }
+
+    [Fact]
     public async Task Chat_can_edit_its_own_source_then_approve_and_push_exact_commit_to_bare_remote()
     {
         var project = Directory.CreateDirectory(Path.Combine(root, "AGCTOR")).FullName;
@@ -103,8 +192,10 @@ public sealed class CodingRepositoryTests : IDisposable
         await git.Run("remote", "add", "origin", remote);
         using var factory = new AgctorWebApplicationFactory();
         var model = new Stub();
+        var sandbox = new TestSandboxProvider();
         using var app = factory.WithWebHostBuilder(builder =>
         {
+            TestSandboxProvider.Register(builder, root, sandbox);
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Agctor:Coding:Root"] = root, ["Agctor:Coding:EmbeddingModel"] = ""
@@ -113,10 +204,20 @@ public sealed class CodingRepositoryTests : IDisposable
         });
         var host = app.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
         File.Copy(Path.Combine(host, "Services", "Coding", "CodingTeam.cs"), file);
-        await git.Run("add", "--", Source);
+        File.WriteAllText(Path.Combine(project, "Agctor.sln"), "");
+        File.WriteAllText(Path.Combine(project, AgctorCheckout.HostProject), "<Project/>");
+        Directory.CreateDirectory(Path.Combine(project, AgctorCheckout.Tests));
+        File.WriteAllText(Path.Combine(project, AgctorCheckout.TestProject), "<Project/>");
+        var helper = "AgctorSDK.Tools/Tools/Build/DotNetWorkspaceBuild.cs";
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(project, helper))!);
+        File.WriteAllText(Path.Combine(project, helper), "class Helper {}");
+        await git.Run("add", "--", ".");
         await git.Run("commit", "-m", "Baseline");
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        var home = await client.GetFromJsonAsync<JsonElement>("/api/coding");
+        Assert.Equal("AGCTOR", home.GetProperty("selfProject").GetString());
+        Assert.False(home.TryGetProperty("runningProject", out var running) && running.ValueKind == JsonValueKind.String);
         async Task<AgentRun> Wait(string id, string status)
         {
             for (var i = 0; i < 500; i++)
@@ -141,11 +242,33 @@ public sealed class CodingRepositoryTests : IDisposable
         var draft = await Send("Clarify the Planner description in CodingTeam.cs", null, mode: "edit");
         Assert.Equal("proposed", CodingState.Read(draft).Disposition);
         Assert.DoesNotContain(After, File.ReadAllText(file));
+        var draftCheck = await Send("Run AGCTOR coding tests on this draft.", draft.Id, "waiting", "draft-coding");
+        Assert.Empty(sandbox.Jobs);
+        Assert.Contains(AgctorCheckout.TestProject, CodingState.Read(draftCheck).Test);
+        (await Reply(draftCheck, "test")).EnsureSuccessStatusCode();
+        await Wait(draftCheck.Id, "completed");
+        var job = Assert.Single(sandbox.Jobs);
+        Assert.Contains(After, job.Files[Source]);
+        Assert.Contains(helper, job.Files.Keys);
+        Assert.Contains(AgctorCheckout.Host + "wwwroot/lib/dompurify/purify.min.js", job.Files.Keys);
+        Assert.Contains(AgctorCheckout.Host + "wwwroot/lib/mermaid/mermaid.tiny-12.2.0.js", job.Files.Keys);
+        Assert.Contains("--filter", Assert.Single(job.Commands));
+        Assert.DoesNotContain(After, File.ReadAllText(file));
         (await client.PostAsJsonAsync($"/api/coding/runs/{draft.Id}/changes", new { draft.Revision, choice = "merge" })).EnsureSuccessStatusCode();
         var merged = await Wait(draft.Id, "completed");
         Assert.Contains(After, File.ReadAllText(file));
         var calls = model.Calls;
-        var diff = await Send("git diff", merged.Id);
+        const string question = "are there any outstanding changes in the current git branch ?";
+        var saved = await Send("Run AGCTOR coding tests.", draftCheck.Id, "waiting");
+        (await Reply(saved, "test")).EnsureSuccessStatusCode();
+        await Wait(saved.Id, "completed");
+        Assert.Equal(job.Files[Source], sandbox.Jobs.Last().Files[Source]);
+        var status = await Send(question, saved.Id);
+        Assert.Equal("git", CodingState.Read(status).Input.Mode);
+        Assert.Contains("1 changed file on main", status.Summary);
+        Assert.Contains(Source, CodingState.Read(status).Output);
+        Assert.Equal(calls, model.Calls);
+        var diff = await Send("git diff", status.Id);
         Assert.Contains(After, CodingState.Read(diff).Output);
         var proposed = await Send("push all the changes to remote main and don't keep anything local", diff.Id, "waiting");
         Assert.Contains("origin/main", proposed.Question!.Prompt);
@@ -163,6 +286,13 @@ public sealed class CodingRepositoryTests : IDisposable
         Assert.Equal(await git.Run("rev-parse", "HEAD"), await bare.Run("rev-parse", "main"));
         Assert.Contains(After, await bare.Run("show", "main:" + Source));
         Assert.Empty(await git.Run("status", "--porcelain"));
+        var clean = await Send(question, pushed.Id, mode: "ask");
+        Assert.Contains("Working tree clean on main", clean.Summary);
+        Assert.DoesNotContain(Source, CodingState.Read(clean).Output!);
+        var noModel = await client.PostAsJsonAsync("/api/coding/runs?gitOnly=true",
+            new CodingRequest("AGCTOR", false, "push all", null, Guid.NewGuid().ToString(), Mode: "ask"));
+        Assert.Equal(HttpStatusCode.BadRequest, noModel.StatusCode);
+        Assert.True((await noModel.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("modelRequired").GetBoolean());
         Assert.Contains("Repository", await client.GetStringAsync($"/api/coding/runs/{pushed.Id}/graph"));
         var fetch = await Send("git fetch origin", pushed.Id, "waiting");
         (await Reply(fetch, "approve")).EnsureSuccessStatusCode();

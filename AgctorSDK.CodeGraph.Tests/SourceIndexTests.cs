@@ -9,6 +9,23 @@ public sealed class SourceIndexTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     [Fact]
+    public async Task Handwritten_dotnet_build_tools_are_indexed_without_build_outputs()
+    {
+        foreach (var file in new[] { "Sdk/Tools/Build/Tool.cs", "Sdk/Tools/Build/cache.json",
+            "Sdk/Tools/Build/obj/Generated.cs", "Sdk/build/bundle.js", "build/Generated.cs", "Sdk/Tools/Build/PrivateKey.cs" })
+        {
+            var path = Path.Combine(_root, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "class Tool {}");
+        }
+        var hit = Assert.Single((await new SourceIndex().SnapshotAsync(_root, default)).Hits);
+        Assert.Equal("Sdk/Tools/Build/Tool.cs", hit.Path);
+        Assert.True(File.Exists(SourceFiles.Resolve(_root, hit.Path)));
+        Assert.Throws<ArgumentException>(() => SourceFiles.Resolve(_root, "Sdk/Tools/Build/cache.json"));
+        Assert.Throws<ArgumentException>(() => SourceFiles.Resolve(_root, "../Tools/Build/Tool.cs"));
+    }
+
+    [Fact]
     public async Task Incremental_graph_tracks_nested_files_symbols_and_deletions()
     {
         var index = new SourceIndex();

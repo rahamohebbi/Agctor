@@ -150,6 +150,7 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         try
         {
             state.Context = await index.RetrieveAsync(workspace, state.Input, route, query, ct, state.Server?.Url);
+            state.Context = AgctorCheckout.Ground(root, state, state.Context, ct);
             state.Context = DiagramPreview.Ground(SourceRoot, state, state.Context);
         }
         catch
@@ -272,6 +273,7 @@ internal sealed partial class CodingWork(CodingWorkspace workspace, CodingRetrie
         {
             var report = CodingReviewer.Refresh(SourceRoot, state, ct).Length > 0
                 ? state.Review! : CodingReviewer.Inspect(SourceRoot, state, ct);
+            report = HostDraftCheck.Compare(root, state, report, ct);
             state.Review = report;
             if (state.Input.Mode != null)
             {

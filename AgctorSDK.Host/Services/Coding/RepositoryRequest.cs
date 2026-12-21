@@ -26,6 +26,27 @@ internal sealed record RepositoryRequest(string Action, string? Branch = null, s
     internal bool Pushes => Action is "push" or "publish";
     internal bool Stages => Action is "stage" or "commit-all" or "publish";
 
+    // Match the complete question. Never broaden the grammar for writes, or
+    // turn a tutorial, a quoted example or a compound request into a command.
+    private static bool AsksForStatus(string text)
+    {
+        const string scope = @"(?:the |my |our |this )?(?:current |active |local )?(?:git )?(?:branch|repo(?:sitory)?|working tree|working directory|project)";
+        const string question = @"(?:are there|is there|do (?:we|i) have|does " + scope + @" have|what are|list|show(?: me)?|check(?: for)?) ";
+        const string changes = @"(?:outstanding|pending|local|uncommitted|unstaged|staged|untracked|modified|unpushed) (?:git )?(?:changes?|files?|commits?)";
+        const string location = @" (?:on|in|for|to) " + scope;
+        const string prompts = @"(?:(?:check|show(?: me)?|what is|what's) )?(?:the |my )?";
+        var normalized = string.Join(' ', text.TrimEnd(' ', '?', '.', '!').Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        bool Matches(string pattern) => Regex.IsMatch(normalized, @"\A(?:" + pattern + @")\z", RegexOptions.NonBacktracking);
+
+        return Matches(prompts + @"(?:(?:current )?(?:git|repo(?:sitory)?|branch) status|status of " + scope + ")")
+            || Matches("(?:" + question + @")?(?:any |the |my )?" + changes + "(?:" + location + ")?")
+            || Matches(question + @"(?:any |the )?(?:changes|changed files)" + location)
+            || Matches(@"is " + scope + @" (?:clean|dirty|up to date)")
+            || Matches(@"(?:what|which) (?:git )?branch (?:am i|are we) on")
+            || Matches(@"(?:what|which) files (?:have changed|are (?:modified|staged|untracked|uncommitted))(?:" + location + ")?")
+            || Matches(@"have (?:we|i) (?:already )?(?:committed|pushed) everything|is everything (?:committed|pushed)|is there anything (?:left )?to (?:commit|push)");
+    }
+
     internal static RepositoryRequest? Parse(string goal, bool explicitGit)
     {
         var text = goal.Trim();
@@ -36,11 +57,10 @@ internal sealed record RepositoryRequest(string Action, string? Branch = null, s
         if (command) text = Regex.Replace(text, @"^/?git\s*", "", options);
         if (text.Length > 500 || text.Any(char.IsControl)) return command || explicitGit ? new("help") : null;
         var lower = text.ToLowerInvariant();
+        if (AsksForStatus(lower) || (command || explicitGit) && lower.TrimEnd(' ', '?') == "status") return new("status");
         switch (lower)
         {
-            case "status" when command || explicitGit:
-            case "show git status": case "show repository status": case "what's the git status?":
-            case "show changes": case "show pending changes": return new("status");
+            case "show changes": return new("status");
             case "diff": case "show diff": case "show git diff": return new("diff");
             case "log" when command || explicitGit:
             case "show recent commits": case "recent commits": case "show git history": return new("log");

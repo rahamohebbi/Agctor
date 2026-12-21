@@ -1,0 +1,6 @@
+**
+!Agctor.sln
+!Directory.Build.props
+!Directory.Build.targets
+!global.json
+!Agctor*/*.csproj

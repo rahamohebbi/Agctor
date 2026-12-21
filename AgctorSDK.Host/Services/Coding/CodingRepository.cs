@@ -34,7 +34,7 @@ internal sealed partial class CodingWork
         if (request.ReadOnly)
         {
             Run.Status = "completed";
-            return $"{state.Input.Project} · Git {request.Action}";
+            return request.Action == "status" ? plan.Description : $"{state.Input.Project} · Git {request.Action}";
         }
         if (!approved || state.GitFingerprint != plan.Fingerprint)
         {
@@ -119,6 +119,68 @@ internal sealed class CodingRepository(string root, CancellationToken ct)
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, ct));
     }
 
+    private async Task<Plan> Status()
+    {
+        // One local snapshot gives both file state and tracking information.
+        // NUL separators preserve paths containing spaces or newlines.
+        var snapshot = await git.Run("status", "--porcelain=v2", "--branch", "--ahead-behind",
+            "--no-renames", "--untracked-files=all", "-z");
+        string? branch = null, upstream = null, tracking = null;
+        var paths = new List<string>();
+        int staged = 0, unstaged = 0, untracked = 0, conflicts = 0;
+        foreach (var row in snapshot.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (row.StartsWith("# branch.head ", StringComparison.Ordinal)) branch = row[14..];
+            else if (row.StartsWith("# branch.upstream ", StringComparison.Ordinal)) upstream = row[18..];
+            else if (row.StartsWith("# branch.ab ", StringComparison.Ordinal))
+            {
+                var counts = row[12..].Split(' ');
+                if (counts.Length == 2 && int.TryParse(counts[0], out var ahead) && int.TryParse(counts[1], out var behind))
+                    tracking = $"{ahead} ahead · {-behind} behind";
+            }
+            else if (!row.StartsWith('#'))
+            {
+                // Porcelain v2 has 8 fields before ordinary paths and 10 before unmerged paths.
+                int fields = row[0] switch { '1' => 8, 'u' => 10, '?' => 1, _ => 0 };
+                var parts = row.Split(' ', fields + 1);
+                if (fields == 0 || parts.Length != fields + 1)
+                    throw new InvalidOperationException("Unexpected Git status. Check the repository before continuing.");
+                var path = parts[^1];
+                if (path.Any(char.IsControl)) path = System.Text.Json.JsonSerializer.Serialize(path);
+                string label;
+                if (row[0] == '?') { untracked++; label = "Untracked"; }
+                else if (row[0] == 'u') { conflicts++; label = "Conflict"; }
+                else
+                {
+                    var xy = parts[1];
+                    if (xy[0] != '.') staged++;
+                    if (xy[1] != '.') unstaged++;
+                    label = xy[0] == '.' ? "Unstaged" : xy[1] == '.' ? "Staged" : "Staged + unstaged";
+                    label += $" ({xy})";
+                }
+                paths.Add($"{label}  {path}");
+            }
+        }
+        if (string.IsNullOrEmpty(branch)) throw new InvalidOperationException("Git did not report the current branch.");
+        var summary = paths.Count == 0 ? $"Working tree clean on {branch}."
+            : $"{paths.Count} changed {(paths.Count == 1 ? "file" : "files")} on {branch}.";
+        var output = new StringBuilder();
+        if (upstream != null) output.AppendLine($"{upstream} · {tracking ?? "comparison unavailable"} (last known)");
+        else output.AppendLine("No upstream branch configured.");
+        if (paths.Count > 0)
+        {
+            output.Append($"{staged} staged · {unstaged} unstaged · {untracked} untracked");
+            if (conflicts > 0) output.Append($" · {conflicts} conflicted");
+            output.AppendLine().AppendLine();
+            foreach (var path in paths)
+            {
+                if (output.Length + path.Length > 15950) { output.AppendLine("… File list truncated."); break; }
+                output.AppendLine(path);
+            }
+        }
+        return new(output.ToString().TrimEnd(), summary, Branch: branch);
+    }
+
     internal async Task<Plan> Prepare(RepositoryRequest request)
     {
         var action = request.Action;
@@ -133,6 +195,7 @@ internal sealed class CodingRepository(string root, CancellationToken ct)
         }
         if (!Directory.Exists(Metadata)) throw new InvalidOperationException("This project has no Git repository. Send “git init” first.");
         await git.Validate();
+        if (action == "status") return await Status();
         var branch = (await git.Run("branch", "--show-current")).Trim();
         var head = await Head();
         var header = $"{Project} · {(branch == "" ? "detached" : branch)} · {Short(head)}";
@@ -149,7 +212,6 @@ internal sealed class CodingRepository(string root, CancellationToken ct)
         var status = await git.Run("status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all");
         var rows = status.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         var display = header + "\n" + (rows.Length == 0 ? "Working tree clean." : string.Join("\n", rows));
-        if (action == "status") return new(display.TakeText(16000));
         if (rows.Any(s => s.Length < 4 || s.Any(char.IsControl))) throw new InvalidOperationException("Unrecognized Git path. Review the repository first.");
         var files = rows.Select(s => s[3..]).ToArray();
         if (action == "diff")
