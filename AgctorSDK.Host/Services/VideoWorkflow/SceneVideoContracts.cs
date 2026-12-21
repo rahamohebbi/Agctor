@@ -317,7 +317,11 @@ public sealed record SceneVideoEvidence(IReadOnlyList<string> Frames, string? Pr
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? NextOpening = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? NextOpeningCamera = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? Interior = null,
-    FilmScan? Scan = null, bool QualityEnabled = false, IReadOnlyList<FilmDesign>? Designs = null, int ExpectedDesigns = 0);
+    FilmScan? Scan = null, bool QualityEnabled = false, IReadOnlyList<FilmDesign>? Designs = null, int ExpectedDesigns = 0)
+{
+    public bool HasValidEnding() => Ending?.Valid() == true &&
+        (DurationSeconds is not { } duration || double.IsFinite(duration) && Ending.Seconds[^1] <= duration);
+}
 public sealed record SceneAnchorEvidence(
     int Slot,
     double DurationSeconds,
@@ -475,6 +479,8 @@ public interface ISceneAudioEngineer
 public interface ISceneVideoCritic
 {
     Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct);
+    Task<SceneContinuityReport> InspectEndingAsync(string prompt, SceneVideoEvidence evidence, CancellationToken ct) =>
+        CheckAsync(prompt, evidence, null, ct);
     Task<SceneBoundaryState?> InspectOpeningAsync(string? prompt, SceneBoundaryFrames opening, SceneCameraMotionEvidence? openingCamera, CancellationToken ct) =>
         Task.FromResult<SceneBoundaryState?>(null);
     Task<SceneVisualCueReport> InspectCuesAsync(string prompt, SceneCueFrames cueFrames, string? expectedDialogue, CancellationToken ct) =>

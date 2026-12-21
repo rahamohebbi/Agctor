@@ -165,6 +165,93 @@ public sealed class SceneVideoCriticTests
         Assert.Contains(result.Concerns, c => c.Contains("following clip", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData(1, 10, 10)]
+    [InlineData(45, 45, 45)]
+    [InlineData(180, 180, 90)]
+    [InlineData(300, 300, 90)]
+    [InlineData(900, 300, 90)]
+    public void Vision_budget_allows_slow_models_and_bounds_the_ending_check(int configured, int seconds, int endingSeconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(seconds), OllamaSceneVideoCritic.ReviewTimeout(configured));
+        Assert.Equal(TimeSpan.FromSeconds(endingSeconds), OllamaSceneVideoCritic.ReviewTimeout(configured, endingOnly: true));
+    }
+
+    private static SceneVideoEvidence EndingSamples() => new(["start", "middle", "end"],
+        PreviousExpected: true, NextExpected: true, QualityEnabled: true, Designs: [new("Lead", "reference")],
+        Ending: new(["e1", "e2", "e3"], [8.5, 9.25, 9.75]), DurationSeconds: 10,
+        EndingCamera: new("pan-left", -.12, 0, 0, "slow", .91, true));
+
+    [Theory]
+    [InlineData("observed", "passed")]
+    [InlineData("uncertain", "uncertain")]
+    public async Task Ending_check_only_reviews_three_saved_frames_and_never_certifies_a_cut(string status, string expected)
+    {
+        string? model = null;
+        var handler = new Handler(async request => {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = body.RootElement;
+            model = root.GetProperty("model").GetString();
+            var messages = root.GetProperty("messages");
+            Assert.Contains("ENDING", messages[0].GetProperty("content").GetString());
+            var user = messages[1];
+            Assert.Equal(new[] { "e1", "e2", "e3" }, user.GetProperty("images").EnumerateArray().Select(x => x.GetString()));
+            var context = user.GetProperty("content").GetString()!;
+            Assert.Contains("[8.5,9.25,9.75]", context);
+            Assert.Contains("pan-left", context);
+            Assert.DoesNotContain("omitted", context);
+            Assert.False(root.GetProperty("format").GetProperty("properties").TryGetProperty("findings", out _));
+            return new(HttpStatusCode.OK) { Content = JsonContent(new {
+                status, position = "At counter", motion = "Setting down bread", heldObjects = "Loaf",
+                completedActions = "Entered kitchen", camera = "Wide",
+                cameraTrack = new { movement = "pan", direction = "left", speed = "slow", framing = "wide", transitionGuidance = "Continue left" }
+            }) };
+        });
+        var result = await new OllamaSceneVideoCritic(new Factory(handler))
+            .InspectEndingAsync(new string('x', 2000) + "omitted", EndingSamples(), default);
+        Assert.Equal(expected, result.Status);
+        Assert.Equal(status, result.Ending!.Status);
+        Assert.Equal("Entered kitchen", result.Ending.CompletedActions);
+        Assert.False(string.IsNullOrWhiteSpace(model));
+        Assert.Equal(model, result.Model);
+        Assert.Null(result.TransitionStatus);
+        Assert.Null(result.Findings);
+    }
+
+    [Fact]
+    public async Task Ending_check_rejects_unusable_or_conflicting_evidence_before_inference()
+    {
+        var critic = new OllamaSceneVideoCritic(new Factory(new Handler(_ => throw new Exception("Unexpected model call"))));
+        var samples = EndingSamples();
+        foreach (var evidence in new[] {
+            samples with { Ending = null },
+            samples with { Ending = new(["a", "b", "c"], [8, 9, 9]) },
+            samples with { DurationSeconds = 9 },
+            samples with { EndingMotion = new(.4, "mixed", false) }
+        })
+        {
+            var result = await critic.InspectEndingAsync("Scene", evidence, default);
+            Assert.Equal("uncertain", result.Status);
+            Assert.Null(result.Ending);
+        }
+    }
+
+    [Fact]
+    public async Task Ending_check_preserves_uncertainty_on_malformed_results_and_timeouts_and_propagates_cancellation()
+    {
+        var critic = new OllamaSceneVideoCritic(new Factory(new Handler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent(new { status = "observed" }) }))));
+        var result = await critic.InspectEndingAsync("Scene", EndingSamples(), default);
+        Assert.Equal("uncertain", result.Status);
+        Assert.Null(result.Ending);
+        var slow = new OllamaSceneVideoCritic(new Factory(new Handler(_ => throw new OperationCanceledException("provider details"))));
+        result = await slow.InspectEndingAsync("Scene", EndingSamples(), default);
+        Assert.Equal("uncertain", result.Status);
+        Assert.Contains("timed out", result.Summary);
+        Assert.DoesNotContain("provider details", result.Summary);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slow.InspectEndingAsync("Scene", EndingSamples(), new CancellationToken(true)));
+    }
+
     [Fact]
     public async Task Inspect_opening_returns_observed_opening_state_for_anchor_clip()
     {

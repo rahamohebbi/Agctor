@@ -1081,11 +1081,11 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     run.DueAt = DateTimeOffset.UtcNow.AddSeconds(3);
                     return "Checking a second set of frames from the saved take.";
                 }
-                if (evidence?.Ending?.Valid() == true && clip.Continuity.Ending is { } ending && ending.Valid()) {
+                if (evidence?.HasValidEnding() == true && clip.Continuity.Ending is { } ending && ending.Valid()) {
                     // A contradictory frame-difference summary cannot stay "observed". The model is not upgraded the other way.
                     if (evidence.EndingMotion is { Consistent: false }) ending = ending with { Status = "uncertain" };
                     clip.Boundary = new(clip.ShotId, RenderKey(run, state), DateTimeOffset.UtcNow,
-                        clip.Continuity.Model ?? "configured-vision-model", evidence.Ending.Seconds, ending, evidence.DurationSeconds,
+                        clip.Continuity.Model ?? "configured-vision-model", evidence.Ending!.Seconds, ending, evidence.DurationSeconds,
                         evidence.OpeningCamera, evidence.EndingCamera);
                     await SaveBoundaryAsync(run.WorkspaceId, clip.Boundary, ct);
                 }
@@ -1778,31 +1778,19 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
     {
         var prior = state.Clips[state.Current - 1];
         var key = $"{run.Id}-{state.Current}-{prior.RenderAttempt}";
-        if (prior.Boundary?.RenderKey != key) prior.Boundary = null;
-        prior.Boundary ??= (await memory.ReadBoundariesAsync(run.WorkspaceId, prior.ShotId, key, ct)).FirstOrDefault();
-        if (prior.Boundary == null) {
-            SceneVideoEvidence? evidence = null; SceneContinuityReport? report = null;
-            try {
-                using (SceneVideoTrace.SwitchRole(SceneVideoRoles.VisualCritic)) {
-                    evidence = await production!.EvidenceAsync(key, ct);
-                    report = await critic!.CheckAsync(prior.VideoPrompt ?? prior.Prompt, evidence, null, ct);
-                }
-            } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) { log.LogWarning(ex, "Boundary inspection unavailable for {RunId}", run.Id); }
-            if (evidence?.Ending?.Valid() == true && report?.Ending is { } ending && ending.Valid()) {
-                if (evidence.EndingMotion is { Consistent: false }) ending = ending with { Status = "uncertain" };
-                prior.Boundary = new(prior.ShotId, key, DateTimeOffset.UtcNow, report.Model ?? "configured-vision-model", evidence.Ending.Seconds, ending, evidence.DurationSeconds,
-                    evidence.OpeningCamera, evidence.EndingCamera);
-                await SaveBoundaryAsync(run.WorkspaceId, prior.Boundary, ct);
-            }
-        }
-        if (prior.Boundary?.Ending is { Status: "observed" } observed && observed.Valid() && prior.Boundary is not null) return true;
-        if (SceneDirectorRecovery.CanDirect(state) && !prior.EndingRechecked)
+        if (prior.Boundary?.RenderKey != key || prior.Boundary.ShotId != prior.ShotId) prior.Boundary = null;
+        prior.Boundary ??= (await memory.ReadBoundariesAsync(run.WorkspaceId, prior.ShotId, key, ct))
+            .FirstOrDefault(b => b.ShotId == prior.ShotId && b.RenderKey == key);
+        if (prior.Boundary?.Ending is { Status: "observed" } observed && observed.Valid()) return true;
+
+        // The picture was already reviewed. Even with plan review on or Director Mode off,
+        // give the Visual Critic one checkpointed, ending-only pass instead of grading the take again.
+        if (prior.Accepted && !prior.EndingRechecked)
         {
             prior.EndingRechecked = true;
             run.Phase = "ending-recheck";
             SceneDirectorRecovery.Record(state, "prepare", "Check the previous ending again",
-                "The last movement could not be verified.", "Requesting different frames from the same take.",
+                "The last movement could not be verified.", "Checking three ending frames from the same take.",
                 "Visual Critic", state.Current - 1);
             return false;
         }
@@ -2519,9 +2507,10 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     state.Clips[state.Current].BoundaryNote = reply.Choice == "prompt" ? reply.Text!.Trim().Truncate(2000) : null;
                 }
                 else if (reply.Choice == "recheck") {
-                    // Shift the samples and look again. Typed words belong to the prompt choice, not this look.
-                    var previous = state.Clips[state.Current - 1];
-                    await InspectEndingAsync(run, previous, $"{run.Id}-{state.Current}-{previous.RenderAttempt}", ct);
+                    // An existing paused run gets the same bounded check, without another pass in prepare.
+                    run.Question = null;
+                    run.Reply = null;
+                    return await RecheckEndingAsync(run, state, ct);
                 } else throw new InvalidOperationException("Choose how to continue from the saved ending.");
                 run.Phase = "prepare"; break;
             case "continuity":

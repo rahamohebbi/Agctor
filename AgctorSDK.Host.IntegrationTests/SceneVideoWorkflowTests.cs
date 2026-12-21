@@ -3456,6 +3456,18 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     private sealed class Critic : ISceneVideoCritic
     {
         public string Status = "passed"; public string EndingStatus = "observed"; public int Calls; public bool Throw; public string? LastPrompt;
+        public int EndingCalls;
+        public bool TimedOut;
+        public bool EndingTimedOut;
+        public Task<SceneContinuityReport> InspectEndingAsync(string prompt, SceneVideoEvidence evidence, CancellationToken ct)
+        {
+            EndingCalls++;
+            LastPrompt = prompt;
+            return Task.FromResult(EndingTimedOut
+                ? new SceneContinuityReport("uncertain", "Ending inspection timed out.", [])
+                : new SceneContinuityReport(EndingStatus == "observed" ? "passed" : "uncertain", "Ending only", [],
+                    new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot", "Entered greenhouse", "Following")));
+        }
         public string? SummaryOverride;
         public string[]? ConcernsOverride;
         public Dictionary<string, FilmFinding>? Findings;
@@ -3463,6 +3475,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         public SceneBoundaryState? ObservedOpening;
         public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) {
             Calls++; LastPrompt = prompt; if(Throw) throw new HttpRequestException("Offline");
+            if (TimedOut) return Task.FromResult(new SceneContinuityReport("uncertain", "Visual review timed out.", []));
             var summary = SummaryOverride ?? "Sampled-frame review";
             var concerns = Status == "passed" ? [] : (ConcernsOverride ?? ["Check the outfit"]);
             return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision", Findings));

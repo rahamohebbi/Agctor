@@ -189,12 +189,18 @@ With **AI Director** on, the Director combines the latest crew checks for the cu
 | --- | --- |
 | Specialist review | The Director checks the take, dialogue and enabled crew findings together. A clean picture cannot clear a speech concern. |
 | Constrained model advice | The Planner sends a bounded text brief to the configured Ollama model. Its only valid response is a choice from the options the Director offers for this take. A missing or invalid choice can never authorize a new render. |
-| Evidence gathering | The Visual Critic can sample different frames from the same take. Before continuing a sequence it can check the preceding shot's last movement once more. Unresolved movement still requires a decision. |
+| Clip handoff | After a take is accepted, the Visual Critic reuses the saved ending for that take or checks just three ending frames once. This also works with AI Director off and plan review on. |
 | Corrective feedback | Turn on **Film quality review**, leave per-take review off and enable **Allow one corrective take per clip** for this sequence. A confirmed defect can then trigger one targeted render. The original take stays available and the replacement goes through the crew again. |
 | Checkpointing | A recommendation is bound to a render key, job and Scene Memory revision. The Director rechecks them before acting. Restarting the worker retains the decision and its budget. |
 | Job reconciliation | An uncertain submission sends the render agent to read the same key. A fresh progress change can extend a deadline once. A clock-based estimate alone cannot. |
 
 The corrective take uses GPU time and counts toward the scenario's attempt limit. The switch defaults off. Explicit review, saved retakes, dedicated narration, unresolved speech, incomplete scans and isolated signal peaks do not authorize an automatic corrective render. A model cannot approve a take, change dialogue, reset a job or select a paid voice.
+
+### Continuing from an accepted take
+
+Full visual reviews use the configured vision timeout, bounded to 10–300 seconds. The separate ending check uses at most 90 seconds. If the model cannot provide an observation, the workflow can use the exact accepted take's saved final frame and Scene Memory. The decision history records this fallback and the next shot receives explicit guidance that movement is unverified. The fallback neither approves a take nor submits a replacement render.
+
+Missing or conflicting frame evidence, a mismatched take or a model observation marked uncertain still requires review. **Check the ending again** on a paused sequence uses the same focused check. It never automatically starts another full review of that clip.
 
 ### Adaptive shot planning
 

@@ -130,32 +130,65 @@ public sealed partial class SceneVideoLoop
         var previous = state.Clips[state.Current - 1];
         var key = $"{run.Id}-{state.Current}-{previous.RenderAttempt}";
         if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before the ending check.";
+        previous.EndingRechecked = true;
+        run.Phase = "prepare";
+        SceneVideoEvidence? evidence = null;
+        SceneContinuityReport? report = null;
         try
         {
-            await InspectEndingAsync(run, previous, key, ct);
+            evidence = await production!.EvidenceAsync(key, true, ct);
+            if (evidence.HasValidEnding() && evidence.EndingMotion is not { Consistent: false })
+                report = await critic!.InspectEndingAsync(previous.VideoPrompt ?? previous.Prompt, evidence, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception) { log.LogWarning("Ending check unavailable for run {RunId}", run.Id); }
-        var verified = previous.Boundary?.RenderKey == key && previous.Boundary.Ending is { Status: "observed" } end && end.Valid();
-        run.Phase = "prepare";
-        if (!verified) AskBoundary(run);
-        SceneDirectorRecovery.Record(state, "ending-recheck", verified ? "Continue from the observed ending" : "Hold the next shot",
-            verified ? "The second sample confirmed the last movement." : "The last movement is still uncertain.",
-            verified ? "Preparing the next shot." : "Waiting for transition guidance.", "Visual Critic", state.Current - 1);
-        return verified ? "Ending confirmed using the saved take." : "The ending still needs review.";
+        ct.ThrowIfCancellationRequested();
+
+        if (report?.Ending is { } ending && ending.Valid())
+        {
+            if (report.Status != "passed" || report.Concerns.Count != 0)
+                ending = ending with { Status = "uncertain" };
+            var observation = new AgctorSDK.Core.SceneMemory.SceneBoundaryObservation(previous.ShotId, key,
+                DateTimeOffset.UtcNow, report.Model ?? "configured-vision-model", evidence!.Ending!.Seconds, ending,
+                evidence.DurationSeconds, evidence.OpeningCamera, evidence.EndingCamera);
+            await SaveBoundaryAsync(run.WorkspaceId, observation, ct);
+            previous.Boundary = observation;
+            if (ending.Status == "observed")
+            {
+                SceneDirectorRecovery.Record(state, "ending-recheck", "Continue from the observed ending",
+                    "The ending frames confirmed the last movement.", "Preparing the next shot.", "Visual Critic", state.Current - 1);
+                return "Ending confirmed using the saved take.";
+            }
+        }
+
+        // An unavailable description is different from a conflicting observation. Cynelo
+        // checks the same render receipt and previous take again before using the frame.
+        if (previous.Boundary == null && evidence?.HasValidEnding() == true &&
+            evidence.EndingMotion is not { Consistent: false } &&
+            (report == null || report is { Status: "uncertain", Ending: null, Concerns.Count: 0 }) &&
+            CanContinueFromFrame(run, state, previous))
+        {
+            state.Clips[state.Current].BoundaryBypass = true;
+            SceneDirectorRecovery.Record(state, "ending-recheck", "Continue from the saved final frame",
+                "The visual check could not describe the ending of the accepted take.",
+                "Using the frame and Scene Memory. Movement remains unverified.", "Visual Critic", state.Current - 1);
+            return "Continuing from the accepted clip’s saved final frame. Ending movement remains unverified.";
+        }
+
+        AskBoundary(run);
+        SceneDirectorRecovery.Record(state, "ending-recheck", "Hold the next shot",
+            "The last movement is still uncertain.", "Waiting for transition guidance.", "Visual Critic", state.Current - 1);
+        return "The ending still needs review.";
     }
 
-    private async Task InspectEndingAsync(AgentRun run, SceneVideoClip previous, string key, CancellationToken ct)
+    private static bool CanContinueFromFrame(AgentRun run, SceneVideoState state, SceneVideoClip previous)
     {
-        var evidence = await production!.EvidenceAsync(key, true, ct);
-        var report = await critic!.CheckAsync(previous.VideoPrompt ?? previous.Prompt, evidence, null, ct);
-        if (evidence.Ending?.Valid() != true || report.Ending is not { } ending || !ending.Valid()) return;
-        if (evidence.EndingMotion is { Consistent: false } || report.Status != "passed" || report.Concerns.Count != 0)
-            ending = ending with { Status = "uncertain" };
-        var observed = new AgctorSDK.Core.SceneMemory.SceneBoundaryObservation(previous.ShotId, key,
-            DateTimeOffset.UtcNow, report.Model ?? "configured-vision-model", evidence.Ending.Seconds, ending,
-            evidence.DurationSeconds, evidence.OpeningCamera, evidence.EndingCamera);
-        await SaveBoundaryAsync(run.WorkspaceId, observed, ct);
-        previous.Boundary = observed;
+        if (!previous.Accepted || !previous.VisualAccepted || previous.Status != "completed" ||
+            previous.ShotId != $"{run.Id}-{state.Current}" || previous.RenderAttempt < 1 ||
+            string.IsNullOrWhiteSpace(previous.ProviderJobId) || previous.PendingTake != null ||
+            !HttpSceneVideoRenderer.ValidArtifactUrl(previous.VideoUrl) ||
+            !HttpSceneVideoRenderer.ValidArtifactUrl(previous.LastFrameUrl)) return false;
+        return previous.Takes.Count == 0 || SceneDirectorRecovery.CurrentTake(previous) is { } take &&
+            take.VideoUrl == previous.VideoUrl && take.LastFrameUrl == previous.LastFrameUrl;
     }
 }

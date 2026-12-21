@@ -12,7 +12,8 @@ internal static class SceneDirectorRecovery
     public static void Record(SceneVideoState state, string phase, string action, string reason, string outcome,
         string source = "Director", int? index = null)
     {
-        if (!SceneDirectorPolicy.Active(state)) return;
+        // The handoff of an accepted clip also runs in manually reviewed sequences.
+        if (!SceneDirectorPolicy.Active(state) && phase != "ending-recheck") return;
         int? slot = index is >= 0 && index < state.Clips.Count ? SceneDirectorPolicy.FirstSlot(state) + index : null;
         var history = state.DirectorDecisions;
         history.Add(new(DateTimeOffset.UtcNow, slot, phase, action, reason, outcome, source));
