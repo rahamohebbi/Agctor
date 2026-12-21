@@ -195,7 +195,7 @@ public sealed class SceneVideoScenario(
             Instructions = config.TryGetProperty("instructions", out var guidance) ? guidance.GetString()! : "" };
         // Preserve existing-client hashes for requests that specified a workspace before story modes existed.
         var serialized = input.StoryMode == null && mode == "continue" && input.AudioModel == null && input.SpeechLanguage == null && input.ProjectId == null && input.NarrationMode == null
-            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null && input.References == null && input.DirectorMode == null && input.FilmQuality == null && input.ReviewTakes == null
+            && input.ReplaceClipIndex == null && input.ContinuityMedia == null && input.KeepLaterClips == null && input.References == null && input.DirectorMode == null && input.FilmQuality == null && input.ReviewTakes == null && input.AllowDirectorRetake == null
             ? JsonSerializer.Serialize(new { scenarioId, input = new { input.RequestId, input.WorkspaceId, input.Prompt, input.TotalSeconds, input.ClipSeconds, input.Model, input.ReviewPlan } })
             : JsonSerializer.Serialize(new { scenarioId, input });
         return await runs.CreateAsync(new AgentRun { RequestId = input.RequestId, ScenarioId = scenarioId,

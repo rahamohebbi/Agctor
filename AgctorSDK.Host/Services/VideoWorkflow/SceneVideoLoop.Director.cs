@@ -1,0 +1,161 @@
+using AgctorSDK.Core.Workflows;
+
+namespace AgctorSDK.Host.Services.VideoWorkflow;
+
+public sealed partial class SceneVideoLoop
+{
+    private async Task<string> RequestDirectorAdviceAsync(AgentRun run, SceneVideoState state,
+        SceneVideoClip clip, CancellationToken ct)
+    {
+        var choices = SceneDirectorRecovery.Options(state, clip);
+        string? choice = null;
+        if (choices.Count > 0 && directorAdvisor != null)
+        {
+            try
+            {
+                var advice = await directorAdvisor.RecommendAsync(state, choices, ct);
+                if (advice != null && choices.Contains(advice, StringComparer.Ordinal)) choice = advice;
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                log.LogWarning("Director advice unavailable for run {RunId}", run.Id);
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        state.DirectorProposal = new(RenderKey(run, state), clip.ProviderJobId, state.WorkspaceRevision, choice);
+        run.Phase = "director-review";
+        return choice == null ? "No valid recommendation. The Director will apply the fallback rules."
+            : "The Planner returned a recommendation for this take.";
+    }
+
+    private async Task<string> DecideTakeAsync(AgentRun run, SceneVideoState state,
+        SceneVideoClip clip, string label, CancellationToken ct)
+    {
+        var proposal = state.DirectorProposal;
+        var options = SceneDirectorRecovery.Options(state, clip);
+        if (options.Count > 0 && proposal == null && directorAdvisor != null)
+        {
+            run.Phase = "director-advice";
+            return "Asking the Planner to compare the current crew findings with the intended shot.";
+        }
+        // Revalidate on the Director's own tick, including after an actor restart. The
+        // renderer checks Scene Memory again immediately before any external write.
+        if (await UnchangedAsync(run, state, ct) == null)
+        {
+            state.DirectorProposal = null;
+            SceneDirectorRecovery.Record(state, run.Phase, "Pause the decision",
+                "Scene Memory changed since the crew review.", "The previous take is preserved.", index: state.Current);
+            return "The shot changed during review.";
+        }
+        state.DirectorProposal = null;
+        var current = proposal == null || proposal.RenderKey == RenderKey(run, state) &&
+            proposal.JobId == clip.ProviderJobId && proposal.Revision == state.WorkspaceRevision;
+        var action = current && proposal?.Choice is { } choice && options.Contains(choice) ? choice : null;
+        if (!current || clip.Continuity is not { Status: "passed", Concerns.Count: 0 } ||
+            clip.Continuity.TransitionStatus is "uncertain" or "concerns")
+            clip.VisualAccepted = false;
+        if (!clip.VisualAccepted)
+        {
+            var reason = SceneDirectorRecovery.Finding(clip);
+            var source = action == null ? "Director" : "Director and Planner";
+            if (current && (action == "recheck" || action == null && options.Contains("recheck")))
+            {
+                clip.VisualRechecks++;
+                clip.Boundary = null;
+                clip.VisualCues = null;
+                run.Phase = "critic";
+                SceneDirectorRecovery.Record(state, "director-review", "Recheck the saved take", reason,
+                    "Sampling different frames without a new render.", source, state.Current);
+                return $"{label} · {reason} Checking another set of frames.";
+            }
+            if (action != null && action != "escalate")
+            {
+                var correction = SceneDirectorRecovery.Correction(action);
+                if (SceneDirectorRecovery.CurrentTake(clip)?.Findings.GetValueOrDefault(action)?.At is { } seconds)
+                    correction = FormattableString.Invariant($"At {seconds:0.##}s, correct {action}. ") + correction;
+                var original = clip.RenderAttempt;
+                clip.VisualRevisionContext = null;
+                clip.TransitionCorrection = correction;
+                StartVisualRetry(run, state, clip);
+                clip.DirectorRetakeAttempt = clip.RenderAttempt;
+                run.Phase = "submit";
+                SceneDirectorRecovery.Record(state, "director-review", $"Correct {action} in take {clip.RenderAttempt}",
+                    reason, $"Take {original} saved. One corrective render scheduled.", source, state.Current);
+                return $"{label} · {reason} {correction}";
+            }
+            var outcome = !current ? "The recommendation no longer matches this take."
+                : clip.DirectorRetakeAttempt != null ? "The corrective take still needs review."
+                : options.Count > 0 && action == null ? "No valid model recommendation. No new render started."
+                : "Waiting for your choice. No new render started.";
+            SceneDirectorRecovery.Record(state, run.Phase, "Keep the take for review", reason, outcome, source, state.Current);
+        }
+        else if (state.SpeechReviewEnabled && clip.SpeechVerified != true && !Dedicated(state))
+        {
+            SceneDirectorRecovery.Record(state, run.Phase, "Keep the visuals and pause for dialogue",
+                "The picture passed, but the recorded speech could not be verified.",
+                "Your audio choice is required.", "Dialogue Supervisor", state.Current);
+        }
+        else
+        {
+            SceneDirectorRecovery.Record(state, run.Phase, $"Select take {clip.RenderAttempt}",
+                state.SpeechReviewEnabled && !Dedicated(state) ? "The picture and speech checks passed."
+                    : "The visual checks passed.",
+                state.AudioEnabled ? "Continuing to audio." : "Ready for assembly.", "Director and crew", state.Current);
+        }
+        return ReviewChecks(run, state, label);
+    }
+
+    private static void StartVisualRetry(AgentRun run, SceneVideoState state, SceneVideoClip target)
+    {
+        target.ReplacesJobKey = RenderKey(run, state);
+        target.VisualRetries++;
+        target.RenderAttempt++;
+        ResetRender(target);
+        target.Continuity = null; target.Speech = null; target.SpeechVerified = null;
+        target.Accepted = false; target.VisualAccepted = false; target.SpeechAccepted = false;
+        target.AudioDecision = null; target.AudioReviewRequired = false;
+        target.VideoUrl = null; target.LastFrameUrl = null; target.Status = "ready";
+    }
+
+    private string ContinueProgressingJob(AgentRun run, SceneVideoState state, SceneRenderJob job, string label)
+    {
+        SceneDirectorRecovery.Record(state, run.Phase, "Extend the wait once",
+            "The same job reported fresh progress at its deadline.", "Tracking the original job.",
+            "Render agent", state.Current);
+        return AcceptJob(run, state, job, label) + " Progress verified. Extending the wait once.";
+    }
+
+    private async Task<string> RecheckEndingAsync(AgentRun run, SceneVideoState state, CancellationToken ct)
+    {
+        var previous = state.Clips[state.Current - 1];
+        var key = $"{run.Id}-{state.Current}-{previous.RenderAttempt}";
+        if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before the ending check.";
+        try
+        {
+            await InspectEndingAsync(run, previous, key, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { log.LogWarning("Ending check unavailable for run {RunId}", run.Id); }
+        var verified = previous.Boundary?.RenderKey == key && previous.Boundary.Ending is { Status: "observed" } end && end.Valid();
+        run.Phase = "prepare";
+        if (!verified) AskBoundary(run);
+        SceneDirectorRecovery.Record(state, "ending-recheck", verified ? "Continue from the observed ending" : "Hold the next shot",
+            verified ? "The second sample confirmed the last movement." : "The last movement is still uncertain.",
+            verified ? "Preparing the next shot." : "Waiting for transition guidance.", "Visual Critic", state.Current - 1);
+        return verified ? "Ending confirmed using the saved take." : "The ending still needs review.";
+    }
+
+    private async Task InspectEndingAsync(AgentRun run, SceneVideoClip previous, string key, CancellationToken ct)
+    {
+        var evidence = await production!.EvidenceAsync(key, true, ct);
+        var report = await critic!.CheckAsync(previous.VideoPrompt ?? previous.Prompt, evidence, null, ct);
+        if (evidence.Ending?.Valid() != true || report.Ending is not { } ending || !ending.Valid()) return;
+        if (evidence.EndingMotion is { Consistent: false } || report.Status != "passed" || report.Concerns.Count != 0)
+            ending = ending with { Status = "uncertain" };
+        var observed = new AgctorSDK.Core.SceneMemory.SceneBoundaryObservation(previous.ShotId, key,
+            DateTimeOffset.UtcNow, report.Model ?? "configured-vision-model", evidence.Ending.Seconds, ending,
+            evidence.DurationSeconds, evidence.OpeningCamera, evidence.EndingCamera);
+        await SaveBoundaryAsync(run.WorkspaceId, observed, ct);
+        previous.Boundary = observed;
+    }
+}

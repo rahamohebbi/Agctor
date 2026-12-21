@@ -109,6 +109,7 @@ public static class HostWebServiceExtensions
         services.AddSingleton<Services.Coding.IAgentSandbox, Services.Coding.ProjectChecks>();
         services.AddSingleton<Services.Coding.CodingFlow>();
         services.AddHostedService<Services.Coding.CodingWorker>();
+        services.AddSingleton<Services.VideoWorkflow.ISceneDirectorAdvisor, Services.VideoWorkflow.OllamaDirectorAdvisor>();
         services.AddSingleton<Services.VideoWorkflow.SceneVideoLoop>();
         services.AddHostedService<Services.VideoWorkflow.SceneVideoWorker>();
 

@@ -33,10 +33,13 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? DirectorMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? FilmQuality = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? ReviewTakes = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? ReviewTakes = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? AllowDirectorRetake = null);
 public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
+    public List<SceneDirectorDecision> DirectorDecisions { get; set; } = [];
+    public SceneDirectorProposal? DirectorProposal { get; set; }
     public SceneRetake? Retake { get; set; }
     public bool ResolvingSavedRetake { get; set; }
     // Stored with the run so process restarts never reset a retry budget.
@@ -176,6 +179,8 @@ public sealed class SceneVideoClip
     public bool VisualAccepted { get; set; }
     public bool SpeechAccepted { get; set; }
     public int VisualRechecks { get; set; }
+    public bool EndingRechecked { get; set; }
+    public int? DirectorRetakeAttempt { get; set; }
     public int SpeechRechecks { get; set; }
     public bool TimelinePrepared { get; set; }
     public bool? SpeechVerified { get; set; }

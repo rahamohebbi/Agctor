@@ -181,6 +181,21 @@ Cynelo-created runs now capture an optional `ProjectId` in their immutable input
 
 Plan review checkpoints each validated clip in the run's projected workspace. Later previews retrieve participants from those checked clips, even before any real shot has been committed. A failed clip can be retried after an actor or service restart without reinterpreting earlier checked clips or submitting video. Explicit background music is interpreted as a Music entity (other sounds as Audio), and the model schema requires 1–20 participant references per event; the normal validation and correction pass still checks those references. Public failure messages distinguish invalid interpretations, timeouts and service errors without exposing model output or upstream response bodies. Regression coverage includes orphan music events and recovery at the second clip's review boundary.
 
+### Director decisions and recovery
+
+With **AI Director** on, the Director combines the latest crew checks for the current take. Open **Director decisions** in Cynelo to see the action, reason, immediate outcome, source and time. The run keeps its latest 96 decisions in `state.directorDecisions`, oldest first. A scheduled action and its later result appear separately.
+
+| Technique | How it works in a sequence |
+| --- | --- |
+| Specialist review | The Director checks the take, dialogue and enabled crew findings together. A clean picture cannot clear a speech concern. |
+| Constrained model advice | The Planner sends a bounded text brief to the configured Ollama model. Its only valid response is a choice from the options the Director offers for this take. A missing or invalid choice can never authorize a new render. |
+| Evidence gathering | The Visual Critic can sample different frames from the same take. Before continuing a sequence it can check the preceding shot's last movement once more. Unresolved movement still requires a decision. |
+| Corrective feedback | Turn on **Film quality review**, leave per-take review off and enable **Allow one corrective take per clip** for this sequence. A confirmed defect can then trigger one targeted render. The original take stays available and the replacement goes through the crew again. |
+| Checkpointing | A recommendation is bound to a render key, job and Scene Memory revision. The Director rechecks them before acting. Restarting the worker retains the decision and its budget. |
+| Job reconciliation | An uncertain submission sends the render agent to read the same key. A fresh progress change can extend a deadline once. A clock-based estimate alone cannot. |
+
+The corrective take uses GPU time and counts toward the scenario's attempt limit. The switch defaults off. Explicit review, saved retakes, dedicated narration, unresolved speech, incomplete scans and isolated signal peaks do not authorize an automatic corrective render. A model cannot approve a take, change dialogue, reset a job or select a paid voice.
+
 ### Adaptive shot planning
 
 During `plan-review`, `Agctor:SceneVideo:PlanCheckTimeoutSeconds` sets the initial window, seven minutes by default. A validated first extraction or a newly completed section renews the window. Waiting for a model, splitting a section, repeating a status update, attempting a repair and reloading a checkpoint do not renew it. The activity feed records extensions. The per-call limit remains `Agctor:SceneMemory:Interpretation:CallTimeoutSeconds`, three minutes by default.

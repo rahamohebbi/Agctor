@@ -818,7 +818,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         await runs.SaveAsync(lease, "test", "ready", "Ready"); return (await runs.GetAsync(run.Id))!;
     }
     private async Task<AgentRun> ActorTick(string id, bool delaySavedReply = false,
-        IScenePromptInterpreter? sceneInterpreter = null, TimeProvider? clock = null)
+        IScenePromptInterpreter? sceneInterpreter = null, TimeProvider? clock = null, ISceneDirectorAdvisor? advisor = null)
     {
         using var runtime = new InMemoryActorRuntime(); await runtime.InitializeAsync(new Dictionary<string, object>());
         // Reopen the durable store each step to exercise restart boundaries.
@@ -829,7 +829,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
             reopened = proxy;
         }
         var loop = new SceneVideoLoop(reopened, memory, planner, sceneInterpreter ?? interpreter, renderer, options,
-            NullLogger<SceneVideoLoop>.Instance, production: production, critic: critic, audio: audio)
+            NullLogger<SceneVideoLoop>.Instance, production: production, critic: critic, audio: audio, directorAdvisor: advisor)
             { PlanClock = clock ?? TimeProvider.System };
         var worker = new SceneVideoWorker(reopened, loop, runtime, options, NullLogger<SceneVideoWorker>.Instance);
         var lease = await reopened.ClaimAsync(TimeSpan.FromMinutes(1), monitors: SceneVideoLoop.WaitMonitors);
@@ -3374,6 +3374,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         public SceneSpeechReport Speech = new("detected","en",.98,"Hello my friend","English speech");
         public SceneMotionSummary? EndingMotion;
         public bool Shifted;
+        public FilmScan? Scan;
+        public async Task<SceneVideoEvidence> FilmEvidenceAsync(string key, bool recheck, CancellationToken ct) =>
+            (await EvidenceAsync(key, recheck, ct)) with { Scan = Scan };
         public Task<SceneVideoEvidence> EvidenceAsync(string key, bool recheck, CancellationToken ct) { Shifted = recheck; return EvidenceAsync(key, ct); }
         public Task<SceneSpeechReport> InspectSpeechAsync(string key,CancellationToken ct) { SpeechCalls++; return Task.FromResult(Speech); }
         public int PreviewCalls; public bool PreviewAvailable = true;
@@ -3455,13 +3458,14 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         public string Status = "passed"; public string EndingStatus = "observed"; public int Calls; public bool Throw; public string? LastPrompt;
         public string? SummaryOverride;
         public string[]? ConcernsOverride;
+        public Dictionary<string, FilmFinding>? Findings;
         public int OpeningCalls;
         public SceneBoundaryState? ObservedOpening;
         public Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct) {
             Calls++; LastPrompt = prompt; if(Throw) throw new HttpRequestException("Offline");
             var summary = SummaryOverride ?? "Sampled-frame review";
             var concerns = Status == "passed" ? [] : (ConcernsOverride ?? ["Check the outfit"]);
-            return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision"));
+            return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision", Findings));
         }
         public Task<SceneBoundaryState?> InspectOpeningAsync(string? prompt, SceneBoundaryFrames opening, SceneCameraMotionEvidence? openingCamera, CancellationToken ct)
         {
@@ -3762,6 +3766,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
 
         public bool IsConfigured { get; set; } = true;
         public bool LoseResponse;
+        public SceneRenderInterventionException? SubmitError;
         public bool ReportQueued;
         public string PollStatus = "running";
         public bool PollFailure;
@@ -3772,6 +3777,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         public Task<SceneRenderJob> EnsureAsync(string key, SceneRenderRequest request, CancellationToken ct)
         {
             Keys.Add(key); Requests.Add(request);
+            if (SubmitError != null) throw SubmitError;
             if (LoseResponse) throw new HttpRequestException("Lost response after submission");
             if (ReportQueued) return Task.FromResult(new SceneRenderJob(key, "queued", References: new(8, 10, 5)));
             return Task.FromResult(new SceneRenderJob(key, "completed", $"https://cynelo.test/video/{request.ClipNumber}.mp4", $"https://cynelo.test/frame/{request.ClipNumber}.jpg"));
