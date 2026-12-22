@@ -90,7 +90,8 @@ public static class HostWebServiceExtensions
         // Topology catalog resolves after IScenarioCatalog (registered below) so admission→audio migration can read the flow.
         services.AddHttpClient("Coding", client => client.Timeout = TimeSpan.FromMinutes(5))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-        services.AddSingleton<AgctorSDK.CodeGraph.Workspace.SourceIndex>();
+        services.AddSingleton(sp => new AgctorSDK.CodeGraph.Workspace.SourceIndex(
+            sp.GetRequiredService<Services.Coding.CodingWorkspace>().IndexDirectory));
         services.AddSingleton<Services.Coding.CodingWorkspace>();
         services.AddSingleton<Services.Coding.CodingRetrieval>();
         services.TryAddSingleton<IRetrievalProvider<RagPassageQuery, RagQueryResult>, LocalPassageRetriever>();

@@ -15,6 +15,20 @@ public sealed class CodingRepositoryTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Theory]
+    [InlineData("check git status for Agctor project")]
+    [InlineData("Please show me the Git status of the AGCTOR repository?")]
+    [InlineData("git status in project AGCTOR")]
+    [InlineData("What's the status of AGCTOR?")]
+    public void Named_status_matches_only_the_primary_project(string text)
+    {
+        Assert.Equal("status", RepositoryRequest.Parse(text, false, "AGCTOR")?.Action);
+        Assert.Equal("status", RepositoryRequest.Parse(text, true, "AGCTOR")?.Action);
+        Assert.NotEqual("status", RepositoryRequest.Parse(text, false, "other")?.Action);
+        Assert.NotEqual("status", RepositoryRequest.Parse(text + " and push", false, "AGCTOR")?.Action);
+        Assert.NotEqual("status", RepositoryRequest.Parse("Explain " + text, false, "AGCTOR")?.Action);
+    }
+
+    [Theory]
     [InlineData("are there any outstanding changes in the current git branch ?", "status")]
     [InlineData("Do we have any uncommitted changes?", "status")]
     [InlineData("Please check for pending changes on this branch.", "status")]
@@ -239,6 +253,13 @@ public sealed class CodingRepositoryTests : IDisposable
         }
         Task<HttpResponseMessage> Reply(AgentRun run, string choice) => client.PostAsJsonAsync(
             $"/api/coding/runs/{run.Id}/reply", new { run.Revision, questionId = run.Question!.Id, choice });
+        foreach (var mode in new[] { "auto", "ask", "git" })
+        {
+            var check = await Send("check git status for Agctor project", null, mode: mode);
+            Assert.Contains("Working tree clean on main", check.Summary);
+            Assert.Equal("git", CodingState.Read(check).Input.Mode);
+            Assert.Null(CodingState.Read(check).Context);
+        }
         var draft = await Send("Clarify the Planner description in CodingTeam.cs", null, mode: "edit");
         Assert.Equal("proposed", CodingState.Read(draft).Disposition);
         Assert.DoesNotContain(After, File.ReadAllText(file));

@@ -251,7 +251,8 @@
     let selection = { projects: [], create: false }, draftId = '';
     const drafts = new Map();
     const chosen = () => selection.projects[0];
-    const memory = window.createCodingMemory?.({ el, api, make, getHead: () => head });
+    const indexedProjects = () => selection.projects.filter(name => home?.projects.includes(name));
+    const memory = window.createCodingMemory?.({ el, api, make, getHead: () => head, getProjects: indexedProjects });
     const contextMeter = window.createCodingContext?.({ el, goal, mode, getHome: () => home,
         getProjects: () => selection.projects, photoCount: () => photos?.count || 0 });
     const projectList = make('div', '', 'cc-project-list');
@@ -310,7 +311,7 @@
         el('stop').hidden = !watching || ['Apply', 'Revert', 'Git'].includes(watching.phase);
         el('stop').disabled = busy;
         el('graph').disabled = !head && !home?.team?.length;
-        if (memory) memory.disabled = !head;
+        if (memory) memory.disabled = !head && !indexedProjects().length;
         contextMeter?.refresh();
         project.disabled = busy || !!editor || !home;
         folder.disabled = busy;
@@ -831,6 +832,7 @@
     }
     function showProjects(next) {
         selection = next;
+        memory?.refreshProjects();
         const { projects, create } = next;
         const self = isAgctor(projects[0]) && !create;
         el('idle-title').textContent = self ? 'Improve AGCTOR' : idleTitle;

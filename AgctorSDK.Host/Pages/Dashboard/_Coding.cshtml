@@ -11,7 +11,7 @@
             <button id="cc-menu" class="cc-btn" aria-label="Show recent chats" aria-controls="cc-sidebar" aria-expanded="false">☰</button>
             <select id="cc-project" aria-label="Add project to this chat"><option value="">Choose a project</option></select>
             <input id="cc-name" placeholder="New folder name" aria-label="New project folder name" maxlength="160" hidden />
-            <button id="cc-memory" type="button" class="cc-btn" aria-label="Chat memory graph" title="Chat memory graph" disabled>
+            <button id="cc-memory" type="button" class="cc-btn" aria-label="Chat memory and source index" title="Chat memory and source index" disabled>
                 <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
                     <ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10c0 4 14 4 14 0V5M3 10c0 4 14 4 14 0"/>
                 </svg><span>Memory</span>
@@ -112,7 +112,7 @@
     </section>
     <dialog id="cc-memory-dialog" aria-labelledby="cc-memory-title">
         <header class="cc-bar">
-            <h2 id="cc-memory-title">Chat memory</h2>
+            <h2 id="cc-memory-title">Memory</h2>
             <button type="button" class="cc-btn" id="cc-memory-close">Close</button>
         </header>
         <div id="cc-memory-body"></div>

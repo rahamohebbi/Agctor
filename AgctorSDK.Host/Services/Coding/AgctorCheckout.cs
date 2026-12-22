@@ -53,7 +53,8 @@ internal static class AgctorCheckout
         var area = Areas.FirstOrDefault(a => Regex.IsMatch(goal, @"\b(?:" + a.Topic + @")\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
         var anchors = new List<SourceHit>();
-        var cap = 10800 / Math.Max(6, input.ProjectNames.Length + 2);
+        var limit = Math.Max(context.Hits.Length, Math.Max(6, input.ProjectNames.Length + 2));
+        var cap = 10800 / limit;
         // Honor exact source paths before suggested files. Neither memory nor the model
         // can extend the source policy or move the lookup to a different checkout.
         var named = Regex.Matches(input.Goal, @"(?<![\w./\\-])(?:Agctor[\w.]+/|docs/)[\w./-]+\w")
@@ -80,7 +81,7 @@ internal static class AgctorCheckout
         if (input.Multi) remaining = remaining.OrderBy(h => input.Target(h.Path) == input.Project);
         return context with
         {
-            Hits = anchors.Concat(remaining).Take(Math.Max(6, input.ProjectNames.Length + 2))
+            Hits = anchors.Concat(remaining).Take(limit)
                 .Select(h => h with { Excerpt = h.Excerpt.TakeText(cap) }).ToArray(),
             Ranking = context.Ranking + " · AGCTOR source and tests"
         };

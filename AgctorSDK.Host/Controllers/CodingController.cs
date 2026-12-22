@@ -130,7 +130,7 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             return BadRequest(new { error = "Choose a primary project and a chat mode." });
         workspace.ValidateProjects(ChatProjects.From(input));
         var command = input.Mode is "auto" or "ask" && input.Images is not { Length: > 0 } && photoCount == 0
-            ? RepositoryRequest.Parse(input.Goal, false) : null;
+            ? RepositoryRequest.Parse(input.Goal, false, input.Project) : null;
         var git = input.Mode == "git" || command != null && (input.Mode == "auto" || command.Action == "status");
         var suite = input.Mode switch
         {
@@ -311,6 +311,25 @@ public sealed class CodingController(CodingWorkspace workspace, OllamaServers se
             messages.Add(Message(run));
         messages.Reverse();
         return Ok(messages);
+    }
+
+    public sealed record ProjectIndexRequest(string Project, bool IncludeGraph = false);
+
+    [HttpPost("source-index")]
+    public async Task<IActionResult> SourceIndexForProject(ProjectIndexRequest request,
+        [FromServices] SourceIndex index, CancellationToken ct)
+    {
+        try
+        {
+            var root = workspace.Project(request.Project);
+            if (!Directory.Exists(root)) return NotFound(new { error = "Project folder is unavailable." });
+            var map = await index.MapAsync(root, ct);
+            if (request.IncludeGraph) return Ok(map);
+            return Ok(new { files = map.Paths.Length, map.Reused, map.Limited, map.Persisted });
+        }
+        catch (ArgumentException) { return BadRequest(new { error = "Select an existing project folder." }); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { return Conflict(new { error = "Could not refresh this index. Check folder access and retry." }); }
     }
 
     [HttpGet("runs/{id}/memory")]

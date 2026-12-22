@@ -47,12 +47,28 @@ internal sealed record RepositoryRequest(string Action, string? Branch = null, s
             || Matches(@"have (?:we|i) (?:already )?(?:committed|pushed) everything|is everything (?:committed|pushed)|is there anything (?:left )?to (?:commit|push)");
     }
 
-    internal static RepositoryRequest? Parse(string goal, bool explicitGit)
+    internal static RepositoryRequest? Parse(string goal, bool explicitGit, string? primary = null)
     {
         var text = goal.Trim();
         if (!text.EndsWith(" .", StringComparison.Ordinal)) text = text.TrimEnd('.', '!');
         const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         text = Regex.Replace(text, @"^(?:please |can you |could you |let'?s )+", "", options);
+        // A named status question is read-only. Never use the captured name to select a folder.
+        if (primary != null && text.Length <= 500 && !text.Any(char.IsControl))
+        {
+            var question = string.Join(' ', text.TrimEnd(' ', '?', '.', '!').Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            var named = Regex.Match(question,
+                @"\A(?:(?:check|show(?: me)?|what is|what's|get) )?(?:the )?(?:git status|repo status|status) (?:for|of|in|on) (?:the )?(?<name>.+)\z",
+                options | RegexOptions.NonBacktracking);
+            if (named.Success)
+            {
+                var requested = named.Groups["name"].Value;
+                foreach (var kind in new[] { "", " project", " repo", " repository" })
+                    if (requested.Equals(primary + kind, StringComparison.OrdinalIgnoreCase) ||
+                        requested.Equals(kind.TrimStart() + " " + primary, StringComparison.OrdinalIgnoreCase))
+                        return new("status");
+            }
+        }
         bool command = Regex.IsMatch(text, @"^/?git(?:\s|$)", options);
         if (command) text = Regex.Replace(text, @"^/?git\s*", "", options);
         if (text.Length > 500 || text.Any(char.IsControl)) return command || explicitGit ? new("help") : null;

@@ -57,3 +57,19 @@
     .cm-results { border:0; border-top:1px solid var(--border) }
     #coding #cc-memory-dialog { padding:12px }
 }
+.cm-options select { max-width:48%; min-width:0 }
+.cm-counts { font-size:13px; font-weight:600; margin:0 0 12px }
+.cm-index .cm-results:first-child { border-left:0 }
+.cm-index .cm-item[aria-pressed=true] { background:var(--tint); color:var(--accent) }
+.cm-focus { overflow-wrap:anywhere; background:var(--tint); border-radius:10px; padding:12px; font-size:13px }
+.cm-focus small { display:block; margin-top:5px; color:var(--muted) }
+.cm-branches { padding-left:18px; position:relative; margin:0; max-height:185px }
+.cm-branches .cm-item { position:relative; display:block; margin:0 }
+.cm-branches .cm-item::before,.cm-branches .cm-item::after { content:""; position:absolute; left:-12px; border-left:1px solid var(--border); height:50% }
+.cm-branches .cm-item::before { top:0; width:12px; border-bottom:1px solid var(--border); border-bottom-left-radius:6px }
+.cm-branches .cm-item:not(:last-child)::after { bottom:0 }
+.cm-pager:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:4px; margin-top:8px; flex-wrap:wrap }
+.cm-pager .cc-btn { font-size:12px; padding:5px 8px }
+@media(max-width:700px) { .cm-index .cm-list { max-height:180px } }
+.cm-map { display:block; width:100%; height:auto; margin:10px 0 4px; cursor:crosshair; background:var(--soft); border-radius:9px }
+.cm-map-hint { display:block; color:var(--muted); font-size:11px; overflow-wrap:anywhere }

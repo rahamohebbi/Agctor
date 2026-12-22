@@ -3,12 +3,13 @@ using System.Text.RegularExpressions;
 
 namespace AgctorSDK.CodeGraph.Workspace;
 
+public sealed record SourceMap(string[] Paths, int[] Chunks, int[][] Neighbors, int Reused, bool Limited, bool Persisted);
 public sealed record SourceHit(string Path, int Line, string Hash, string Excerpt, string[] Related);
 public sealed record SourceContext(int Files, int Vectors, int Links, int Reused, bool Limited, SourceHit[] Hits, string? Ranking = null);
 
 /// <summary>Share a bounded cache across attached projects. Validate contents on every
 /// scan and rebuild links from the current set of files, including after deletions.</summary>
-public sealed class SourceIndex
+public sealed partial class SourceIndex
 {
     private sealed record Chunk(int Start, int Length, int Line, Dictionary<int, int> Terms);
     private sealed record Document(string Hash, string[] Defines, string[] References, List<Chunk> Chunks);
@@ -17,10 +18,10 @@ public sealed class SourceIndex
     // Ordered most recently used first. No source text or user queries are retained.
     private readonly List<Workspace> _recent = new();
 
-    private void Remember(string root, int length, Dictionary<string, Document> docs)
+    private void Remember(Workspace workspace)
     {
-        _recent.RemoveAll(item => item.Root == root);
-        _recent.Insert(0, new(root, length, docs));
+        _recent.RemoveAll(item => item.Root == workspace.Root);
+        _recent.Insert(0, workspace);
         while (_recent.Count > 8 || _recent.Sum(w => w.Characters) > MaxCharacters ||
                _recent.Sum(w => w.Documents.Count) > MaxFiles)
             _recent.RemoveAt(_recent.Count - 1);
@@ -31,6 +32,8 @@ public sealed class SourceIndex
     private static readonly Regex Parts = new(@"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", RegexOptions.Compiled);
     private static readonly Regex Declaration = new(@"\b(?:class|record|interface|struct|enum|def|function|func|type|trait)\s+(\w+)", RegexOptions.Compiled);
     private static readonly Regex Import = new("""\b(?:from|import|require|use)\s*\(?\s*["']?(?:[./\w-]+/)?([\w-]+)""", RegexOptions.Compiled);
+    private static readonly Regex ProjectReference = new("""<ProjectReference\s+[^>]*?Include\s*=\s*["'](?:[^"']*[/\\])?([^"'\\/]+\.\w+proj)["']""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex Asset = new("""\b(?:src|href)\s*=\s*["'](?:[~./\w-]+/)?([\w.-]+\.(?:js|mjs|css))(?:[?#"'])""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly HashSet<string> Common = new(StringComparer.OrdinalIgnoreCase)
@@ -51,7 +54,7 @@ public sealed class SourceIndex
         void Add(string term)
         {
             if (term.Length < 2 || Common.Contains(term)) return;
-            int id = StringComparer.OrdinalIgnoreCase.GetHashCode(term);
+            int id = TermId(term);
             terms[id] = terms.GetValueOrDefault(id) + 1;
         }
     }
@@ -79,6 +82,8 @@ public sealed class SourceIndex
             .Distinct().Take(128).ToArray();
         var assets = Path.GetExtension(path) is ".html" or ".cshtml" or ".razor" or ".vue" or ".svelte"
             ? Asset.Matches(text).Take(128).Select(m => "asset:" + m.Groups[1].Value) : [];
+        if (path.EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+            assets = ProjectReference.Matches(text).Take(128).Select(m => "asset:" + m.Groups[1].Value);
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
         int scanned = 0;
         foreach (var match in Word.EnumerateMatches(text))
@@ -104,26 +109,37 @@ public sealed class SourceIndex
     public Task<SourceContext> SnapshotAsync(string root, CancellationToken ct)
         => ScanAsync(root, "", ct, 0, false);
 
-    private async Task<SourceContext> ScanAsync(string root, string query, CancellationToken ct, int limit, bool preferUi)
+    // A complete neighborhood for every indexed path, including empty and isolated files.
+    // No file contents or absolute paths leave the scanner.
+    public async Task<SourceMap> MapAsync(string root, CancellationToken ct)
+    {
+        SourceMap? map = null;
+        await ScanAsync(root, "", ct, -1, false, value => map = value);
+        return map!;
+    }
+
+    private async Task<SourceContext> ScanAsync(string root, string query, CancellationToken ct, int limit, bool preferUi, Action<SourceMap>? capture = null)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            try { return Search(root, query, ct, limit, preferUi); }
+            try { return Search(root, query, ct, limit, preferUi, capture); }
             catch (Exception ex) when (ex is SourceChangedException or FileNotFoundException or DirectoryNotFoundException)
             {
                 // An editor may have replaced a file between scanning and fetching its excerpt.
                 ct.ThrowIfCancellationRequested();
-                return Search(root, query, ct, limit, preferUi);
+                return Search(root, query, ct, limit, preferUi, capture);
             }
         }
         finally { _gate.Release(); }
     }
 
-    private SourceContext Search(string root, string query, CancellationToken ct, int maxHits, bool preferUi = false)
+    private SourceContext Search(string root, string query, CancellationToken ct, int maxHits, bool preferUi, Action<SourceMap>? capture)
     {
         var snapshot = maxHits == 0 ? new Dictionary<string, string>() : null;
-        var previous = _recent.FirstOrDefault(w => w.Root == root)?.Documents;
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var prior = _recent.FirstOrDefault(w => w.Root == root) ?? Load(root);
+        var previous = prior?.Documents;
         var docs = new Dictionary<string, Document>(previous?.Count ?? 0, StringComparer.Ordinal);
         int reused = 0, length = 0, count = 0;
         bool limited = false;
@@ -151,7 +167,11 @@ public sealed class SourceIndex
             else docs[path] = Analyze(path, hash, text!);
             count += docs[path].Chunks.Count;
         }
-        Remember(root, length, docs);
+        ct.ThrowIfCancellationRequested();
+        var workspace = new Workspace(root, length, docs);
+        var unchanged = previous?.Count == docs.Count && reused == docs.Count;
+        var persisted = _directory != null && ((unchanged && File.Exists(CachePath(root))) || Save(workspace, ct));
+        Remember(workspace);
 
         // Only unique declarations/file stems can be inferred as targets. No quadratic file joins.
         var symbols = new Dictionary<string, string?>();
@@ -170,6 +190,15 @@ public sealed class SourceIndex
                 }
         }
 
+        if (capture != null)
+        {
+            var paths = docs.Keys.Order(StringComparer.Ordinal).ToArray();
+            var ids = paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i);
+            capture(new(paths, paths.Select(p => docs[p].Chunks.Count).ToArray(),
+                paths.Select(p => links[p].Select(name => ids[name]).Order().ToArray()).ToArray(),
+                reused, limited, persisted));
+            return new(docs.Count, count, links.Values.Sum(s => s.Count) / 2, reused, limited, []);
+        }
         if (snapshot != null)
         {
             var all = new List<SourceHit>(count);
@@ -225,7 +254,8 @@ public sealed class SourceIndex
             if (second != null) ranked.Add((path, second, runnerUp));
         }
         var seeds = ranked.OrderByDescending(x => x.Score).DistinctBy(x => x.Path).Take(3).ToArray();
-        var near = seeds.Where(x => x.Score > 0).SelectMany(x => links[x.Path]).ToHashSet();
+        // A default README/project boost alone is not evidence for expanding to its neighbors.
+        var near = seeds.Where(x => x.Score > 0 && terms.Any(x.Chunk.Terms.ContainsKey)).SelectMany(x => links[x.Path]).ToHashSet();
         var hits = new List<SourceHit>();
         var verified = new Dictionary<string, string>();
         foreach (var (path, chunk, _) in ranked.OrderByDescending(x => x.Score + (near.Contains(x.Path) ? 1 : 0)))

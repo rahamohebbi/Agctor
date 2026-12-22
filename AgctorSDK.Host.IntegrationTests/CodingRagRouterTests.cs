@@ -1,4 +1,7 @@
+using AgctorSDK.CodeGraph.Workspace;
 using AgctorSDK.Core.Rag;
+using AgctorSDK.Extensions.Rag.Providers;
+using Microsoft.Extensions.Options;
 using AgctorSDK.Core.Retrieval;
 using AgctorSDK.Host.Services.Coding;
 using Microsoft.Extensions.Configuration;
@@ -11,6 +14,38 @@ public sealed class CodingRagRouterTests
     private readonly Mock<IRagProviderAdapterFactory> _factory = new();
     private readonly Mock<IRagProviderAdapter> _adapter = new();
     private readonly CodingRagRouter _router;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Broad_questions_expand_source_coverage_without_growing_the_excerpt_budget(bool graph)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+            config["Agctor:Coding:Root"] = root.FullName;
+            var project = root.CreateSubdirectory("demo");
+            for (int i = 0; i < 15; i++)
+                File.WriteAllText(Path.Combine(project.FullName, $"Order{i}.cs"), new string(' ', 1500) + $"\nclass Order{i} {{ OrderLedger ledger; }}");
+            var clients = Mock.Of<IHttpClientFactory>();
+            var options = Mock.Of<IOptionsMonitor<RagOptions>>(o => o.CurrentValue == new RagOptions());
+            _factory.Setup(f => f.CreateProvider(RagProviderIds.GraphRagZero))
+                .Returns(new GraphRagZeroProviderAdapter(options, clients));
+            using var search = new CodingRetrieval(new SourceIndex(), clients, config, graph ? _factory.Object : null);
+            var workspace = new CodingWorkspace(config);
+            Task<SourceContext> Find(string text) => search.SearchProjectsAsync(workspace, Request(text), text, default, null);
+            var exact = await Find("Find Order2.cs");
+            Assert.Equal(6, exact.Hits.Length);
+            Assert.Equal("Order2.cs", exact.Hits[0].Path);
+            var broad = await Find("Trace the OrderLedger architecture across the codebase");
+            Assert.Contains(graph ? "GraphRAGZero · shared terms" : "CodeGraph fallback", broad.Ranking);
+            Assert.All(broad.Hits, hit => Assert.Contains("OrderLedger", hit.Excerpt));
+            Assert.Equal(12, broad.Hits.Select(h => h.Path).Distinct().Count());
+            Assert.True(broad.Hits.Sum(h => h.Excerpt.Length) <= 10800);
+        }
+        finally { root.Delete(true); }
+    }
 
     [Theory]
     [InlineData(false)]

@@ -9,6 +9,71 @@ public sealed class SourceIndexTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     [Fact]
+    public async Task Saved_index_reuses_unchanged_files_after_restart_and_tracks_dependency_changes()
+    {
+        var cache = Path.Combine(_root, ".index");
+        var app = Path.Combine(_root, "App.csproj");
+        File.WriteAllText(app, """<ProjectReference Include="../Lib/Lib.csproj" />""");
+        File.WriteAllText(Path.Combine(_root, "Lib.csproj"), "<Project/>");
+        File.WriteAllText(Path.Combine(_root, "Empty.cs"), "");
+        var code = Path.Combine(_root, "Worker.cs");
+        File.WriteAllText(code, "class UniqueTerm {}");
+        var first = await new SourceIndex(cache).MapAsync(_root, default);
+        Assert.True(first.Persisted);
+        Assert.Equal(0, first.Reused);
+        Assert.Equal(4, first.Paths.Length);
+        Assert.Contains(Array.IndexOf(first.Paths, "Lib.csproj"), first.Neighbors[Array.IndexOf(first.Paths, "App.csproj")]);
+        var restarted = new SourceIndex(cache);
+        var search = await restarted.SearchAsync(_root, "uniqueterm", default);
+        Assert.Equal(4, search.Reused);
+        Assert.Equal("Worker.cs", search.Hits[0].Path);
+        var timestamp = File.GetLastWriteTimeUtc(code);
+        File.WriteAllText(code, "class OtherToken {}");
+        File.SetLastWriteTimeUtc(code, timestamp);
+        File.Delete(app);
+        File.Move(Path.Combine(_root, "Lib.csproj"), Path.Combine(_root, "New.csproj"));
+        var map = await restarted.MapAsync(_root, default);
+        Assert.Equal(1, map.Reused);
+        Assert.Equal(3, map.Paths.Length);
+        Assert.All(map.Neighbors, edges => Assert.Empty(edges));
+        var current = await new SourceIndex(cache).SnapshotAsync(_root, default);
+        Assert.Equal(3, current.Reused);
+        Assert.Contains(current.Hits, hit => hit.Excerpt.Contains("OtherToken"));
+        Assert.DoesNotContain(current.Hits, hit => hit.Excerpt.Contains("UniqueTerm"));
+    }
+
+    [Fact]
+    public async Task Index_is_scoped_to_checkout_and_recovers_from_corrupt_or_unwritable_storage()
+    {
+        var cache = Path.Combine(_root, ".index");
+        var a = Directory.CreateDirectory(Path.Combine(_root, "a")).FullName;
+        var b = Directory.CreateDirectory(Path.Combine(_root, "b")).FullName;
+        foreach (var folder in new[] { a, b }) File.WriteAllText(Path.Combine(folder, "file.cs"), "class Shared {}");
+        await new SourceIndex(cache).MapAsync(a, default);
+        File.WriteAllText(Assert.Single(Directory.GetFiles(cache)), "broken");
+        Assert.Equal(0, (await new SourceIndex(cache).MapAsync(a, default)).Reused);
+        Assert.Equal(1, (await new SourceIndex(cache).MapAsync(a, default)).Reused);
+        Assert.Equal(0, (await new SourceIndex(cache).MapAsync(b, default)).Reused);
+        var offline = await new SourceIndex(Path.Combine(a, "file.cs")).MapAsync(b, default);
+        Assert.False(offline.Persisted);
+        Assert.Single(offline.Paths);
+    }
+
+    [Fact]
+    public async Task Map_contains_every_edge_without_per_excerpt_limits_and_no_excluded_files()
+    {
+        File.WriteAllText(Path.Combine(_root, "Hub.cs"), "class Hub {}");
+        for (int i = 0; i < 40; i++) File.WriteAllText(Path.Combine(_root, $"Consumer{i}.cs"), "Hub value;");
+        File.WriteAllText(Path.Combine(_root, "credentials.json"), "Hub");
+        File.WriteAllText(Path.Combine(_root, ".env"), "Hub");
+        var map = await new SourceIndex().MapAsync(_root, default);
+        Assert.Equal(41, map.Paths.Length);
+        var hub = Array.IndexOf(map.Paths, "Hub.cs");
+        Assert.Equal(40, map.Neighbors[hub].Length);
+        Assert.All(map.Neighbors[hub], i => Assert.Contains(hub, map.Neighbors[i]));
+    }
+
+    [Fact]
     public async Task Handwritten_dotnet_build_tools_are_indexed_without_build_outputs()
     {
         foreach (var file in new[] { "Sdk/Tools/Build/Tool.cs", "Sdk/Tools/Build/cache.json",

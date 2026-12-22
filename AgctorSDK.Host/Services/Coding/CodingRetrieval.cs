@@ -35,7 +35,10 @@ public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory client
             // Optional graph providers must not block the built-in source lookup.
         }
         var names = input.ProjectNames;
-        int count = Math.Max(dense ? 18 : 6, names.Length);
+        // Explore more distinct files for architecture/review questions while keeping the
+        // same total excerpt budget as six full chunks. Exact lookups retain full chunks.
+        var breadth = route.Source == RagProviderIds.GraphRagZero ? 12 : 6;
+        int count = Math.Max(dense ? 18 : breadth, names.Length);
         int perProject = (int)Math.Ceiling((double)count / names.Length);
         var contexts = new List<SourceContext>();
         foreach (var name in names)
@@ -77,7 +80,18 @@ public sealed class CodingRetrieval(SourceIndex index, IHttpClientFactory client
         var combined = new SourceContext(contexts.Sum(c => c.Files), contexts.Sum(c => c.Vectors), contexts.Sum(c => c.Links),
             contexts.Sum(c => c.Reused), contexts.Any(c => c.Limited), hits,
             string.Join(" / ", contexts.Select(c => c.Ranking).Distinct()));
-        return dense ? await RankAsync(combined, model!, query, ct, serverUrl, input.Multi) : combined;
+        if (dense) return await RankAsync(combined, model!, query, ct, serverUrl, input.Multi);
+        if (breadth <= 6 || hits.Length <= 6) return combined;
+        var cap = 10800 / hits.Length;
+        // Preserve a named symbol even when it is near the end of a matched chunk.
+        return combined with
+        {
+            Hits = hits.Select(h =>
+            {
+                var window = CodingModel.SourceWindow(h.Excerpt, new(h.Path, input.Goal), null, cap);
+                return h with { Excerpt = window.Text!, Line = h.Line + window.Line - 1 };
+            }).ToArray()
+        };
     }
 
 

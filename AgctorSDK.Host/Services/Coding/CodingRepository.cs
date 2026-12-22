@@ -9,7 +9,7 @@ internal sealed partial class CodingWork
 {
     internal async Task<string> Repository()
     {
-        var request = RepositoryRequest.Parse(state.Input.Goal, true)!;
+        var request = RepositoryRequest.Parse(state.Input.Goal, true, state.Input.Project)!;
         var approved = Run.Reply?.Choice == "approve";
         if (Run.Reply != null && !approved)
         {

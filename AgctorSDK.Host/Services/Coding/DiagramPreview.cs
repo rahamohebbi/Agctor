@@ -48,7 +48,8 @@ internal static class DiagramPreview
         if (CodingWorkspace.Original(root, pagePath) is not { } page || !ScriptReferences(page).Contains(Renderer) ||
             CodingWorkspace.Original(root, owner.Path) is not { } script || SourceFiles.Hash(script) != owner.Hash)
             return context;
-        var cap = 10800 / Math.Max(6, state.Input.ProjectNames.Length + 1);
+        var limit = Math.Max(context.Hits.Length, Math.Max(6, state.Input.ProjectNames.Length + 1));
+        var cap = 10800 / limit;
         SourceHit Excerpt(string path, string text, int position, string related)
         {
             var start = Math.Max(0, position - cap / 2);
@@ -63,7 +64,8 @@ internal static class DiagramPreview
             (h.Path != app + "wwwroot/js/dashboard/code-graph.js" || ScriptReferences(page).Contains("js/dashboard/code-graph.js")));
         // Keep the first hit for every other attached project.
         if (state.Input.Multi) others = others.OrderBy(h => state.Input.Target(h.Path) == state.Input.Target(owner.Path));
-        return context with { Hits = pinned.Concat(others).Take(Math.Max(6, state.Input.ProjectNames.Length + 1)).ToArray() };
+        return context with { Hits = pinned.Concat(others).Take(limit)
+            .Select(h => h with { Excerpt = h.Excerpt.TakeText(cap) }).ToArray() };
     }
 
     internal static void ValidatePlan(string root, CodingState state, CodingPlan plan)

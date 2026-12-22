@@ -14,6 +14,37 @@ public sealed class CodingProjectTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     [Fact]
+    public async Task Source_explorer_refreshes_without_a_chat_or_model_and_only_reports_metadata()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "sample")).FullName;
+        File.WriteAllText(Path.Combine(project, "Order.cs"), "class Order { /* hidden-marker */ }");
+        File.WriteAllText(Path.Combine(project, "secret.txt"), "Order");
+        using var factory = new AgctorWebApplicationFactory();
+        using var app = factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Agctor:Coding:Root"] = _root, ["Agctor:Coding:StorePath"] = Path.Combine(_root, "chat.db")
+            })));
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Agctor-Coding", "1");
+        Task<HttpResponseMessage> Scan(string project, bool includeGraph = true) =>
+            client.PostAsJsonAsync("/api/coding/source-index", new { project, includeGraph });
+        var warm = await (await Scan("sample", false)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, warm.GetProperty("files").GetInt32());
+        Assert.False(warm.TryGetProperty("paths", out _));
+        Assert.True(warm.GetProperty("persisted").GetBoolean());
+        File.WriteAllText(Path.Combine(project, "Consumer.cs"), "Order value;");
+        var map = await (await Scan("sample")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, map.GetProperty("reused").GetInt32());
+        Assert.Equal(2, map.GetProperty("paths").GetArrayLength());
+        Assert.Equal(1, map.GetProperty("neighbors")[0][0].GetInt32());
+        Assert.DoesNotContain("hidden-marker", map.GetRawText());
+        Assert.DoesNotContain(_root, map.GetRawText());
+        Assert.Equal(HttpStatusCode.BadRequest, (await Scan("../sample")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Scan("missing")).StatusCode);
+    }
+
+    [Fact]
     public async Task Project_membership_persists_per_thread_and_scopes_retrieval_edits_and_history()
     {
         foreach (string name in new[] { "app", "api", "outside" })

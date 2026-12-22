@@ -80,6 +80,7 @@ public sealed class CodingWorkspace(IConfiguration configuration)
     // Keep source-bearing checkpoints out of the public scenario runs API.
     private static string Database(IConfiguration configuration) => configuration["Agctor:Coding:StorePath"] ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agctor", "coding.db");
+    internal string IndexDirectory => Database(configuration) + ".source-index";
     private readonly Lazy<SqliteAgentRunStore> _store = new(() => new(Database(configuration)));
     private readonly Lazy<ChatProjectStore> _selections = new(() => new(Database(configuration)));
     internal CodingScreenshots Screenshots { get; } = new(Database(configuration));
