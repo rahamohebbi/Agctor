@@ -34,7 +34,8 @@ public sealed record StartSceneVideoRun(string RequestId, string? WorkspaceId, s
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? DirectorMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? FilmQuality = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? ReviewTakes = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? AllowDirectorRetake = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? AllowDirectorRetake = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RetakeInstruction = null);
 public sealed record SceneStageWindow(double StartFraction, double EndFraction);
 public sealed class SceneVideoState
 {
@@ -141,6 +142,7 @@ public sealed class SceneVideoClip
     public ScenePromptPreview? Preview { get; set; }
     public bool BeforePromptsWereNull { get; set; }
     public string? VideoPrompt { get; set; }
+    public string? RetakeInstruction { get; set; }
     public string? VideoUrl { get; set; }
     public string? LastFrameUrl { get; set; }
     public int RenderAttempt { get; set; } = 1;

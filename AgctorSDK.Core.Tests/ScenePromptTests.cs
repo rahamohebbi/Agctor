@@ -49,6 +49,56 @@ public sealed class ScenePromptTests : IDisposable
     }
 
     [Fact]
+    public async Task Retake_instruction_survives_restart_and_changes_only_the_selected_shot()
+    {
+        var store = Store();
+        var workspace = await store.CreateAsync("Retake");
+        var target = Plan(workspace) with { DurationSeconds = 10 };
+        workspace = await store.ApplyPromptAsync(workspace.Id, target);
+        workspace = await store.ApplyPromptAsync(workspace.Id, new ScenePromptPreview("next",
+            ScenePromptReducer.Revision(workspace), "The kettle whistles.", "Shot 2", "test-model", new([], [], [])));
+        Assert.DoesNotContain("RetakeInstruction", System.Text.Json.JsonSerializer.Serialize(workspace));
+        var revision = ScenePromptReducer.Revision(workspace);
+        const string note = "Keep the mug visible on the counter through the last frame.";
+
+        await store.SaveRetakeInstructionAsync(workspace.Id, target.Id, revision, $"  {note}\n");
+        var saved = await Store().GetAsync(workspace.Id);
+        var expected = workspace with
+        {
+            Prompts = workspace.Prompts!.Select(p => p.Id == target.Id ? p with { RetakeInstruction = note } : p).ToArray()
+        };
+        Assert.Equal(ScenePromptReducer.Revision(expected), ScenePromptReducer.Revision(saved));
+        Assert.NotEqual(revision, ScenePromptReducer.Revision(saved));
+
+        var retried = await store.SaveRetakeInstructionAsync(workspace.Id, target.Id, revision, note);
+        Assert.Equal(ScenePromptReducer.Revision(saved), ScenePromptReducer.Revision(retried));
+        await Assert.ThrowsAsync<System.Data.DBConcurrencyException>(() =>
+            store.SaveRetakeInstructionAsync(workspace.Id, target.Id, revision, "Stale correction"));
+        var updated = await store.SaveRetakeInstructionAsync(workspace.Id, target.Id, ScenePromptReducer.Revision(saved), "Use a close-up.");
+        Assert.Equal("Use a close-up.", updated.Prompts![0].RetakeInstruction);
+        Assert.Null(updated.Prompts[1].RetakeInstruction);
+    }
+
+    [Fact]
+    public async Task Retake_instruction_checks_shot_identity_and_trimmed_utf16_length()
+    {
+        var store = Store();
+        var workspace = await store.CreateAsync("Limits");
+        var shot = Plan(workspace);
+        workspace = await store.ApplyPromptAsync(workspace.Id, shot);
+        var revision = ScenePromptReducer.Revision(workspace);
+        var limit = new string('a', 498) + "🐦";
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            store.SaveRetakeInstructionAsync(workspace.Id, "unrelated", revision, limit));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.SaveRetakeInstructionAsync(workspace.Id, shot.Id, revision, "   "));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.SaveRetakeInstructionAsync(workspace.Id, shot.Id, revision, limit + "!"));
+        var saved = await store.SaveRetakeInstructionAsync(workspace.Id, shot.Id, revision, $" {limit} ");
+        Assert.Equal(limit, Assert.Single(saved.Prompts!).RetakeInstruction);
+    }
+
+    [Fact]
     public async Task Invalid_late_change_rolls_back_entities_and_all_earlier_changes()
     {
         var store = Store(); var workspace = await store.CreateAsync("Atomic"); var plan = Plan(workspace);

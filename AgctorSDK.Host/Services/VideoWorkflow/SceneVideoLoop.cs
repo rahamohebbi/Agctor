@@ -54,7 +54,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         "audio-edit" => "Apply your audio instruction to the timeline and tracks.",
         "audio-plan" => "Plan the story soundtrack.", "audio-process" => "Prepare the audio tracks.",
         "audio-review" => "Review the sound and speech evidence.", "audio-decision" => "Request an audio choice.",
-        "finish" => "Assemble the approved film.", _ => "Continue the current step."
+        "finish" => "Assemble the approved film.", "remember-retake" => "Save the replacement instruction for this shot.",
+        _ => "Continue the current step."
     };
     public static SceneVideoState State(AgentRun run) => run.State.Deserialize<SceneVideoState>()!;
     public static string RenderKey(AgentRun run, SceneVideoState state) => $"{run.Id}-{state.Current + 1}-{state.Clips[state.Current].RenderAttempt}";
@@ -832,11 +833,36 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
             state.ProjectId = project.ProjectId; state.PreviousContinuousMusic = project.ContinuousMusic; state.FilmClipCount = project.FilmClipCount; run.Phase = state.SpeechReviewEnabled ? "speech-intent" : "plan";
             return "Your story’s project is ready. Other projects are unchanged.";
         }
+        // Delivery is checkpointed first. Retrying a memory write must never replace a clip twice.
+        if (run.Phase == "remember-retake")
+        {
+            if (state.FinalVideoUrl == null || state.Retake is not { } selected || state.Input.RetakeInstruction is not { } instruction)
+                throw new InvalidOperationException("Missing the delivered replacement or its instruction.");
+            try
+            {
+                var saved = await SceneVideoTrace.InvokeAsync("Scene Memory", "memory", "Creator direction", "Save replacement instruction",
+                    () => memory.SaveRetakeInstructionAsync(run.WorkspaceId, selected.ShotId, state.WorkspaceRevision, instruction, ct));
+                state.WorkspaceRevision = ScenePromptReducer.Revision(saved);
+            }
+            catch (Exception ex) when (ex is System.Data.DBConcurrencyException or KeyNotFoundException)
+            {
+                // A concurrent edit wins. The replacement itself has already been delivered.
+                run.Status = "completed";
+                SceneDirectorRecovery.Record(state, run.Phase, "Keep newer Scene Memory",
+                    "The saved shot changed during delivery.", "Replacement delivered without saving its instruction.", SceneVideoRoles.Memory);
+                return "Clip replaced. Scene Memory changed during delivery, so your instruction was not saved.";
+            }
+            run.Status = "completed";
+            SceneDirectorRecovery.Record(state, run.Phase, "Remember the creator’s correction",
+                "The replacement was accepted and delivered.", "Saved the instruction for this shot only.", SceneVideoRoles.Memory);
+            return $"Clip {state.Input.ReplaceClipIndex} replaced. Your instruction is saved in Scene Memory for this shot.";
+        }
         if (run.Phase == "finish")
         {
             if (state.Clips.Any(c => !c.Accepted || c.VideoUrl == null)) throw new InvalidOperationException("Unapproved clips cannot be assembled.");
             var keys = state.Clips.Select((c, i) => $"{run.Id}-{i + 1}-{c.RenderAttempt}").ToArray();
-            if (state.VerifiedMixHash != null && await UnchangedAsync(run, state, ct) == null)
+            var remember = state.Retake != null && state.Input.RetakeInstruction != null;
+            if ((remember || state.VerifiedMixHash != null) && await UnchangedAsync(run, state, ct) == null)
             {
                 state.VerifiedMixHash = null;
                 return "Scene Memory changed after the shots were checked. Automatic delivery is paused.";
@@ -850,9 +876,15 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                 : await production!.FinishAsync(run.Id, state.ProjectId!, keys, ct,
                     state.Input.ReplaceClipIndex, ContinuityMedia(state), state.Input.KeepLaterClips);
             if (!HttpSceneVideoRenderer.ValidArtifactUrl(result.VideoUrl)) throw new InvalidOperationException("Missing final video.");
-            state.FinalVideoUrl = result.VideoUrl; run.Status = "completed";
+            state.FinalVideoUrl = result.VideoUrl;
             SceneDirectorRecovery.Record(state, run.Phase, "Finish the film",
                 "All clips were accepted and the studio returned the export.", "Video ready.", "Film editor");
+            if (remember)
+            {
+                run.Phase = "remember-retake";
+                return "Replacement delivered. Saving the instruction for this shot.";
+            }
+            run.Status = "completed";
             return "Your finished video is ready to watch and download.";
         }
         if (run.Phase == "plan-review")
@@ -899,11 +931,14 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                 {
                     ShotId = shot.Id, Prompt = shot.Prompt, Status = "ready",
                     DurationSeconds = retake.Seconds, NativeSpeechVersion = 1,
+                    RetakeInstruction = state.Input.RetakeInstruction ?? shot.RetakeInstruction,
                     VideoPrompt = SceneVideoPromptBuilder.Prepare(workspace, shot.Id, state.WorkspaceRevision).Prompt
                 }];
                 state.PlanReviewed = true;
                 run.Phase = "submit";
-                return $"Matching clip {state.Input.ReplaceClipIndex} to its neighbors using the approved shot.";
+                return state.Clips[0].RetakeInstruction != null
+                    ? $"Applying the creator’s correction to clip {state.Input.ReplaceClipIndex} while matching both cuts."
+                    : $"Matching clip {state.Input.ReplaceClipIndex} to its neighbors using the approved shot.";
             }
             var durations = new List<int>();
             for (var left = state.Input.TotalSeconds; left > 0; left -= state.Input.ClipSeconds)

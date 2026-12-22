@@ -5,8 +5,33 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 public static class SceneBoundaryGuidance
 {
     public static string RenderPrompt(SceneVideoState state, SceneVideoClip clip)
-        => SceneNativeSpeech.RenderPrompt(state, clip) + (Instruction(state, clip) ?? "");
+    {
+        var prompt = SceneNativeSpeech.RenderPrompt(state, clip) + Continuity(state, clip);
+        return CreatorDirection(state, clip) is { } direction
+            ? direction.TrimStart() + "\nCheck this request against the sampled action and ending frames. Report any visible violation.\n\n" + prompt
+            : prompt;
+    }
+
     public static string? Instruction(SceneVideoState state, SceneVideoClip clip)
+    {
+        var continuity = Continuity(state, clip);
+        return CreatorDirection(state, clip) is { } direction ? direction + continuity : continuity;
+    }
+
+    // Keep the approved Scene Memory prompt byte-for-byte verifiable. The correction travels
+    // separately as visual direction and cannot introduce native speech tags.
+    private static string? CreatorDirection(SceneVideoState state, SceneVideoClip clip)
+    {
+        if (state.Retake is not { } retake || retake.ShotId != clip.ShotId || string.IsNullOrWhiteSpace(clip.RetakeInstruction)) return null;
+        var note = string.Join(" ", clip.RetakeInstruction.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Replace('<', '‹').Replace('>', '›');
+        return "\n\nCREATOR RETAKE DIRECTION\n" + note +
+            "\nPrioritize this visual correction in this shot only. Respect the requested timing. " +
+            "For ongoing actions, maintain visibility and any required physical contact through movement and the final frame. " +
+            "Preserve all unaffected action, framing, timing and dialogue. Do not speak or display the instruction.\n";
+    }
+
+    private static string? Continuity(SceneVideoState state, SceneVideoClip clip)
     {
         var prompt = "";
         if (state.Input?.FilmQuality == true && clip.CrewBrief.Count > 0)

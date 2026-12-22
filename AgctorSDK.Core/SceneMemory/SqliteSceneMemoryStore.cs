@@ -208,6 +208,24 @@ public sealed partial class SqliteSceneMemoryStore : ISceneMemoryStore
         }, cancellationToken);
     }
 
+    public Task<SceneWorkspace> SaveRetakeInstructionAsync(string workspaceId, string shotId, string expectedRevision,
+        string instruction, CancellationToken cancellationToken = default)
+    {
+        var cleaned = Text(instruction, "Retake instruction", 500);
+        return ChangeAsync(workspaceId, workspace =>
+        {
+            var prompts = (workspace.Prompts ?? Array.Empty<ScenePromptRecord>()).ToArray();
+            var index = Array.FindIndex(prompts, p => p.Id == shotId);
+            if (index < 0) throw new KeyNotFoundException("Shot not found in this workspace.");
+            // A completion may be retried after the write succeeded but its acknowledgement was lost.
+            if (prompts[index].RetakeInstruction == cleaned) return workspace;
+            if (ScenePromptReducer.Revision(workspace) != expectedRevision)
+                throw new System.Data.DBConcurrencyException("Scene Memory changed. Refresh and review before updating this shot.");
+            prompts[index] = prompts[index] with { RetakeInstruction = cleaned };
+            return workspace with { Prompts = prompts };
+        }, cancellationToken);
+    }
+
     public Task<SceneWorkspace> PinShotDesignsAsync(string workspaceId, string shotId, string expectedRevision, CancellationToken cancellationToken = default) =>
         ChangeAsync(workspaceId, workspace => SceneShotDesigns.Pin(workspace, shotId, expectedRevision), cancellationToken);
 

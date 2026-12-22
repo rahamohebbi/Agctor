@@ -119,7 +119,7 @@ public static class SceneVideoRoles
             "take-select" => Selection,
             "restore-take" => Project,
             "finish" => Editor,
-            "prepare" or "commit" or "initialize" => Memory,
+            "prepare" or "commit" or "initialize" or "remember-retake" => Memory,
             "submit" or "poll" or "reset-render" => Render,
             _ => Director
         };

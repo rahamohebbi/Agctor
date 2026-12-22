@@ -3,6 +3,7 @@ using AgctorSDK.Core.Adapters;
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Workflows;
 using AgctorSDK.Host.Services;
+using AgctorSDK.Host.Services.Scenarios;
 using AgctorSDK.Host.Services.VideoWorkflow;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1733,15 +1734,78 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     }
 
     [Theory]
-    [InlineData("passed", "completed")]
-    [InlineData("concerns", "waiting")]
-    public async Task Retake_reuses_selected_memory_without_replanning_or_expanding_the_film(string review, string status)
+    [InlineData("Keep the bird perched.", true)]
+    [InlineData("A newer direction.", false)]
+    public async Task Retake_memory_checkpoint_preserves_newer_edits_without_redelivery(string latest, bool alreadySaved)
+    {
+        var run = await ProductionRun(false);
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        ws = await memory.ApplyPromptAsync(ws.Id, new("shot", ScenePromptReducer.Revision(ws),
+            "A robot observes a bird.", "Shot 1", "plan-model", new([], [], [])));
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.Retake = new("shot", null, null, null, 5, 0, 1);
+        state.Input = state.Input with { RetakeId = "take-1", ReplaceClipIndex = 1, RetakeInstruction = "Keep the bird perched." };
+        state.FinalVideoUrl = "/api/agctor/render/jobs/run-1-1/video";
+        lease.Run.Phase = "remember-retake";
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "running", "Replacement delivered");
+        await memory.SaveRetakeInstructionAsync(ws.Id, "shot", state.WorkspaceRevision, latest);
+
+        run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.Contains(alreadySaved ? "is saved" : "was not saved", run.Summary);
+        Assert.Equal(latest, Assert.Single((await memory.GetAsync(ws.Id)).Prompts!).RetakeInstruction);
+        Assert.Empty(production.Deliveries);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task Retake_instruction_is_scoped_normalized_and_part_of_request_identity()
+    {
+        const string id = "scene-video-chain";
+        var definitions = JsonSerializer.Deserialize<ScenarioCatalogDocument>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Config", "agctor-scenarios.json")), JsonSerializerOptions.Web)!;
+        var catalog = new Moq.Mock<IScenarioCatalog>();
+        catalog.Setup(c => c.Get(id)).Returns(definitions.Scenarios.Single(s => s.Id == id));
+        var scenario = new SceneVideoScenario(catalog.Object, memory, runs, Moq.Mock.Of<ISceneVideoTopologyCatalog>());
+        Task<AgentRun> Start(StartSceneVideoRun input) => scenario.StartAsync(id, input, default);
+
+        var workspace = await memory.CreateAsync("Retake");
+        var request = new StartSceneVideoRun(Guid.NewGuid().ToString(), workspace.Id, "Saved shot", 10, 10,
+            ReviewPlan: false, NarrationMode: "native", ProjectId: Guid.NewGuid().ToString("N"),
+            ReplaceClipIndex: 4, ContinuityMedia: "original", KeepLaterClips: true, RetakeId: "take-4",
+            RetakeInstruction: "  Keep the bird perched.  ");
+        await Assert.ThrowsAsync<ArgumentException>(() => Start(request with { RetakeId = null }));
+        await Assert.ThrowsAsync<ArgumentException>(() => Start(request with { RetakeInstruction = new string('x', 501) }));
+        var run = await Start(request);
+        Assert.Equal("Keep the bird perched.", SceneVideoLoop.State(run).Input.RetakeInstruction);
+        Assert.Equal(run.Id, (await Start(request with { RetakeInstruction = "Keep the bird perched." })).Id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Start(request with { RetakeInstruction = "Fly away." }));
+
+        var blank = request with { RequestId = Guid.NewGuid().ToString(), WorkspaceId = (await memory.CreateAsync("Blank")).Id, RetakeInstruction = "  " };
+        var noDirection = await Start(blank);
+        Assert.Null(SceneVideoLoop.State(noDirection).Input.RetakeInstruction);
+        Assert.Equal(noDirection.Id, (await Start(blank with { RetakeInstruction = null })).Id);
+    }
+
+    [Theory]
+    [InlineData("passed", "completed", null, null)]
+    [InlineData("concerns", "waiting", null, null)]
+    [InlineData("passed", "completed", "Keep the bird on the robot’s hand.", null)]
+    [InlineData("passed", "completed", null, "Keep the bird perched.")]
+    [InlineData("passed", "completed", "Keep both feet on the hand.", "Let the bird go.")]
+    [InlineData("concerns", "waiting", "Keep the bird visible.", "Let the bird go.")]
+    public async Task Retake_reuses_selected_memory_without_replanning_or_expanding_the_film(
+        string review, string status, string? instruction, string? saved)
     {
         var run = await ProductionRun(false);
         var ws = await memory.GetAsync(run.WorkspaceId);
         foreach (var id in new[] { "opening", "superseded", "ending", "active" })
             ws = await memory.ApplyPromptAsync(ws.Id, new(id, ScenePromptReducer.Revision(ws),
                 $"Traveler walking past the {id} gate", id, "plan-model", new([], [], []), DurationSeconds: 5));
+        if (saved != null) ws = await memory.SaveRetakeInstructionAsync(ws.Id, "active", ScenePromptReducer.Revision(ws), saved);
         production.Retake = new("active", "opening", "opening-key", "ending", 5, 1d / 3, 2d / 3);
         critic.Status = review;
         var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
@@ -1749,7 +1813,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
         state.Input = state.Input with
         {
-            RetakeId = "take-2", TotalSeconds = 5, ClipSeconds = 5, ReplaceClipIndex = 2,
+            RetakeId = "take-2", RetakeInstruction = instruction, TotalSeconds = 5, ClipSeconds = 5, ReplaceClipIndex = 2,
             ContinuityMedia = "original", KeepLaterClips = true, ProjectId = Guid.NewGuid().ToString("N")
         };
         lease.Run.State = JsonSerializer.SerializeToElement(state);
@@ -1761,7 +1825,22 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("active", rendered.ShotId);
         Assert.Equal(2, rendered.ReplaceClipIndex);
         Assert.Contains(3, production.RequestedAnchorSlots);
-        Assert.Equal(4, (await memory.GetAsync(ws.Id)).Prompts!.Count);
+        var prompts = (await memory.GetAsync(ws.Id)).Prompts!;
+        Assert.Equal(4, prompts.Count);
+        Assert.All(prompts.Where(p => p.Id != "active"), p => Assert.Null(p.RetakeInstruction));
+        var active = prompts.Single(p => p.Id == "active");
+        Assert.Equal("Traveler walking past the active gate", active.Prompt);
+        Assert.Equal(status == "completed" ? instruction ?? saved : saved, active.RetakeInstruction);
+        if ((instruction ?? saved) is { } correction)
+        {
+            Assert.DoesNotContain(correction, rendered.Prompt);
+            Assert.StartsWith("CREATOR RETAKE DIRECTION\n" + correction, rendered.BoundaryInstruction!.TrimStart());
+            Assert.Contains("physical contact", rendered.BoundaryInstruction);
+            Assert.Contains("final frame", rendered.BoundaryInstruction);
+            Assert.Contains(correction, critic.LastPrompt);
+            if (instruction != null && saved != null) Assert.DoesNotContain(saved, rendered.BoundaryInstruction);
+        }
+        else Assert.DoesNotContain("CREATOR RETAKE DIRECTION", rendered.BoundaryInstruction);
         if (status == "waiting") Assert.Equal("continuity", run.Question!.Kind);
         else Assert.Single(production.Deliveries);
     }

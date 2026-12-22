@@ -61,7 +61,9 @@ public sealed record SceneTimelineResponse(string WorkspaceId, string Revision,
 public sealed record SceneTimelineShot(string Id, int Order, string SceneName, string ShotName, string Prompt,
     double? DurationSeconds, long FirstSequence, long LastSequence, IReadOnlyList<string> IntroducedEntityIds,
     IReadOnlyList<SceneTimelineDelta> Changes, IReadOnlyList<SceneFact> Events, IReadOnlyList<SceneFact> StateAfter, SceneShotDesignReview Designs,
-    IReadOnlyList<SceneEntity>? Participants = null, IReadOnlyList<SceneTimedEvent>? TimedEvents = null, ScenePerformance? Performance = null);
+    IReadOnlyList<SceneEntity>? Participants = null, IReadOnlyList<SceneTimedEvent>? TimedEvents = null, ScenePerformance? Performance = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? RetakeInstruction = null);
 
 public sealed record SceneTimelineDelta(string EntityId, string Property, SceneFact? Before, SceneFact? After);
 

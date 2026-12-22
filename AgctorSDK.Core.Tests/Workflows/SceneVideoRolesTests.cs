@@ -59,6 +59,7 @@ public sealed class SceneVideoRolesTests
     [InlineData("project", SceneVideoRoles.Project)]
     [InlineData("prepare", SceneVideoRoles.Memory)]
     [InlineData("initialize", SceneVideoRoles.Memory)]
+    [InlineData("remember-retake", SceneVideoRoles.Memory)]
     [InlineData("submit", SceneVideoRoles.Render)]
     [InlineData("poll", SceneVideoRoles.Render)]
     [InlineData("critic", SceneVideoRoles.VisualCritic)]

@@ -35,6 +35,10 @@ public interface ISceneMemoryStore
     /// <summary>Updates one shot's saved prompt/script text after a revision check, preserving entities, history, and timed events.</summary>
     Task<SceneWorkspace> UpdateShotPromptAsync(string workspaceId, string shotId, string expectedRevision,
         string prompt, CancellationToken cancellationToken = default);
+    /// <summary>Records the latest accepted retake direction for one shot, independently of its script and facts.</summary>
+    Task<SceneWorkspace> SaveRetakeInstructionAsync(string workspaceId, string shotId, string expectedRevision,
+        string instruction, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Retake directions are not supported by this store.");
     /// <summary>Explicitly replaces only one shot's design snapshots after a revision-checked review.</summary>
     Task<SceneWorkspace> PinShotDesignsAsync(string workspaceId, string shotId, string expectedRevision, CancellationToken cancellationToken = default);
     /// <summary>Deletes one applied shot and its facts atomically, preserving entities and other shots.</summary>

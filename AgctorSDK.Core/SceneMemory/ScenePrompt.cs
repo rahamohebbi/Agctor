@@ -20,7 +20,9 @@ public sealed record ScenePromptRecord(string Id, string Prompt, string Label, s
     IReadOnlyList<string>? IntroducedEntityIds = null, IReadOnlyList<SceneEntity>? DesignSnapshots = null,
     IReadOnlyList<string>? KnownEntityIds = null, IReadOnlyList<SceneTimedEvent>? TimedEvents = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    ScenePerformance? Performance = null);
+    ScenePerformance? Performance = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? RetakeInstruction = null);
 
 /// <summary>Shared validation and state reduction for preview and commit. No model output writes directly to storage.</summary>
 public static class ScenePromptReducer
