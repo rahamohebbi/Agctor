@@ -13,7 +13,7 @@ internal static class SceneDirectorRecovery
         string source = "Director", int? index = null)
     {
         // Manual review also needs a record of decisions affecting the cut.
-        if (!SceneDirectorPolicy.Active(state) && phase is not ("ending-recheck" or "retake-framing")) return;
+        if (!SceneDirectorPolicy.Active(state) && phase is not ("ending-recheck" or "retake-framing" or "anatomy")) return;
         int? slot = index is >= 0 && index < state.Clips.Count ? SceneDirectorPolicy.FirstSlot(state) + index : null;
         var history = state.DirectorDecisions;
         history.Add(new(DateTimeOffset.UtcNow, slot, phase, action, reason, outcome, source));

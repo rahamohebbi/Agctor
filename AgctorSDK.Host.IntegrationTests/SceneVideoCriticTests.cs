@@ -7,6 +7,27 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneVideoCriticTests
 {
+    [Fact]
+    public async Task Anatomy_vision_labels_the_reference_and_prior_clip_without_exposing_storage_ids()
+    {
+        var handler = new Handler(async request => {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var message = body.RootElement.GetProperty("messages")[1];
+            Assert.Equal(new[] { "photo", "frame" }, message.GetProperty("images").EnumerateArray().Select(i => i.GetString()));
+            var data = message.GetProperty("content").GetString()!;
+            Assert.DoesNotContain("private-id", data);
+            using var context = JsonDocument.Parse(data);
+            Assert.Equal(1, context.RootElement.GetProperty("sources")[0].GetProperty("referenceFor").GetInt32());
+            Assert.Equal(3, context.RootElement.GetProperty("sources")[1].GetProperty("clip").GetInt32());
+            return new(HttpStatusCode.OK) { Content = JsonContent(new { findings = new[] {
+                new { subject = 1, status = "clear", description = "Two wings", images = new[] { 1, 2 } }
+            } }) };
+        });
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).InspectAnatomyAsync(
+            [new("private-id", "Swallow", null)], [new("photo", "private-id", null, null), new("frame", null, "flight", 3)], default);
+        Assert.Equal("Two wings", Assert.Single(result).Description);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

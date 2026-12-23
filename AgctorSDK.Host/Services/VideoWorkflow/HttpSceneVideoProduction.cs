@@ -67,6 +67,9 @@ public sealed class HttpSceneVideoProduction(IHttpClientFactory clients, IOption
         try { return await Send<SceneCueFrames>(HttpMethod.Get, $"jobs/{Uri.EscapeDataString(key)}/cue-frames", null, ct); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException) { return null; }
     }
+    public Task<SceneAnatomyImage[]> AnatomyEvidenceAsync(string runId, SceneAnatomyRequest request, CancellationToken ct) =>
+        Send<SceneAnatomyImage[]>(HttpMethod.Post, $"sequences/{Uri.EscapeDataString(runId)}/anatomy-evidence", request, ct);
+
     public async Task<SceneAnchorEvidence?> AnchorEvidenceAsync(string runId, string projectId, int filmSlot, string? continuityMedia, CancellationToken ct)
     {
         try

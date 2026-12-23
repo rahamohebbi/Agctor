@@ -143,6 +143,8 @@ public sealed class SceneVideoClip
     public ScenePromptPreview? Preview { get; set; }
     public bool BeforePromptsWereNull { get; set; }
     public string? VideoPrompt { get; set; }
+    public bool AnatomyChecked { get; set; }
+    public IReadOnlyList<SceneAnatomyObservation>? PendingAnatomy { get; set; }
     public string? RetakeInstruction { get; set; }
     public RetakeFraming? RetakeFraming { get; set; }
     public string? VideoUrl { get; set; }
@@ -349,6 +351,8 @@ public sealed record SceneVideoDelivery(string VideoUrl);
 /// <summary>Idempotent studio operations, invoked only by leased specialist actors.</summary>
 public interface ISceneVideoProduction
 {
+    Task<SceneAnatomyImage[]> AnatomyEvidenceAsync(string runId, SceneAnatomyRequest request, CancellationToken ct)
+        => Task.FromResult(Array.Empty<SceneAnatomyImage>());
     Task<SceneVideoProject> RecoverRetakeAsync(string runId, string storyId, string name, string projectId,
         int slot, int seconds, int filmClipCount, CancellationToken ct) => throw new NotSupportedException("Update the studio to resume this replacement.");
     Task<SceneVideoProject> EnsureRetakeAsync(string runId, string storyId, string name, string projectId,
@@ -485,6 +489,8 @@ public interface ISceneAudioEngineer
 }
 public interface ISceneVideoCritic
 {
+    Task<SceneAnatomyFinding[]> InspectAnatomyAsync(SceneAnatomySubject[] cast, SceneAnatomyImage[] images,
+        CancellationToken ct) => Task.FromResult(Array.Empty<SceneAnatomyFinding>());
     Task<RetakeFraming?> CheckRetakeFramingAsync(string instruction, SceneBoundaryFrames opening, CancellationToken ct) =>
         Task.FromResult<RetakeFraming?>(null);
     Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct);

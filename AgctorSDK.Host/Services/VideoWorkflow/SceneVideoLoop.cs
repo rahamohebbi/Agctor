@@ -1288,8 +1288,16 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
             {
                 if (!renderer.IsConfigured)
                 { Ask(run, "retry", "Cynelo rendering is not connected. Configure its rendering endpoint, then continue.", [new("retry", "Connection ready — continue")]); return "Waiting for Cynelo."; }
+                if (clip.PendingAnatomy is { Count: > 0 })
+                    return await RememberAnatomyAsync(run, state, clip, ct);
                 var renderWorkspace = await UnchangedAsync(run, state, ct);
                 if (renderWorkspace == null) return "Scene Memory changed before rendering.";
+                if (!clip.AnatomyChecked)
+                {
+                    await InspectAnatomyAsync(run, state, clip, renderWorkspace, ct);
+                    if (clip.PendingAnatomy is { Count: > 0 })
+                        return $"{label} · Confirmed character anatomy from visual evidence. Saving to Scene Memory.";
+                }
                 if (renderWorkspace.Prompts?.FirstOrDefault(p => p.Id == clip.ShotId) is { } renderShot)
                     clip.Performance = ScenePerformance.At(renderWorkspace, renderShot);
                 await SyncAndHydrateStage3DTruthAsync(run, state, ct);

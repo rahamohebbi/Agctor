@@ -92,7 +92,7 @@ public sealed partial class SqliteSceneMemoryStore
                 entities.Add(existing);
             }
             // The scene name remains stable: historical fact values can contain that name.
-            entities[entities.FindIndex(e => e.Id == existing.Id)] = existing with { Studio = binding };
+            entities[entities.FindIndex(e => e.Id == existing.Id)] = WithDesign(existing, binding);
             return workspace with { Entities = entities.ToArray() };
         }, cancellationToken);
     }
@@ -154,7 +154,12 @@ public sealed partial class SqliteSceneMemoryStore
                 }
             }
             // One transactional update: a failed replacement must never leave the old link detached.
-            return workspace with { Entities = workspace.Entities.Select(e => e.Id == entityId ? e with { Studio = binding } : e).ToArray() };
+            return workspace with { Entities = workspace.Entities.Select(e => e.Id == entityId ? WithDesign(e, binding) : e).ToArray() };
         }, cancellationToken);
     }
+    // A new design needs its own visual inspection. Explicit creator descriptions remain authoritative.
+    private static SceneEntity WithDesign(SceneEntity entity, SceneStudioBinding? binding) =>
+        entity.AnatomySource == null || (entity.Studio?.AssetId == binding?.AssetId && entity.Studio?.Version == binding?.Version)
+            ? entity with { Studio = binding } :
+        entity with { Studio = binding, Anatomy = null, AnatomySource = null };
 }

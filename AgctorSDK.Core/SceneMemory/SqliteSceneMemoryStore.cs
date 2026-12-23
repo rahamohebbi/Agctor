@@ -224,10 +224,32 @@ public sealed partial class SqliteSceneMemoryStore : ISceneMemoryStore
             if (character.Anatomy == description) return workspace;
             if (ScenePromptReducer.Revision(workspace) != expectedRevision)
                 throw new InvalidOperationException("Scene Memory changed. Refresh before editing this character.");
-            entities[index] = character with { Anatomy = description };
+            entities[index] = character with { Anatomy = description, AnatomySource = null };
             return workspace with { Entities = entities };
         }, cancellationToken);
     }
+
+    public Task<SceneWorkspace> LearnAnatomyAsync(string workspaceId, string expectedRevision,
+        IReadOnlyList<SceneAnatomyObservation> observations, CancellationToken cancellationToken = default) =>
+        ChangeAsync(workspaceId, workspace =>
+        {
+            if (ScenePromptReducer.Revision(workspace) != expectedRevision)
+                throw new System.Data.DBConcurrencyException("Scene Memory changed during visual inspection.");
+            var entities = workspace.Entities.ToArray();
+            foreach (var item in observations)
+            {
+                var index = Array.FindIndex(entities, e => e.Id == item.EntityId && e.Kind == "Character");
+                if (index < 0 || entities[index].Anatomy != null || workspace.History.Any(f =>
+                    f.EntityId == item.EntityId && f.Property == "anatomy")) continue;
+                var description = Text(item.Description, "Character anatomy", 300);
+                if (description.IndexOfAny(new[] { '<', '>', '\r', '\n' }) >= 0)
+                    throw new ArgumentException("Expected a plain anatomical description.");
+                entities[index] = entities[index] with {
+                    Anatomy = description, AnatomySource = Text(item.Source, "Visual source", 120)
+                };
+            }
+            return workspace with { Entities = entities };
+        }, cancellationToken);
 
     public Task<SceneWorkspace> SaveRetakeInstructionAsync(string workspaceId, string shotId, string expectedRevision,
         string instruction, CancellationToken cancellationToken = default)

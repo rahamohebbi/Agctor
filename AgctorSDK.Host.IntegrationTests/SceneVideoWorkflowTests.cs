@@ -3590,6 +3590,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     }
     private sealed class Production : ISceneVideoProduction
     {
+        public Func<SceneAnatomyRequest, SceneAnatomyImage[]>? Anatomy;
+        public Task<SceneAnatomyImage[]> AnatomyEvidenceAsync(string runId, SceneAnatomyRequest request, CancellationToken ct)
+            => Task.FromResult(Anatomy?.Invoke(request) ?? []);
         public List<SceneTimelineSyncRequest> TimelineSyncs = [];
         public Task SyncTimelineAsync(string runId, SceneTimelineSyncRequest request, CancellationToken ct) { TimelineSyncs.Add(request); return Task.CompletedTask; }
         public bool CloudNarration;
@@ -3684,6 +3687,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     }
     private sealed class Critic : ISceneVideoCritic
     {
+        public SceneAnatomyFinding[] Anatomy = [];
+        public Task<SceneAnatomyFinding[]> InspectAnatomyAsync(SceneAnatomySubject[] cast, SceneAnatomyImage[] images,
+            CancellationToken ct) => Task.FromResult(Anatomy);
         public RetakeFraming? Framing;
         public Task<RetakeFraming?> CheckRetakeFramingAsync(string instruction, SceneBoundaryFrames opening, CancellationToken ct) =>
             Task.FromResult(Framing);
