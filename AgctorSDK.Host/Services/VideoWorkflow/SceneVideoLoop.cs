@@ -1780,9 +1780,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         var nextShot = state.Retake is { } retake
             ? prompts.FirstOrDefault(p => p.Id == retake.NextShotId)
             : nextSlot - 1 >= 0 && nextSlot - 1 < prompts.Count ? prompts[nextSlot - 1] : null;
-        if (anchorEvidence == null && nextShot == null) return;
-        // Without studio film confirmation or anchor evidence, do not assume a later clip exists when FilmClipCount is known smaller.
-        if (anchorEvidence == null && state.FilmClipCount == null && nextShot == null) return;
+        if (anchorEvidence == null && nextShot == null &&
+            !(state.Retake != null && state.FilmClipCount >= nextSlot)) return;
 
         var anchorPrompt = !string.IsNullOrWhiteSpace(anchorEvidence?.Prompt)
             ? anchorEvidence!.Prompt!.Trim()
@@ -1791,24 +1790,33 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         SceneBoundaryState? observedOpening = null;
         // Check the actual conditioning image, not the next shot's planned story.
         // Decide before submission so retries of the same render key use identical inputs.
-        if (state.Retake != null && state.Clips.SingleOrDefault() is { RetakeInstruction: { Length: > 0 } note } target
-            && anchorEvidence?.Opening?.Valid() == true && critic != null)
+        if (state.Retake != null && state.Clips.SingleOrDefault() is { RetakeInstruction: { Length: > 0 } note } target)
         {
-            try
+            if (anchorEvidence?.Opening?.Valid() == true && critic != null)
             {
-                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                budget.CancelAfter(TimeSpan.FromSeconds(30));
-                using (SceneVideoTrace.SwitchRole(SceneVideoRoles.VisualCritic))
-                    target.RetakeFraming = await critic.CheckRetakeFramingAsync(note, anchorEvidence.Opening, budget.Token).WaitAsync(budget.Token);
-                if (target.RetakeFraming?.Conflicts == true)
-                    SceneDirectorRecovery.Record(state, run.Phase, "Prioritize the creator’s correction",
-                        $"Forcing the opening frame of clip {nextSlot} would conflict with the correction.",
-                        "Match camera movement and lighting without forcing the final pose.", SceneVideoRoles.VisualCritic, state.Current);
+                try
+                {
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    budget.CancelAfter(TimeSpan.FromSeconds(30));
+                    using (SceneVideoTrace.SwitchRole(SceneVideoRoles.VisualCritic))
+                        target.RetakeFraming = await critic.CheckRetakeFramingAsync(note, anchorEvidence.Opening, budget.Token).WaitAsync(budget.Token);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "Could not check retake framing for slot {Slot}.", nextSlot);
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex)
+            var unverified = target.RetakeFraming == null;
+            if (unverified && SceneBoundaryGuidance.RequiresVisibleEnding(note))
+                target.RetakeFraming = new(true, "Track the subject through the last frame. Preserve the requested pose and keep the subject clear of occlusions as the camera moves.");
+            if (target.RetakeFraming?.Conflicts == true)
             {
-                log.LogWarning(ex, "Could not check retake framing for slot {Slot}. Keeping the closing anchor.", nextSlot);
+                SceneDirectorRecovery.Record(state, "retake-framing", "Prioritize the creator’s correction",
+                    unverified ? $"Could not verify that clip {nextSlot} opens with the requested subject still visible."
+                        : $"Forcing the opening frame of clip {nextSlot} would conflict with the correction.",
+                    "Match camera movement and lighting without forcing the final pose.",
+                    unverified ? SceneVideoRoles.Director : SceneVideoRoles.VisualCritic, state.Current);
             }
         }
         if (state.Retake == null && anchorEvidence?.Opening?.Valid() == true && critic != null)
@@ -2619,6 +2627,9 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                             (previous == words || previous.EndsWith("; " + words, StringComparison.Ordinal)))
                             correction = words;
                     }
+                    // Retry a missing preflight on older takes, even if the creator kept the same note.
+                    if (string.IsNullOrWhiteSpace(correction) && state.Retake != null && target.RetakeFraming == null)
+                        correction = target.RetakeInstruction;
                     if (!string.IsNullOrWhiteSpace(correction))
                     {
                         if (state.Retake != null && correction.Length > 500)

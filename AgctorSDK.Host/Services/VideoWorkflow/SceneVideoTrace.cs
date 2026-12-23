@@ -143,6 +143,8 @@ public sealed class SceneVideoTraceHandler(string category) : DelegatingHandler
         } else {
             kind = "tool"; detail = "Cynelo API";
             (target, operation) = path switch {
+                _ when request.Method == HttpMethod.Get && path.EndsWith("/anchor-evidence", StringComparison.Ordinal)
+                    => ("Frame sampler", "Read the next clip’s opening frames"),
                 _ when path.EndsWith("/speech") => ("Speech inspection", "Inspect saved clip speech"),
                 _ when path.EndsWith("/evidence") => ("Frame sampler", "Read sampled video frames"),
                 _ when path.EndsWith("/cue-frames") => ("Frame sampler", "Sample frames for lip-sync & cue timing"),

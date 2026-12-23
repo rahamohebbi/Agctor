@@ -7,6 +7,26 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneVideoCriticTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task Retake_framing_requires_an_explicit_verdict_on_the_exact_opening_frame(bool? conflict)
+    {
+        var handler = new Handler(async request => {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var messages = body.RootElement.GetProperty("messages");
+            Assert.Equal("opening", Assert.Single(messages[1].GetProperty("images").EnumerateArray()).GetString());
+            Assert.Contains("raised hand", messages[1].GetProperty("content").GetString());
+            var report = new Dictionary<string, object> { ["direction"] = "Follow the raised hand." };
+            if (conflict.HasValue) report["conflicts"] = conflict.Value;
+            return new(HttpStatusCode.OK) { Content = JsonContent(report) };
+        });
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).CheckRetakeFramingAsync(
+            "Keep the bird perched on the raised hand.", new(["opening", "later", "end"], [0, .5, 1]), default);
+        Assert.Equal(conflict, result?.Conflicts);
+    }
+
     [Fact]
     public async Task FilmQuality_validates_shared_review_and_separates_design_from_timed_frames()
     {

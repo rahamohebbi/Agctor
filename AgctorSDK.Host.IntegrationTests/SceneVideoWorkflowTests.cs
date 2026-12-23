@@ -1867,15 +1867,42 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Equal(noDirection.Id, (await Start(blank with { RetakeInstruction = null })).Id);
     }
 
+    [Fact]
+    public async Task Visual_critic_can_read_the_next_opening_through_the_real_production_route()
+    {
+        var run = await ProductionRun(false);
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var client = new TracedClientFactory(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.EndsWith("/anchor-evidence", request.RequestUri!.AbsolutePath);
+            return new(System.Net.HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(
+                new SceneAnchorEvidence(5, 10, null, "next", ["a","b","c"], new(["hands down","b","c"], [0,.5,1]))) };
+        });
+        var service = new HttpSceneVideoProduction(client, new TracedOptionsMonitor("http://cynelo.test/api/agctor/render"));
+        using (SceneVideoTrace.Begin(runs, lease, SceneVideoRoles.VisualCritic, NullLogger.Instance))
+        {
+            var evidence = await service.AnchorEvidenceAsync(run.Id, "project", 5, "original", default);
+            Assert.Equal("hands down", evidence?.Opening?.Frames.First());
+            using var http = client.CreateClient("SceneVideoProduction");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetAsync("http://cynelo.test/api/agctor/render/jobs/key"));
+        }
+        Assert.Contains(await runs.EventsAsync(run.Id), e => e.Route is { From: SceneVideoRoles.VisualCritic, To: "Frame sampler" });
+    }
+
     [Theory]
     [InlineData("passed", "completed", null, null)]
+    [InlineData("passed", "completed", "Keep the bird visible on the raised hand through the final frame.", null, true)]
+    [InlineData("passed", "completed", null, "Keep the bird perched throughout the entire clip.", true)]
+    [InlineData("passed", "completed", "Keep the bird visible for the first second, then let it fly away by the final frame.", null)]
+    [InlineData("passed", "completed", "Make the wire invisible throughout the entire clip.", null)]
     [InlineData("concerns", "waiting", null, null)]
     [InlineData("passed", "completed", "Keep the bird on the robot’s hand.", null)]
     [InlineData("passed", "completed", null, "Keep the bird perched.")]
     [InlineData("passed", "completed", "Keep both feet on the hand.", "Let the bird go.")]
     [InlineData("concerns", "waiting", "Keep the bird visible.", "Let the bird go.")]
     public async Task Retake_reuses_selected_memory_without_replanning_or_expanding_the_film(
-        string review, string status, string? instruction, string? saved)
+        string review, string status, string? instruction, string? saved, bool protectEnding = false)
     {
         var run = await ProductionRun(false);
         var ws = await memory.GetAsync(run.WorkspaceId);
@@ -1902,6 +1929,10 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("active", rendered.ShotId);
         Assert.Equal(2, rendered.ReplaceClipIndex);
         Assert.Contains(3, production.RequestedAnchorSlots);
+        Assert.Equal(protectEnding, rendered.RelaxClosingAnchor == true);
+        Assert.Equal(!protectEnding, rendered.BoundaryInstruction!.Contains("TARGET ENDING ANCHOR"));
+        if (protectEnding)
+            Assert.Contains(SceneVideoLoop.State(run).DirectorDecisions, d => d.Phase == "retake-framing");
         var prompts = (await memory.GetAsync(ws.Id)).Prompts!;
         Assert.Equal(4, prompts.Count);
         Assert.All(prompts.Where(p => p.Id != "active"), p => Assert.Null(p.RetakeInstruction));

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AgctorSDK.Core.SceneMemory;
 namespace AgctorSDK.Host.Services.VideoWorkflow;
 
@@ -18,6 +19,21 @@ public static class SceneBoundaryGuidance
         return CreatorDirection(state, clip) is { } direction ? direction + continuity : continuity;
     }
 
+    // Only override an unverified closing image for an explicit, lasting visibility/contact
+    // request. Earlier beats and unrelated edits should still match the next shot exactly.
+    internal static bool RequiresVisibleEnding(string note)
+    {
+        var text = string.Join(" ", note.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+        foreach (var clause in Regex.Split(text, @"[.!?;]|\b(?:then|but)\b"))
+        {
+            if (!Regex.IsMatch(clause, @"\b(?:visible|in (?:view|frame|sight)|perched|contact)\b") ||
+                Regex.IsMatch(clause, @"\b(?:not|no longer|stop|lose|break) (?:\w+ )?(?:visible|in view|perched|contact)\b")) continue;
+            if (Regex.IsMatch(clause, @"\b(?:(?:final|last) frame|(?:through|until) the end|(?:entire|whole|throughout the) (?:clip|shot))\b"))
+                return true;
+        }
+        return false;
+    }
+
     // Keep the approved Scene Memory prompt byte-for-byte verifiable. The correction travels
     // separately as visual direction and cannot introduce native speech tags.
     private static string? CreatorDirection(SceneVideoState state, SceneVideoClip clip)
@@ -29,6 +45,7 @@ public static class SceneBoundaryGuidance
         return "\n\nCREATOR RETAKE DIRECTION\n" + VisualText(clip.RetakeInstruction) + camera +
             "\nPrioritize this visual correction in this shot only. Respect the requested timing. " +
             "For ongoing actions, maintain visibility and any required physical contact through movement and the final frame. " +
+            "For required contact, move the subject with its support and keep their contact point in view. " +
             "If framing would hide a required subject, keep it in view by adjusting camera distance and angle smoothly. " +
             "Preserve all unaffected action, framing, timing and dialogue. Do not speak or display the instruction.\n\n";
     }
