@@ -1,6 +1,7 @@
 using AgctorSDK.Core.SceneMemory;
 using AgctorSDK.Core.Utils;
 using AgctorSDK.Core.Workflows;
+using System.Text.RegularExpressions;
 
 namespace AgctorSDK.Host.Services.VideoWorkflow;
 
@@ -32,6 +33,11 @@ public sealed partial class SceneVideoLoop
                 i.ShotId == null || !priorCast.TryGetValue(i.ShotId, out var ids) || !ids.Contains(actor.Id))) continue;
             var reference = cited.Any(i => i.EntityId == actor.Id);
             if (!reference && cited.Select(i => i.Image).Distinct().Count() < 2) continue;
+            // Several close-ups can all show the same hand. A partial view
+            // cannot establish permanent anatomy or block a later, clearer view.
+            if (!reference && Regex.IsMatch(description,
+                @"\b(?:visible (?:[\p{L}-]+ ){0,4}(?:arm|hand)|(?:arm|hand) (?:is )?visible)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
             var sources = new List<string>();
             if (reference) sources.Add("reference image");
             sources.AddRange(cited.Where(i => i.Slot != null).Select(i => i.Slot).Distinct().Order().Select(s => $"clip {s}"));

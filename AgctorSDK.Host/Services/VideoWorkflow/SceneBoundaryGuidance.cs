@@ -11,9 +11,14 @@ public static class SceneBoundaryGuidance
         if (clip.ProtectForeground)
             prompt = SceneRetakeComposition.ForForeground(prompt, clip.Prompt);
         prompt += Continuity(state, clip);
-        return CreatorDirection(state, clip) is { } direction
-            ? direction.TrimStart() + "\nCheck this request against the sampled action and ending frames. Report any visible violation.\n\n" + prompt
-            : prompt;
+        if (CreatorDirection(state, clip) is not { } direction) return prompt;
+        var hands = clip.ProtectForeground && SceneRetakeComposition.NeedsBothHands(clip.RetakeInstruction!)
+            ? " After the opening crop clears, verify left and right hands separately in the same action and final samples. " +
+              "Identify each hand and what it is doing. If the shot is too wide to distinguish them, report a framing concern. " +
+              "Do not infer a missing limb from a crop."
+            : "";
+        return direction.TrimStart() + "\nCheck this request against the sampled action and ending frames. Report any visible violation." +
+            hands + "\n\n" + prompt;
     }
 
     public static string? Instruction(SceneVideoState state, SceneVideoClip clip)
@@ -27,6 +32,7 @@ public static class SceneBoundaryGuidance
     internal static bool RequiresVisibleEnding(string note)
     {
         var text = string.Join(" ", note.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+        if (SceneRetakeComposition.HoldBothHands(text)) return true;
         var clauses = Regex.Split(text, @"[.!?;]|\b(?:then|but)\b");
         foreach (var clause in clauses)
         {

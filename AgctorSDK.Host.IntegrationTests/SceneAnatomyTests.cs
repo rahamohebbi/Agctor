@@ -28,6 +28,10 @@ public sealed partial class SceneVideoWorkflowTests
         Assert.Empty(Check(good with { Status = "uncertain" }));
         Assert.Empty(Check(good, good with { Description = "One arm" }));
         Assert.Empty(Check(good with { Description = "<d>Speech</d>" }));
+        Assert.Empty(Check(good with { Description = "Robot with a spherical helmet, visible white articulated arm and hand, dark scarf.", Images = [2, 3] }));
+        Assert.Empty(Check(good with { Description = "Only one hand visible.", Images = [2, 3] }));
+        Assert.Single(Check(good with { Description = "Two visible white articulated arms and two hands.", Images = [2, 3] }));
+        Assert.Single(Check(good with { Description = "Single articulated arm.", Images = [1] }));
     }
 
     [Theory]

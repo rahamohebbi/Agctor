@@ -7,12 +7,18 @@ namespace AgctorSDK.Host.Services.VideoWorkflow;
 internal static class SceneRetakeComposition
 {
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string Pair = @"\b(?:both|two) (?:of )?(?:[\p{L}\d’'-]+ ){0,3}(?:arms|hands)\b";
 
     internal static bool NeedsBothHands(string note) =>
-        Regex.IsMatch(note, @"\b(?:both|two) (?:arms|hands)\b", Options) ||
+        Regex.IsMatch(note, Pair, Options) ||
         Regex.IsMatch(note, @"\b(?:other|free) (?:arm|hand)\b", Options) ||
         Regex.IsMatch(note, @"\bleft (?:arm|hand|palm)\b", Options) &&
         Regex.IsMatch(note, @"\bright (?:arm|hand|palm)\b", Options);
+
+    // A standalone "keep both hands visible" already specifies a hold. Do not
+    // extend a timed opening beat or a later release into a whole-shot request.
+    internal static bool HoldBothHands(string note) => Regex.IsMatch(note,
+        @"^(?:please )?keep " + Pair + @" (?:clearly )?(?:visible|in frame|in view)[.!]?$", Options);
 
     internal static void Plan(SceneVideoState state, SceneVideoClip clip)
     {
@@ -37,8 +43,10 @@ internal static class SceneRetakeComposition
     internal static string Blocking(string note, bool retry = false)
     {
         var view = NeedsBothHands(note)
-            ? "Ease out only to a medium shot, from the head to just below the lower hand. " +
-              "Show each arm from shoulder to fingertips, each hand outlined separately from the torso. "
+            ? "Match the opening pose. If a hand starts outside the crop, ease out just enough to reveal it. " +
+              "Hold a medium three-quarter shot from the head to just below the lower hand. " +
+              "Show each arm from shoulder to fingertips, each hand outlined separately from the torso. " +
+              "Keep the character's established materials, proportions and joints on both sides. "
             : "Keep the requested detail large and readable in the foreground. ";
         if (Regex.IsMatch(note, @"\bperched\b", Options))
             view += Regex.IsMatch(note, @"\b(?:hand|palm)\b", Options)
@@ -68,7 +76,7 @@ internal static class SceneRetakeComposition
             {
                 var sentence = parts[j];
                 sentence = Regex.Replace(sentence, @"^(?:Begin|Start|Open) (?:directly )?behind (?=[^,.]+,\s*looking\b)",
-                    "From the opening view, arc gently toward a rear three-quarter view of ", Options);
+                    "From the opening view, ease into a medium three-quarter view of ", Options);
                 sentence = Regex.Replace(sentence,
                     @"^(?:The )?camera (?:(?:slowly|smoothly) )?(?:pulls back|zooms out|rises|dollies back)" +
                     @"(?: smoothly| slowly)?(?: behind [\p{L} '-]{1,60})?(?: (?:to|into) an? (?:extreme )?wide shot)?" +

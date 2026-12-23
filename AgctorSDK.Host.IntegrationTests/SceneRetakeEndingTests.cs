@@ -50,6 +50,30 @@ public sealed partial class SceneVideoWorkflowTests
     }
 
     [Theory]
+    [InlineData("Keep both of Ava’s hands clearly visible.")]
+    [InlineData("Keep both hands in frame.")]
+    [InlineData("Keep both of the robot's hands visible through the final frame.")]
+    public void A_two_hand_hold_protects_the_reveal_and_requires_separate_visual_checks(string note)
+    {
+        var clip = new SceneVideoClip { ShotId = "shot", Prompt = Reveal, RetakeInstruction = note,
+            VideoPrompt = "SHOT ACTION" + Environment.NewLine + Reveal };
+        var state = new SceneVideoState {
+            Input = new("r", "w", "Film"), Clips = [clip], Retake = new("shot", null, null, null, 10, 0, 1)
+        };
+        SceneRetakeComposition.Plan(state, clip);
+        Assert.True(clip.ProtectForeground);
+        Assert.Contains("outside the crop", clip.RetakeFraming!.Direction);
+        Assert.Contains("below the lower hand", clip.RetakeFraming.Direction);
+        var review = SceneBoundaryGuidance.RenderPrompt(state, clip);
+        Assert.Contains("verify left and right hands separately", review);
+        Assert.DoesNotContain("rear three-quarter", review);
+        Assert.DoesNotContain("tiny characters", review);
+        Assert.DoesNotContain("verify left and right hands", SceneBoundaryGuidance.Instruction(state, clip));
+    }
+
+    [Theory]
+    [InlineData("Keep both hands visible for the first second. Then hide one behind her back.")]
+    [InlineData("Do not keep both hands visible.")]
     [InlineData("Keep the bird perched throughout the first second. Then let it fly away.")]
     [InlineData("Keep the bird visible through the final frame as a silhouette.")]
     [InlineData("Show the characters as tiny figures. Keep the bird perched throughout.")]
