@@ -68,14 +68,22 @@ internal static class SceneDirectorRecovery
             clip.Takes.Count != 1 || string.IsNullOrWhiteSpace(take.JobId) ||
             take.VideoUrl != clip.VideoUrl || !HttpSceneVideoRenderer.ValidArtifactUrl(clip.VideoUrl) ||
             !SceneFilmQuality.Axes.All(axis => take.Findings.TryGetValue(axis, out var finding) &&
-                SceneFilmQuality.Valid(axis, finding, clip.DurationSeconds) && finding.Status != "uncertain"))
+                SceneFilmQuality.Valid(axis, finding, clip.DurationSeconds)))
             return [];
 
-        // Saved-shot corrections have a narrower budget than a full production. Require a
-        // localized late failure in addition to the independent creator verdict.
+        // A limb can be unjudgeable because the camera pulled too far back.
+        // Allow reframing only with independent, time-localized evidence.
+        // This never turns an uncertain anatomy verdict into a passing one.
+        bool LateFailure(string axis) => take.Findings[axis] is { Status: "concerns", At: double at } &&
+            at >= clip.DurationSeconds * .70;
+        var lostFraming = replacement && LateFailure("photography") &&
+            take.Findings["motion"] is { Status: "concerns", At: not null } &&
+            SceneRetakeComposition.NeedsBothHands(clip.RetakeInstruction!);
+        if (SceneFilmQuality.Axes.Any(axis => take.Findings[axis].Status == "uncertain" &&
+                !(lostFraming && axis == "anatomy" && take.Findings[axis].At != null))) return [];
         if (replacement)
             return take.RetakeInstruction == clip.RetakeInstruction &&
-                take.Findings["motion"] is { Status: "concerns", At: double at } && at >= clip.DurationSeconds * .70
+                (LateFailure("motion") || clip.ProtectForeground && LateFailure("photography"))
                 ? ["protect-ending"] : [];
         var options = SceneFilmQuality.Axes.Where(axis => take.Findings[axis].Status == "concerns").ToList();
         if (clip.Continuity.TransitionStatus == "concerns") options.Add("continuity");

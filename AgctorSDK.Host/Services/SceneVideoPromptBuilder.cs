@@ -114,7 +114,8 @@ public static class SceneVideoPromptBuilder
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 
-    public static SceneVideoPromptResponse Prepare(SceneWorkspace workspace, string shotId, string expectedRevision, IReadOnlyList<string>? filmPrefixShotIds = null)
+    public static SceneVideoPromptResponse Prepare(SceneWorkspace workspace, string shotId, string expectedRevision,
+        IReadOnlyList<string>? filmPrefixShotIds = null, bool protectForeground = false)
     {
         var revision = ScenePromptReducer.Revision(workspace);
         if (expectedRevision != revision)
@@ -193,11 +194,14 @@ public static class SceneVideoPromptBuilder
             foreach (var id in filmPrefixShotIds)
                 if (!string.IsNullOrWhiteSpace(id)) Replay(id);
             // A spoken line belongs to its shot. Keep voice identity, never replay past dialogue.
-            foreach (var key in active.Keys.Where(k => k.Item2 is "speech" or "dialogue" or "spoken_words" or "narration").ToArray())
+            foreach (var key in active.Keys.Where(k => k.Item2 is "speech" or "dialogue" or "spoken_words" or "narration" ||
+                         protectForeground && k.Item2 is "last_spoken" or "last spoken").ToArray())
                 active.Remove(key);
             bool Visible(SceneFact f) => f.RelatedEntityId == null || relevant.Contains(f.RelatedEntityId);
             var opening = active.Where(p => Visible(p.Value)).ToDictionary();
-            var film = new StringBuilder(text.ToString());
+            var film = new StringBuilder(protectForeground
+                ? VideoWorkflow.SceneRetakeComposition.ForForeground(text.ToString(), shot.Prompt)
+                : text.ToString());
             film.AppendLine().AppendLine("START OF SHOT — continue from the actual opening frame. Keep its pose and spatial relationships.");
             foreach (var fact in opening.Values) film.AppendLine("- " + Fact(fact));
             Replay(shotId);

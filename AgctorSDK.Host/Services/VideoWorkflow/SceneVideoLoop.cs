@@ -936,6 +936,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     VideoPrompt = SceneVideoPromptBuilder.Prepare(workspace, shot.Id, state.WorkspaceRevision).Prompt
                 }];
                 await LoadNextFilmAnchorAsync(run, state, workspace, ct);
+                SceneRetakeComposition.Plan(state, state.Clips[0]);
                 state.PlanReviewed = true;
                 run.Phase = "submit";
                 return state.Clips[0].RetakeInstruction != null
@@ -1019,6 +1020,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                 clip.SpeechInstruction = selected.SpeechInstruction;
                 clip.RetakeInstruction = selected.RetakeInstruction;
                 clip.RetakeFraming = selected.RetakeFraming;
+                clip.ProtectForeground = selected.ProtectForeground;
                 clip.Boundary = null; clip.Continuity = null; clip.VisualAccepted = false;
                 clip.SpeechDiagnosis = null; clip.AudioPreview = null; clip.AudioPreviewReview = null;
                 clip.ApprovedAudioVersion = null; clip.AudioDecision = null; clip.KeepOriginalAudio = false;
@@ -1313,7 +1315,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     state.Input.StoryMode ?? (state.Input.WorkspaceId == null ? "new" : "continue"), state.ProjectId, clip.ReplacesJobKey,
                     state.SpeechReviewEnabled ? SpeechDirection(state, clip) : null, SceneBoundaryGuidance.Instruction(state, clip),
                     ContinuityMedia(state), FilmSlot(state), state.Input.KeepLaterClips,
-                    state.Retake != null && clip.RetakeFraming?.Conflicts == true ? true : null), ct);
+                    state.Retake != null && clip.RetakeFraming?.Conflicts == true ? true : null,
+                    clip.ProtectForeground ? true : null), ct);
                 clip.SubmittedAt ??= DateTimeOffset.UtcNow; clip.ProviderJobId = job.Id;
                 run.Phase = "poll"; clip.Status = "rendering";
                 return AcceptJob(run, state, job, label);
@@ -2689,6 +2692,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                             if (workspace == null) return "Scene Memory changed before regeneration.";
                             state.NextFilmAnchor = null;
                             await LoadNextFilmAnchorAsync(run, state, workspace, ct);
+                            SceneRetakeComposition.Plan(state, target);
                         }
                     }
                     target.TransitionCorrection = string.Join("; ", concerns).Truncate(2000);

@@ -73,7 +73,7 @@ public sealed record SceneTimelineDelta(string EntityId, string Property, SceneF
 public sealed record SceneContinuityResponse(string WorkspaceId, string Revision, IReadOnlyList<SceneEntity> Entities,
     IReadOnlyList<SceneFact> CurrentFacts, string? PreviousShotId, string? PreviousShotName);
 public sealed record PrepareSceneVideoRequest([Required, StringLength(128)] string ExpectedRevision,
-    [MaxLength(512)] string[]? FilmPrefixShotIds = null);
+    [MaxLength(512)] string[]? FilmPrefixShotIds = null, bool ProtectForeground = false);
 public sealed record SceneVideoPromptResponse(string WorkspaceId, string Revision, string ShotId, string ShotName,
     double? DurationSeconds, string Prompt, IReadOnlyList<SceneEntity> Entities, IReadOnlyList<SceneFact> StateBefore,
     IReadOnlyList<SceneFact> StateAfter, IReadOnlyList<string> Notices,

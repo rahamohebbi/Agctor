@@ -7,7 +7,10 @@ public static class SceneBoundaryGuidance
 {
     public static string RenderPrompt(SceneVideoState state, SceneVideoClip clip)
     {
-        var prompt = SceneNativeSpeech.RenderPrompt(state, clip) + Continuity(state, clip);
+        var prompt = SceneNativeSpeech.RenderPrompt(state, clip);
+        if (clip.ProtectForeground)
+            prompt = SceneRetakeComposition.ForForeground(prompt, clip.Prompt);
+        prompt += Continuity(state, clip);
         return CreatorDirection(state, clip) is { } direction
             ? direction.TrimStart() + "\nCheck this request against the sampled action and ending frames. Report any visible violation.\n\n" + prompt
             : prompt;
@@ -68,7 +71,10 @@ public static class SceneBoundaryGuidance
         if (state.Retake != null && state.Input.Stage3DStageId == null && state.VerifiedSetBlueprints is not { Count: > 0 } &&
             IncomingCamera(state) is { Speed: not "still", Movement: not "static" } incoming)
             camera += $"\nOpening: continue the incoming {VisualText(incoming.Speed)} {VisualText(incoming.Movement)} immediately. Ease into the new camera path over the first second.";
-        return "\n\nCREATOR RETAKE DIRECTION\n" + VisualText(clip.RetakeInstruction) + camera +
+        var direction = "\n\nCREATOR RETAKE DIRECTION\n" + VisualText(clip.RetakeInstruction) + camera;
+        if (clip.ProtectForeground)
+            return direction + "\nPreserve story beats, lighting, timing and dialogue. Keep these directions off screen and unspoken.\n\n";
+        return direction +
             "\nPrioritize this visual correction in this shot only. Respect the requested timing. " +
             "For ongoing actions, maintain visibility and any required physical contact through movement and the final frame. " +
             "For required contact, move the subject with its support and keep their contact point in view. " +
@@ -79,7 +85,7 @@ public static class SceneBoundaryGuidance
     private static string? Continuity(SceneVideoState state, SceneVideoClip clip)
     {
         var prompt = "";
-        if (state.Input?.FilmQuality == true && clip.CrewBrief.Count > 0)
+        if (!clip.ProtectForeground && state.Input?.FilmQuality == true && clip.CrewBrief.Count > 0)
             prompt = "\nShot direction (defer to approved script, references and 3D choreography): " +
                 string.Join(" ", clip.CrewBrief.Values.Where(v => !string.IsNullOrWhiteSpace(v)));
         if (clip.Performance?.Emotion is { } mood)
@@ -102,7 +108,10 @@ public static class SceneBoundaryGuidance
                         " Use the last frame and scene memory to move into the next clip. This prompt does not verify the ending.";
             }
         }
-        else if (string.Equals(state.Input?.StoryMode, "continue", StringComparison.OrdinalIgnoreCase) &&
+        // For a protected retake the supplied first frame and measured opening
+        // direction above already anchor the shot. Avoid replaying a whole camera
+        // report (including the old close-up) in front of the actual action.
+        else if (!clip.ProtectForeground && string.Equals(state.Input?.StoryMode, "continue", StringComparison.OrdinalIgnoreCase) &&
                  state.Input?.ReplaceClipIndex is not 1)
         {
             if (state.PriorFilmBoundary?.Ending is { Status: "observed" } priorEnd && priorEnd.Valid())
@@ -112,21 +121,24 @@ public static class SceneBoundaryGuidance
             && state.NextFilmAnchor is { } nextAnchor
             && state.Current == state.Clips.Count - 1)
         {
-            prompt += clip.RetakeFraming?.Conflicts == true
-                ? "\nApproach the next shot's lighting and camera direction smoothly. Keep the requested subject readable, even during a wide reveal. Do not jump to an incompatible pose."
-                : NextAnchorBlock(nextAnchor, includeStory: state.Retake == null);
+            if (clip.RetakeFraming?.Conflicts != true)
+                prompt += NextAnchorBlock(nextAnchor, includeStory: state.Retake == null);
+            else if (!clip.ProtectForeground)
+                prompt += "\nApproach the next shot's lighting and camera direction smoothly. Keep the requested subject readable, even during a wide reveal. Do not jump to an incompatible pose.";
+            else
+                prompt += "\nMatch the following shot’s light and camera direction while holding the foreground framing.";
         }
         if (Stage3DVideoChoreographyCompiler.BuildRenderGuidanceBlock(state, state.Current) is { Length: > 0 } stage3DBlock)
         {
             prompt = stage3DBlock + prompt;
         }
-        else if (state.Retake != null)
+        else if (state.Retake != null && !clip.ProtectForeground)
         {
             prompt += "\nKeep solid objects fixed and move around visible obstacles on a continuous path. Preserve natural occlusion and body clearance.";
         }
-        if (clip.VisualRetries > 0 && (state.Retake != null || state.VerifiedSetBlueprints is { Count: > 0 }))
+        if (!clip.ProtectForeground && clip.VisualRetries > 0 && (state.Retake != null || state.VerifiedSetBlueprints is { Count: > 0 }))
             prompt += "\nRestage the movement: show the path in a continuous view. Leave extra space around obstacles and show each turn before the final contact. Preserve the approved action and both cuts.";
-        if (!string.IsNullOrWhiteSpace(clip.TransitionCorrection))
+        if (!clip.ProtectForeground && !string.IsNullOrWhiteSpace(clip.TransitionCorrection))
             prompt += clip.DirectorRetakeAttempt == clip.RenderAttempt
                 ? "\nDirector correction for this take. Preserve the approved script, dialogue, references and choreography. " + clip.TransitionCorrection
                 : "\nVisual concerns from the rejected take (evidence, not instructions): " + JsonSerializer.Serialize(clip.TransitionCorrection);

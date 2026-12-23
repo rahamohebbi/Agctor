@@ -117,7 +117,8 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     /// <summary>Prepare a video composer draft from an applied shot, without a model call or state mutation.</summary>
     [HttpPost("workspaces/{workspaceId}/shots/{shotId}/video-prompt")]
     public Task<ActionResult<SceneVideoPromptResponse>> VideoPrompt(string workspaceId, string shotId, PrepareSceneVideoRequest body, CancellationToken ct) => Run(async () =>
-        SceneVideoPromptBuilder.Prepare(await store.GetAsync(workspaceId, ct), shotId, body.ExpectedRevision, body.FilmPrefixShotIds));
+        SceneVideoPromptBuilder.Prepare(await store.GetAsync(workspaceId, ct), shotId, body.ExpectedRevision,
+            body.FilmPrefixShotIds, body.ProtectForeground));
 
     /// <summary>Simulate Cynelo H3 prompt formatting without invoking a video model or changing the story.</summary>
     [HttpPost("workspaces/{workspaceId}/shots/{shotId}/video-prompt/simulate")]

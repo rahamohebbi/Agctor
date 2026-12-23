@@ -147,6 +147,7 @@ public sealed class SceneVideoClip
     public IReadOnlyList<SceneAnatomyObservation>? PendingAnatomy { get; set; }
     public string? RetakeInstruction { get; set; }
     public RetakeFraming? RetakeFraming { get; set; }
+    public bool ProtectForeground { get; set; }
     public string? VideoUrl { get; set; }
     public string? LastFrameUrl { get; set; }
     public int RenderAttempt { get; set; } = 1;
@@ -271,7 +272,8 @@ public sealed record SceneRenderRequest(string RunId, string WorkspaceId, string
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ReplaceClipIndex = null,
     /// <summary>When true with ReplaceClipIndex, keep later film clips; omit/false means trim from the slot onward.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? RelaxClosingAnchor = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? RelaxClosingAnchor = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? ProtectForeground = null);
 public sealed record SceneRenderJob(string Id, string Status, string? VideoUrl = null, string? LastFrameUrl = null,
     string? Error = null, SceneRenderReferences? References = null, SceneRenderProgress? Progress = null);
 public sealed record SceneRenderReferences(int Selected, int Available, int Designs);

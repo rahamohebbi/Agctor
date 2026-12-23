@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgctorSDK.Core.SceneMemory;
+using AgctorSDK.Host.Services;
 using AgctorSDK.Host.Services.VideoWorkflow;
 using Xunit;
 
@@ -7,6 +8,86 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed partial class SceneVideoWorkflowTests
 {
+    private const string BothHands = "Keep the right hand raised with the bird visibly perched on the open palm throughout. " +
+        "The left arm hangs naturally with its hand clearly visible as the camera pulls back. Preserve the city reveal.";
+    private const string Reveal = "Begin directly behind the robot, looking along the raised arm. " +
+        "At 30.04s the tower pulses. The camera rises smoothly behind the robot, revealing the extraordinary scale of the city. " +
+        "Two tiny characters against an enormous world. Thousands of windows brighten. " +
+        "Return to an intimate composition behind the pair. Both remain completely still, listening.";
+
+    [Fact]
+    public async Task Foreground_retake_changes_only_the_film_camera_and_review_copy()
+    {
+        var ws = await memory.CreateAsync("Reveal");
+        ws = await memory.ApplyPromptAsync(ws.Id, new("shot", ScenePromptReducer.Revision(ws),
+            Reveal, "Shot", "model", new([], [], []), DurationSeconds: 10));
+        var revision = ScenePromptReducer.Revision(ws);
+        var original = SceneVideoPromptBuilder.Prepare(ws, "shot", revision, []);
+        var framed = SceneVideoPromptBuilder.Prepare(ws, "shot", revision, [], protectForeground: true);
+        Assert.Equal(original.Prompt, framed.Prompt);
+        Assert.Contains(Reveal, original.FilmPrompt);
+        Assert.Equal(Reveal, (await memory.GetAsync(ws.Id)).Prompts!.Single().Prompt);
+        var clip = new SceneVideoClip { ShotId = "shot", Prompt = Reveal, VideoPrompt = framed.Prompt,
+            RetakeInstruction = BothHands, DurationSeconds = 10 };
+        var state = new SceneVideoState {
+            Input = new("r", ws.Id, "Film", StoryMode: "continue", ReplaceClipIndex: 4),
+            Clips = [clip], Retake = new("shot", "before", "key", "next", 10, .5, .666)
+        };
+        SceneRetakeComposition.Plan(state, clip);
+        Assert.True(clip.ProtectForeground);
+        Assert.Contains("feet visibly touching the same palm", clip.RetakeFraming!.Direction);
+        Assert.Contains(state.DirectorDecisions, d => d.ClipIndex == 4 && d.Outcome.Contains("both hands"));
+        foreach (var prompt in new[] { framed.FilmPrompt!, SceneBoundaryGuidance.RenderPrompt(state, clip) })
+        {
+            Assert.DoesNotContain("tiny characters", prompt);
+            Assert.DoesNotContain("Begin directly behind", prompt);
+            Assert.DoesNotContain("camera rises", prompt);
+            Assert.Contains("At 30.04s the tower pulses.", prompt);
+            Assert.Contains("revealing the extraordinary scale of the city", prompt);
+            Assert.Contains("Thousands of windows brighten.", prompt);
+            Assert.Contains("Both remain completely still, listening.", prompt);
+        }
+    }
+
+    [Theory]
+    [InlineData("Keep the bird perched throughout the first second. Then let it fly away.")]
+    [InlineData("Keep the bird visible through the final frame as a silhouette.")]
+    [InlineData("Show the characters as tiny figures. Keep the bird perched throughout.")]
+    [InlineData("Change the color of the scarf.")]
+    public void Ordinary_or_intentionally_distant_retake_preserves_camera(string note)
+    {
+        var clip = new SceneVideoClip { ShotId = "shot", Prompt = Reveal, RetakeInstruction = note };
+        var state = new SceneVideoState {
+            Input = new("r", "w", "Film"), Clips = [clip], Retake = new("shot", null, null, null, 10, 0, 1)
+        };
+        SceneRetakeComposition.Plan(state, clip);
+        Assert.False(clip.ProtectForeground);
+    }
+
+    [Theory]
+    [InlineData("The camera slowly pulls back to an extreme wide shot, revealing the valley. The characters become tiny silhouettes against the skyline.")]
+    [InlineData("Camera zooms out to reveal the valley. Both distant figures against the skyline.")]
+    public void Reframing_preserves_the_reveal_without_shrinking_the_subjects(string action)
+    {
+        var result = SceneRetakeComposition.ForForeground("SHOT ACTION" + Environment.NewLine + action, action);
+        Assert.Contains("foreground", result);
+        Assert.Contains("valley", result);
+        Assert.Contains("skyline", result);
+        Assert.DoesNotContain("pulls back", result);
+        Assert.DoesNotContain("zooms out", result);
+        Assert.DoesNotContain("tiny silhouettes", result);
+        Assert.DoesNotContain("distant figures", result);
+    }
+
+    [Fact]
+    public void Reframing_does_not_edit_spoken_words_or_scene_facts()
+    {
+        var action = "Dialogue: “Two tiny characters against an enormous world.”\n" +
+            "<d>Two tiny characters against an enormous world.</d>\nTwo tiny characters walk through the door.";
+        var prompt = "SHOT ACTION" + Environment.NewLine + action + "\n\nEND OF SHOT\nTwo tiny characters against a tower.";
+        Assert.Equal(prompt, SceneRetakeComposition.ForForeground(prompt, action));
+    }
+
     [Theory]
     [InlineData(true, .821, "slow zoom-in")]
     [InlineData(false, .821, "static")]
@@ -38,13 +119,18 @@ public sealed partial class SceneVideoWorkflowTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Retake_protects_the_ending_on_regenerate_and_allows_only_one_opted_in_retry(bool automatic, bool failsAgain)
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task Retake_protects_the_ending_on_regenerate_and_allows_only_one_opted_in_retry(
+        bool automatic, bool failsAgain, bool obscuredHand = false)
     {
-        const string note = "Keep the bird perched on his open palm throughout. Preserve the city reveal.";
+        var note = obscuredHand ? BothHands : "Keep the bird perched on his open palm throughout. Preserve the city reveal.";
         var run = await ProductionRun(false);
         var ws = await memory.GetAsync(run.WorkspaceId);
         ws = await memory.ApplyPromptAsync(ws.Id, new("active", ScenePromptReducer.Revision(ws),
             "Reveal the city.", "Active", "model", new([], [], []), DurationSeconds: 10));
+        if (obscuredHand && !automatic)
+            ws = await memory.SaveRetakeInstructionAsync(ws.Id, "active", ScenePromptReducer.Revision(ws), note);
         production.Retake = new("active", "before", "before-key", "next", 10, .33, .66);
         production.Anchors[3] = new(3, 10, "Distant city", "next", ["a", "b", "c"],
             Opening: new(["a", "b", "c"], [0, .3, .6]));
@@ -54,13 +140,20 @@ public sealed partial class SceneVideoWorkflowTests
         critic.CreatorCheck = new("concerns", "The perch disappears.");
         critic.Findings = SceneFilmQuality.Axes.ToDictionary(a => a, _ => new FilmFinding("passed", "Clear"));
         critic.Findings["motion"] = new("concerns", "Private review text", 8.5);
+        if (obscuredHand)
+        {
+            critic.Findings["motion"] = new("concerns", "Private review text", 2.25);
+            critic.Findings["anatomy"] = new("uncertain", "Hidden by framing", 5.042);
+            critic.Findings["photography"] = new("concerns", "Contact too small", 8.5);
+            critic.Findings["audience"] = new("concerns", "Unreadable", 9.75);
+        }
         var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
         var state = SceneVideoLoop.State(lease.Run);
         state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
         state.Input = state.Input with {
             RetakeId = "original", TotalSeconds = 10, ClipSeconds = 10, ReplaceClipIndex = 2,
             ContinuityMedia = "original", KeepLaterClips = true, ProjectId = Guid.NewGuid().ToString("N"),
-            RetakeInstruction = note, FilmQuality = true, DirectorMode = true, AllowDirectorRetake = automatic
+            RetakeInstruction = obscuredHand && !automatic ? null : note, FilmQuality = true, DirectorMode = automatic, AllowDirectorRetake = automatic
         };
         lease.Run.State = JsonSerializer.SerializeToElement(state);
         await runs.SaveAsync(lease, "test", "ready", "Retake ready");
@@ -70,6 +163,22 @@ public sealed partial class SceneVideoWorkflowTests
         {
             Assert.Single(renderer.Requests);
             Assert.Equal("continuity", run.Question!.Kind);
+            if (obscuredHand)
+            {
+                var saved = SceneVideoLoop.State(run);
+                var first = saved.Clips.Single();
+                Assert.Empty(SceneDirectorRecovery.Options(saved, first));
+                // Enabling a retry still requires independent evidence. An
+                // unrelated uncertain check cannot be excused as hidden anatomy.
+                saved.Input = saved.Input with { DirectorMode = true, RetakeInstruction = note, AllowDirectorRetake = true };
+                Assert.Contains("protect-ending", SceneDirectorRecovery.Options(saved, first));
+                var findings = first.Takes.Single().Findings;
+                findings["identity"] = new("uncertain", "Bad identity", 4);
+                Assert.Empty(SceneDirectorRecovery.Options(saved, first));
+                findings["identity"] = new("passed", "Clear");
+                findings["photography"] = new("passed", "Clear");
+                Assert.Empty(SceneDirectorRecovery.Options(saved, first));
+            }
             run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "regenerate", null));
             for (var i = 0; i < 20 && renderer.Requests.Count < 2; i++) run = await ActorTick(run.Id);
         }
@@ -80,7 +189,15 @@ public sealed partial class SceneVideoWorkflowTests
         Assert.Equal(renderer.Requests[0].Prompt, retry.Prompt);
         Assert.Equal(renderer.Keys[0], retry.ReplacesJobKey);
         Assert.Contains(note, retry.BoundaryInstruction);
-        Assert.Contains("Before 8.5s", retry.BoundaryInstruction);
+        Assert.Contains(obscuredHand ? "Before 2.25s" : "Before 8.5s", retry.BoundaryInstruction);
+        Assert.True(retry.ProtectForeground);
+        Assert.DoesNotContain("obstacles", retry.BoundaryInstruction);
+        if (obscuredHand)
+        {
+            Assert.Contains("shoulder to fingertips", retry.BoundaryInstruction);
+            Assert.Contains("Hold subject size and angle steady", retry.BoundaryInstruction);
+            Assert.DoesNotContain("Settle the camera early", renderer.Requests[0].BoundaryInstruction);
+        }
         Assert.DoesNotContain("Private review text", retry.BoundaryInstruction);
         Assert.DoesNotContain("TARGET ENDING ANCHOR", retry.BoundaryInstruction);
         if (!failsAgain)

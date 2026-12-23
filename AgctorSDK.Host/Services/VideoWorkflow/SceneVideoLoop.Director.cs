@@ -116,12 +116,19 @@ public sealed partial class SceneVideoLoop
 
     private static void ProtectRetakeEnding(SceneVideoState state, SceneVideoClip clip)
     {
-        var at = SceneDirectorRecovery.CurrentTake(clip)?.Findings.GetValueOrDefault("motion")?.At;
-        var timing = at is double seconds && seconds > 0 && seconds < clip.DurationSeconds
-            ? FormattableString.Invariant($" Before {seconds:0.##}s, ease back to the closer composition.") : "";
+        // Older reviews may already be waiting for a reply when the host is upgraded.
+        if (!clip.ProtectForeground) SceneRetakeComposition.Plan(state, clip);
+        var findings = SceneDirectorRecovery.CurrentTake(clip)?.Findings;
+        var at = findings?.Where(f => f.Key is "motion" or "photography" or "anatomy" &&
+                f.Value.Status == "concerns" && f.Value.At > 0 && f.Value.At < clip.DurationSeconds)
+            .Min(f => f.Value.At);
+        var timing = at is double seconds
+            ? FormattableString.Invariant($" Before {seconds:0.##}s, settle into the closer composition.") : "";
         // Never echo failure descriptions (or arbitrary critic text) as generation instructions.
-        clip.RetakeFraming = new(state.NextFilmAnchor != null, SceneBoundaryGuidance.ProtectEnding + timing +
-            " Hold the subject and contact point clearly in view through the last frame. This takes priority over shrinking the subjects for scale.");
+        var framing = clip.ProtectForeground
+            ? SceneRetakeComposition.Blocking(clip.RetakeInstruction!, retry: true)
+            : SceneBoundaryGuidance.ProtectEnding;
+        clip.RetakeFraming = new(state.NextFilmAnchor != null, framing + timing);
         clip.VisualRevisionContext = null;
         clip.TransitionCorrection = null;
         SceneDirectorRecovery.Record(state, "retake-recovery", "Keep the subject readable through the ending",

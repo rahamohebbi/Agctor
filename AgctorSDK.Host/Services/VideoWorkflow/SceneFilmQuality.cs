@@ -9,7 +9,7 @@ public sealed record FilmFinding(string Status, string Note, double? At = null);
 public sealed record FilmTake(int Attempt, string JobId, string Status, int Frames, string Summary,
     Dictionary<string, FilmFinding> Findings, IReadOnlyList<FilmSignal> Signals, string? VideoUrl,
     string? LastFrameUrl, string? VideoPrompt, string? ReplacesJobKey, string? SpeechInstruction, string? SoundNote = null, string? SyncNote = null,
-    string? RetakeInstruction = null, RetakeFraming? RetakeFraming = null);
+    string? RetakeInstruction = null, RetakeFraming? RetakeFraming = null, bool ProtectForeground = false);
 
 /// <summary>Specialists share one vision pass. The Director retains control over accepting a take.</summary>
 public static class SceneFilmQuality
@@ -186,7 +186,7 @@ public static class SceneFilmQuality
         clip.Continuity = review with { Status = status, Concerns = concerns.Distinct().Take(20).ToArray(), Summary = summary, Findings = null };
         var take = new FilmTake(clip.RenderAttempt, clip.ProviderJobId!, status, complete ? scan!.Frames : 0,
             summary, findings, signals, clip.VideoUrl, clip.LastFrameUrl, clip.VideoPrompt, clip.ReplacesJobKey, clip.SpeechInstruction,
-            RetakeInstruction: clip.RetakeInstruction, RetakeFraming: clip.RetakeFraming);
+            RetakeInstruction: clip.RetakeInstruction, RetakeFraming: clip.RetakeFraming, ProtectForeground: clip.ProtectForeground);
         clip.Takes.RemoveAll(x => x.Attempt == take.Attempt);
         clip.Takes.Add(take);
         clip.VisualAccepted = status == "passed";
