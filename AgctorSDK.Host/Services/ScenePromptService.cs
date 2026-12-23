@@ -307,6 +307,15 @@ public sealed class OllamaScenePromptInterpreter(IHttpClientFactory clients, ILo
             Object held_by Character is valid; a Character cannot be held_by a prop. Relationships use target; attributes
             use value. Never erase independent facts or repeat unchanged ones. Empty changes is correct if already consistent.
             """;
+        instructions += """
+
+            For an explicit hand contact track the holder's anatomical left or right, independent of viewpoint.
+            For a prop record held_by with the holder's ID, then carried_at with e.g. "right hand".
+            For a character supported by another, record the supported character's location as e.g. "Mira's right palm".
+            Keep the side through cuts and turns. Screen direction, sound direction and a free hand waving do not
+            establish or change contact. Leave unknown sides unspecified. On a scripted transfer update the holder
+            and side. On release clear the contact and record the new placement for each departing subject.
+            """;
         var compactContext = new ScenePromptContext(workspace);
         var sources = new ScenePromptSources(prompt);
         var context = compactContext.Serialize(prompt, previous, sources.Entries);

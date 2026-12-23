@@ -219,6 +219,35 @@ public sealed class SceneVideoCriticTests
         Assert.Equal(TimeSpan.FromSeconds(endingSeconds), OllamaSceneVideoCritic.ReviewTimeout(configured, endingOnly: true));
     }
 
+    [Theory]
+    [InlineData("right", "passed", "passed")]
+    [InlineData("left", "passed", "concerns")]
+    [InlineData("absent", "passed", "concerns")]
+    [InlineData("uncertain", "passed", "uncertain")]
+    [InlineData("right", "concerns", "concerns")]
+    [InlineData(null, "passed", "uncertain")]
+    public async Task Hand_review_checks_anatomical_side_even_when_general_review_passes(string? observed, string motion, string expected)
+    {
+        var handler = new Handler(async request => {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var schema = body.RootElement.GetProperty("format").GetProperty("properties").GetProperty("handCheck").GetProperty("properties");
+            Assert.Equal(2, schema.GetProperty("opening").GetProperty("minItems").GetInt32());
+            Assert.Equal(0, schema.GetProperty("ending").GetProperty("maxItems").GetInt32());
+            var labels = body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
+            Assert.Contains("Finch", labels);
+            Assert.DoesNotContain("\"Side\"", labels);
+            return new(HttpStatusCode.OK) { Content = JsonContent(new {
+                status = "passed", summary = "Stable", concerns = Array.Empty<string>(),
+                handCheck = observed == null ? null : new SceneHandObservation([observed, "right"], [], motion, "Inspect wrist at 0.2s")
+            }) };
+        });
+        var result = await new OllamaSceneVideoCritic(new Factory(handler)).CheckAsync("Both fly away.",
+            new(["first", "middle", "last"], HandContacts: new([new("Finch", "Mira", "right"), new("Robin", "Mira", "right")], [])),
+            null, default);
+        Assert.Equal(expected, result.Status);
+        if (observed == "left") Assert.Contains("Finch should be on Mira's right hand", Assert.Single(result.Concerns));
+    }
+
     private static SceneVideoEvidence EndingSamples() => new(["start", "middle", "end"],
         PreviousExpected: true, NextExpected: true, QualityEnabled: true, Designs: [new("Lead", "reference")],
         Ending: new(["e1", "e2", "e3"], [8.5, 9.25, 9.75]), DurationSeconds: 10,

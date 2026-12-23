@@ -309,7 +309,8 @@ public sealed record ScenePlanReference(string Name, string DesignId, IReadOnlyL
 public sealed record SceneContinuityReport(string Status, string Summary, IReadOnlyList<string> Concerns,
     SceneBoundaryState? Ending = null, string? TransitionStatus = null, string? Model = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, FilmFinding>? Findings = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] FilmFinding? CreatorCheck = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] FilmFinding? CreatorCheck = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneHandObservation? HandCheck = null);
 public sealed record SceneBoundaryFrames(IReadOnlyList<string> Frames, IReadOnlyList<double> Seconds)
 {
     public bool Valid() => Frames is { Count: 3 } && Seconds is { Count: 3 } &&
@@ -328,7 +329,8 @@ public sealed record SceneVideoEvidence(IReadOnlyList<string> Frames, string? Pr
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? NextOpening = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneCameraMotionEvidence? NextOpeningCamera = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneBoundaryFrames? Interior = null,
-    FilmScan? Scan = null, bool QualityEnabled = false, IReadOnlyList<FilmDesign>? Designs = null, int ExpectedDesigns = 0)
+    FilmScan? Scan = null, bool QualityEnabled = false, IReadOnlyList<FilmDesign>? Designs = null, int ExpectedDesigns = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SceneHandGraph? HandContacts = null)
 {
     public bool HasValidEnding() => Ending?.Valid() == true &&
         (DurationSeconds is not { } duration || double.IsFinite(duration) && Ending.Seconds[^1] <= duration);
