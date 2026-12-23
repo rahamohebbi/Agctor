@@ -1,0 +1,51 @@
+@model string
+<link rel="stylesheet" href="~/css/source-graph.css" asp-append-version="true" />
+<agctor-source-graph project="@Model" data-endpoint="@Url.Content("~/api/coding/source-index")"
+                     role="region" aria-label="Source code graph">
+    <div class="sg-toolbar">
+        <div class="sg-counts"></div>
+        <span class="sg-status" role="status"></span>
+        <button type="button" class="sg-refresh" title="Refresh source index" aria-label="Refresh source index">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+            <span>Refresh</span>
+        </button>
+    </div>
+    <div class="sg-content" hidden>
+        <div class="sg-stage">
+            <canvas tabindex="0" aria-label="File network. Arrow keys pan, plus and minus zoom, 0 fits. Use search and the file list to explore connections."></canvas>
+            <div class="sg-tools">
+                <button type="button" data-view="fit" title="Fit graph (0)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/><circle cx="12" cy="12" r="3"/></svg>
+                    Fit
+                </button>
+                <button type="button" data-view="focus" hidden aria-pressed="false">Focus connections</button>
+                <button type="button" data-view="expand" aria-label="Full screen" title="Full screen">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7"/></svg>
+                </button>
+            </div>
+            <div class="sg-zoom">
+                <button type="button" data-view="in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+                <output aria-label="Zoom level">100%</output>
+                <button type="button" data-view="out" aria-label="Zoom out" title="Zoom out (-)">−</button>
+            </div>
+            <div class="sg-legend" role="group" aria-label="Filter by file category"></div>
+            <div class="sg-tip" hidden></div>
+        </div>
+        <section class="sg-inspector" aria-label="Explore files">
+            <label class="sg-search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+                <input type="search" placeholder="File, folder or symbol" autocomplete="off" aria-label="Search files, folders and symbols" />
+                <kbd>/</kbd>
+            </label>
+            <div class="sg-detail"></div>
+            <div class="sg-heading" aria-live="polite"></div>
+            <div class="sg-list"></div>
+        </section>
+    </div>
+    <div class="sg-message" role="status">Select a project to explore its source code.</div>
+    <div class="sg-footer" hidden>
+        <span>Drag to pan or move a file · Scroll to zoom · Select a file to trace links</span>
+        <span>Links are inferred from symbols, imports and project references.</span>
+    </div>
+</agctor-source-graph>
+<script type="module" src="~/js/dashboard/source-graph.js" asp-append-version="true"></script>

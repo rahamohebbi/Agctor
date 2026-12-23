@@ -32,12 +32,15 @@ public sealed class CodingProjectTests : IDisposable
         var warm = await (await Scan("sample", false)).Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(1, warm.GetProperty("files").GetInt32());
         Assert.False(warm.TryGetProperty("paths", out _));
+        Assert.False(warm.TryGetProperty("symbols", out _));
         Assert.True(warm.GetProperty("persisted").GetBoolean());
         File.WriteAllText(Path.Combine(project, "Consumer.cs"), "Order value;");
         var map = await (await Scan("sample")).Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(1, map.GetProperty("reused").GetInt32());
         Assert.Equal(2, map.GetProperty("paths").GetArrayLength());
         Assert.Equal(1, map.GetProperty("neighbors")[0][0].GetInt32());
+        Assert.Equal(1, map.GetProperty("references")[0][0].GetInt32());
+        Assert.Equal("Order", map.GetProperty("symbols")[1][0].GetString());
         Assert.DoesNotContain("hidden-marker", map.GetRawText());
         Assert.DoesNotContain(_root, map.GetRawText());
         Assert.Equal(HttpStatusCode.BadRequest, (await Scan("../sample")).StatusCode);

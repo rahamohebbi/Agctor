@@ -60,6 +60,41 @@ public sealed class SourceIndexTests : IDisposable
     }
 
     [Fact]
+    public async Task Map_preserves_reference_direction_and_searchable_declarations_across_restarts()
+    {
+        var cache = Path.Combine(_root, ".index");
+        File.WriteAllText(Path.Combine(_root, "Service.cs"),
+            "record Service { void Compute() { /* class Bogus */ } void Compute(int value) {} }");
+        File.WriteAllText(Path.Combine(_root, "Caller.cs"), "Service instance; Compute(); Bogus();");
+        File.WriteAllText(Path.Combine(_root, "Notes.md"), "A class Bogus in prose");
+        File.WriteAllText(Path.Combine(_root, "other.cs"), "Compute();");
+        await new SourceIndex(cache).MapAsync(_root, default);
+        var map = await new SourceIndex(cache).MapAsync(_root, default);
+        Assert.Equal(4, map.Reused);
+        var service = Array.IndexOf(map.Paths, "Service.cs");
+        var caller = Array.IndexOf(map.Paths, "Caller.cs");
+        Assert.Equal(new[] { "Service", "Compute()" }, map.Symbols[service]);
+        Assert.Empty(map.Symbols[Array.IndexOf(map.Paths, "Notes.md")]);
+        Assert.Equal(service, Assert.Single(map.References[caller]));
+        Assert.Empty(map.References[service]);
+        Assert.Equal(caller, Assert.Single(map.Neighbors[service]));
+        Assert.Empty(map.Neighbors[Array.IndexOf(map.Paths, "other.cs")]);
+    }
+
+    [Fact]
+    public async Task Shared_words_in_scripts_and_nested_members_do_not_create_spurious_file_links()
+    {
+        File.WriteAllText(Path.Combine(_root, "App.cs"), "class App { int Value { get; set; } }");
+        File.WriteAllText(Path.Combine(_root, "Tools.cs"), "class Tools { class Value {} }");
+        File.WriteAllText(Path.Combine(_root, "utils.js"), "function get() {}");
+        File.WriteAllText(Path.Combine(_root, "page.js"), "get();");
+        var map = await new SourceIndex().MapAsync(_root, default);
+        Assert.Empty(map.Neighbors[Array.IndexOf(map.Paths, "App.cs")]);
+        Assert.Contains("Value", map.Symbols[Array.IndexOf(map.Paths, "Tools.cs")]);
+        Assert.Equal(Array.IndexOf(map.Paths, "utils.js"), Assert.Single(map.References[Array.IndexOf(map.Paths, "page.js")]));
+    }
+
+    [Fact]
     public async Task Map_contains_every_edge_without_per_excerpt_limits_and_no_excluded_files()
     {
         File.WriteAllText(Path.Combine(_root, "Hub.cs"), "class Hub {}");

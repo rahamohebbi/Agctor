@@ -1,9 +1,16 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace AgctorSDK.CodeGraph.Workspace;
 
-public sealed record SourceMap(string[] Paths, int[] Chunks, int[][] Neighbors, int Reused, bool Limited, bool Persisted);
+public sealed record SourceMap(string[] Paths, int[] Chunks, int[][] Neighbors, int Reused, bool Limited, bool Persisted)
+{
+    // All three arrays use the same file IDs as Paths. References preserves edge direction.
+    public int[][] References { get; init; } = [];
+    public string[][] Symbols { get; init; } = [];
+}
 public sealed record SourceHit(string Path, int Line, string Hash, string Excerpt, string[] Related);
 public sealed record SourceContext(int Files, int Vectors, int Links, int Reused, bool Limited, SourceHit[] Hits, string? Ranking = null);
 
@@ -12,7 +19,7 @@ public sealed record SourceContext(int Files, int Vectors, int Links, int Reused
 public sealed partial class SourceIndex
 {
     private sealed record Chunk(int Start, int Length, int Line, Dictionary<int, int> Terms);
-    private sealed record Document(string Hash, string[] Defines, string[] References, List<Chunk> Chunks);
+    private sealed record Document(string Hash, string[] Defines, string[] Members, string[] References, List<Chunk> Chunks);
     private const int MaxFiles = 8000, MaxCharacters = 24_000_000;
     private sealed record Workspace(string Root, int Characters, Dictionary<string, Document> Documents);
     // Ordered most recently used first. No source text or user queries are retained.
@@ -77,7 +84,26 @@ public sealed partial class SourceIndex
             line += excerpt.Count(c => c == '\n');
             start = end;
         }
-        var names = Declaration.Matches(text).Select(m => m.Groups[1].Value)
+        var extension = Path.GetExtension(path).ToLowerInvariant();
+        IEnumerable<string> declarations = [];
+        string[] memberNames = [];
+        if (extension == ".cs")
+        {
+            // Parse only changed files. Method names are searchable, but a shared name
+            // such as Run() is insufficient evidence of a dependency between files.
+            var members = CSharpSyntaxTree.ParseText(text).GetRoot()
+                .DescendantNodes(n => n is not BlockSyntax and not ArrowExpressionClauseSyntax);
+            var types = members.OfType<BaseTypeDeclarationSyntax>().Where(t => !t.Identifier.IsMissing).ToArray();
+            declarations = types.Where(t => t.Parent is not TypeDeclarationSyntax).Select(t => t.Identifier.ValueText);
+            memberNames = types.Where(t => t.Parent is TypeDeclarationSyntax).Select(t => t.Identifier.ValueText)
+                .Concat(members.OfType<MethodDeclarationSyntax>().Where(m => !m.Identifier.IsMissing)
+                    .Select(m => m.Identifier.ValueText + "()")).Distinct().Take(512).ToArray();
+        }
+        else if (extension is ".js" or ".ts" or ".jsx" or ".tsx" or ".mjs" or ".cjs" or ".vue" or ".svelte"
+                 or ".py" or ".go" or ".rs" or ".java" or ".kt" or ".swift" or ".dart" or ".php" or ".rb"
+                 or ".cpp" or ".h" or ".hpp" or ".fs" or ".vb" or ".razor" or ".cshtml" or ".ps1" or ".sh")
+            declarations = Declaration.Matches(text).Select(m => m.Groups[1].Value);
+        var names = declarations.Where(name => name.Length > 0)
             .Prepend("file:" + Path.GetFileNameWithoutExtension(path)).Prepend("asset:" + Path.GetFileName(path))
             .Distinct().Take(128).ToArray();
         var assets = Path.GetExtension(path) is ".html" or ".cshtml" or ".razor" or ".vue" or ".svelte"
@@ -96,7 +122,7 @@ public sealed partial class SourceIndex
         }
         var refs = identifiers.Concat(Import.Matches(text).Take(128).Select(m => "file:" + m.Groups[1].Value))
             .Concat(assets).ToArray();
-        return new(hash, names, refs, chunks);
+        return new(hash, names, memberNames, refs, chunks);
     }
 
     public Task<SourceContext> SearchAsync(string root, string query, CancellationToken ct, int maxHits = 6)
@@ -173,20 +199,34 @@ public sealed partial class SourceIndex
         var persisted = _directory != null && ((unchanged && File.Exists(CachePath(root))) || Save(workspace, ct));
         Remember(workspace);
 
+        // Script-local names like "get" should never make every .NET property a dependency.
+        // Explicit imports and asset links can still cross language boundaries.
+        static bool Script(string p) => Path.GetExtension(p).ToLowerInvariant() is
+            ".js" or ".ts" or ".jsx" or ".tsx" or ".mjs" or ".cjs" or ".vue" or ".svelte";
+
         // Only unique declarations/file stems can be inferred as targets. No quadratic file joins.
-        var symbols = new Dictionary<string, string?>();
+        var symbols = new Dictionary<(bool, string), string?>();
         foreach (var (path, doc) in docs)
+        {
+            var script = Script(path);
             foreach (var name in doc.Defines)
-                if (!symbols.TryAdd(name, path)) symbols[name] = null;
+            {
+                var key = (script && !name.Contains(':'), name);
+                if (!symbols.TryAdd(key, path)) symbols[key] = null;
+            }
+        }
         var links = docs.Keys.ToDictionary(p => p, _ => new HashSet<string>());
+        var outgoing = capture == null ? null : docs.Keys.ToDictionary(p => p, _ => new HashSet<string>());
         foreach (var (path, doc) in docs)
         {
             ct.ThrowIfCancellationRequested();
+            var script = Script(path);
             foreach (var name in doc.References)
-                if (symbols.GetValueOrDefault(name) is string target && target != path)
+                if (symbols.GetValueOrDefault((script && !name.Contains(':'), name)) is string target && target != path)
                 {
                     links[path].Add(target);
                     links[target].Add(path);
+                    outgoing?[path].Add(target);
                 }
         }
 
@@ -196,7 +236,12 @@ public sealed partial class SourceIndex
             var ids = paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i);
             capture(new(paths, paths.Select(p => docs[p].Chunks.Count).ToArray(),
                 paths.Select(p => links[p].Select(name => ids[name]).Order().ToArray()).ToArray(),
-                reused, limited, persisted));
+                reused, limited, persisted)
+            {
+                References = paths.Select(p => outgoing![p].Select(name => ids[name]).Order().ToArray()).ToArray(),
+                Symbols = paths.Select(p => docs[p].Defines.Where(name => !name.Contains(':'))
+                    .Concat(docs[p].Members).ToArray()).ToArray()
+            });
             return new(docs.Count, count, links.Values.Sum(s => s.Count) / 2, reused, limited, []);
         }
         if (snapshot != null)

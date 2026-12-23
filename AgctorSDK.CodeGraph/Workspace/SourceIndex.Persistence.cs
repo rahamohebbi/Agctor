@@ -11,7 +11,7 @@ public sealed partial class SourceIndex
     public SourceIndex(string directory) => _directory = Path.GetFullPath(directory);
 
     // The version covers both the tokenizer and the serialized shape. Never persist excerpts or queries.
-    private string CachePath(string root) => Path.Combine(_directory!, SourceFiles.Hash(root) + ".v1.br");
+    private string CachePath(string root) => Path.Combine(_directory!, SourceFiles.Hash(root) + ".v2.br");
 
     // OrdinalIgnoreCase.GetHashCode is randomized per process. Vector tokens are ASCII.
     private static int TermId(string token)
@@ -39,6 +39,7 @@ public sealed partial class SourceIndex
             foreach (var doc in saved.Documents.Values)
             {
                 if (doc?.Chunks == null || doc.Defines == null || doc.References == null || doc.Hash == null ||
+                    doc.Members == null || doc.Members.Contains(null) ||
                     doc.Defines.Contains(null) || doc.References.Contains(null)) return null;
                 int offset = 0;
                 foreach (var chunk in doc.Chunks)

@@ -34,6 +34,11 @@ public sealed class CodingHarnessTests : IDisposable
         Assert.DoesNotContain("cc-stages", html);
         Assert.Contains("cc-messages", html);
         Assert.Contains("cc-graph-dialog", html);
+        Assert.Contains("cc-memory-graph", html);
+        Assert.Contains("<agctor-source-graph", html);
+        Assert.Contains("source-graph.js", html);
+        Assert.Contains("source-graph.css", html);
+        Assert.Contains("/api/coding/source-index", html);
         Assert.Contains("chat-diagrams.js", html);
         Assert.Contains("id=\"cc-live\" hidden", html);
         Assert.Contains("Pause animation", html);

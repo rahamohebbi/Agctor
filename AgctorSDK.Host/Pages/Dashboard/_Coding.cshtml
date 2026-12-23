@@ -11,7 +11,7 @@
             <button id="cc-menu" class="cc-btn" aria-label="Show recent chats" aria-controls="cc-sidebar" aria-expanded="false">☰</button>
             <select id="cc-project" aria-label="Add project to this chat"><option value="">Choose a project</option></select>
             <input id="cc-name" placeholder="New folder name" aria-label="New project folder name" maxlength="160" hidden />
-            <button id="cc-memory" type="button" class="cc-btn" aria-label="Chat memory and source index" title="Chat memory and source index" disabled>
+            <button id="cc-memory" type="button" class="cc-btn" aria-label="Code graph and chat memory" title="Code graph and chat memory" disabled>
                 <svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
                     <ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10c0 4 14 4 14 0V5M3 10c0 4 14 4 14 0"/>
                 </svg><span>Memory</span>
@@ -113,9 +113,17 @@
     <dialog id="cc-memory-dialog" aria-labelledby="cc-memory-title">
         <header class="cc-bar">
             <h2 id="cc-memory-title">Memory</h2>
+            <div class="cm-options" role="group" aria-label="Memory views">
+                <button type="button" class="cc-btn" id="cc-memory-source" aria-controls="cc-memory-graph">Code graph</button>
+                <button type="button" class="cc-btn" id="cc-memory-chat" aria-controls="cc-memory-body">Chat memory</button>
+            </div>
+            <select class="cc-btn" id="cc-memory-project" aria-label="Indexed project"></select>
             <button type="button" class="cc-btn" id="cc-memory-close">Close</button>
         </header>
-        <div id="cc-memory-body"></div>
+        <div id="cc-memory-graph" hidden>
+            @await Component.InvokeAsync("SourceGraph")
+        </div>
+        <div id="cc-memory-body" hidden aria-live="polite"></div>
     </dialog>
     <dialog id="cc-model-dialog" aria-label="Ollama server and model">
         <partial name="_OllamaPicker" model="true" />
