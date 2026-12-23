@@ -132,6 +132,7 @@ public sealed record SceneFilmAnchor(
     SceneBoundaryState? ObservedState,
     SceneCameraMotionEvidence? Camera,
     string? Model = null);
+public sealed record RetakeFraming(bool Conflicts, string Direction);
 public sealed class SceneVideoClip
 {
     public string ShotId { get; set; } = "";
@@ -143,6 +144,7 @@ public sealed class SceneVideoClip
     public bool BeforePromptsWereNull { get; set; }
     public string? VideoPrompt { get; set; }
     public string? RetakeInstruction { get; set; }
+    public RetakeFraming? RetakeFraming { get; set; }
     public string? VideoUrl { get; set; }
     public string? LastFrameUrl { get; set; }
     public int RenderAttempt { get; set; } = 1;
@@ -265,7 +267,8 @@ public sealed record SceneRenderRequest(string RunId, string WorkspaceId, string
     /// <summary>1-based film slot this take must occupy (usually equals ReplaceClipIndex for the first clip of a continue).</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ReplaceClipIndex = null,
     /// <summary>When true with ReplaceClipIndex, keep later film clips; omit/false means trim from the slot onward.</summary>
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? KeepLaterClips = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? RelaxClosingAnchor = null);
 public sealed record SceneRenderJob(string Id, string Status, string? VideoUrl = null, string? LastFrameUrl = null,
     string? Error = null, SceneRenderReferences? References = null, SceneRenderProgress? Progress = null);
 public sealed record SceneRenderReferences(int Selected, int Available, int Designs);
@@ -300,7 +303,8 @@ public sealed record ScenePlanEntity(string Name, string Kind);
 public sealed record ScenePlanReference(string Name, string DesignId, IReadOnlyList<string> ImageIds, string? PortraitId);
 public sealed record SceneContinuityReport(string Status, string Summary, IReadOnlyList<string> Concerns,
     SceneBoundaryState? Ending = null, string? TransitionStatus = null, string? Model = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, FilmFinding>? Findings = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, FilmFinding>? Findings = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] FilmFinding? CreatorCheck = null);
 public sealed record SceneBoundaryFrames(IReadOnlyList<string> Frames, IReadOnlyList<double> Seconds)
 {
     public bool Valid() => Frames is { Count: 3 } && Seconds is { Count: 3 } &&
@@ -480,6 +484,8 @@ public interface ISceneAudioEngineer
 }
 public interface ISceneVideoCritic
 {
+    Task<RetakeFraming?> CheckRetakeFramingAsync(string instruction, SceneBoundaryFrames opening, CancellationToken ct) =>
+        Task.FromResult<RetakeFraming?>(null);
     Task<SceneContinuityReport> CheckAsync(string prompt, SceneVideoEvidence current, SceneVideoEvidence? previous, CancellationToken ct);
     Task<SceneContinuityReport> InspectEndingAsync(string prompt, SceneVideoEvidence evidence, CancellationToken ct) =>
         CheckAsync(prompt, evidence, null, ct);

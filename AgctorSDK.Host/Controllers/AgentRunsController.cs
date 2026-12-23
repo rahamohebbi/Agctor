@@ -46,6 +46,9 @@ public sealed class AgentRunsController(
         ScenarioFlowDocument? Flow,
         Dictionary<string, ScenarioFlowNodeLayout>? Layouts);
 
+    [HttpGet("api/agent-runs/retake-capabilities")]
+    public IActionResult RetakeCapabilities() => Ok(new { creatorDirection = true });
+
     [HttpPost("api/scenarios/{scenarioId}/runs")]
     public Task<IActionResult> Start(string scenarioId, [FromBody] JsonElement requestBody, CancellationToken ct) => Guard(async () =>
     {

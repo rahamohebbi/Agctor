@@ -22,13 +22,15 @@ public static class SceneBoundaryGuidance
     // separately as visual direction and cannot introduce native speech tags.
     private static string? CreatorDirection(SceneVideoState state, SceneVideoClip clip)
     {
-        if (state.Retake is not { } retake || retake.ShotId != clip.ShotId || string.IsNullOrWhiteSpace(clip.RetakeInstruction)) return null;
-        var note = string.Join(" ", clip.RetakeInstruction.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        if ((state.Retake != null && state.Retake.ShotId != clip.ShotId) || string.IsNullOrWhiteSpace(clip.RetakeInstruction)) return null;
+        static string VisualText(string text) => string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
             .Replace('<', '‹').Replace('>', '›');
-        return "\n\nCREATOR RETAKE DIRECTION\n" + note +
+        var camera = clip.RetakeFraming is { } framing ? "\nCamera and blocking: " + VisualText(framing.Direction) : "";
+        return "\n\nCREATOR RETAKE DIRECTION\n" + VisualText(clip.RetakeInstruction) + camera +
             "\nPrioritize this visual correction in this shot only. Respect the requested timing. " +
             "For ongoing actions, maintain visibility and any required physical contact through movement and the final frame. " +
-            "Preserve all unaffected action, framing, timing and dialogue. Do not speak or display the instruction.\n";
+            "If framing would hide a required subject, keep it in view by adjusting camera distance and angle smoothly. " +
+            "Preserve all unaffected action, framing, timing and dialogue. Do not speak or display the instruction.\n\n";
     }
 
     private static string? Continuity(SceneVideoState state, SceneVideoClip clip)
@@ -67,7 +69,9 @@ public static class SceneBoundaryGuidance
             && state.NextFilmAnchor is { } nextAnchor
             && state.Current == state.Clips.Count - 1)
         {
-            prompt += NextAnchorBlock(nextAnchor, includeStory: state.Retake == null);
+            prompt += clip.RetakeFraming?.Conflicts == true
+                ? "\nApproach the next shot's lighting and camera direction smoothly. Keep the requested subject readable, even during a wide reveal. Do not jump to an incompatible pose."
+                : NextAnchorBlock(nextAnchor, includeStory: state.Retake == null);
         }
         if (Stage3DVideoChoreographyCompiler.BuildRenderGuidanceBlock(state, state.Current) is { Length: > 0 } stage3DBlock)
         {

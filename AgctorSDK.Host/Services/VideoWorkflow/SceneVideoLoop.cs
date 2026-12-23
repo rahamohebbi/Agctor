@@ -836,7 +836,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         // Delivery is checkpointed first. Retrying a memory write must never replace a clip twice.
         if (run.Phase == "remember-retake")
         {
-            if (state.FinalVideoUrl == null || state.Retake is not { } selected || state.Input.RetakeInstruction is not { } instruction)
+            if (state.FinalVideoUrl == null || state.Retake is not { } selected ||
+                (state.Clips.SingleOrDefault()?.RetakeInstruction ?? state.Input.RetakeInstruction) is not { } instruction)
                 throw new InvalidOperationException("Missing the delivered replacement or its instruction.");
             try
             {
@@ -861,7 +862,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         {
             if (state.Clips.Any(c => !c.Accepted || c.VideoUrl == null)) throw new InvalidOperationException("Unapproved clips cannot be assembled.");
             var keys = state.Clips.Select((c, i) => $"{run.Id}-{i + 1}-{c.RenderAttempt}").ToArray();
-            var remember = state.Retake != null && state.Input.RetakeInstruction != null;
+            var remember = state.Retake != null && state.Clips.SingleOrDefault()?.RetakeInstruction != null;
             if ((remember || state.VerifiedMixHash != null) && await UnchangedAsync(run, state, ct) == null)
             {
                 state.VerifiedMixHash = null;
@@ -919,7 +920,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
             var workspace = await UnchangedAsync(run, state, ct);
             if (workspace == null) return "Scene Memory changed.";
             await LoadPriorFilmBoundaryAsync(run, state, workspace, ct);
-            await LoadNextFilmAnchorAsync(run, state, workspace, ct);
+            if (state.Retake == null) await LoadNextFilmAnchorAsync(run, state, workspace, ct);
             await SyncAndHydrateStage3DTruthAsync(run, state, ct);
             // The approved shot is the plan. A retake must never append another story beat.
             if (state.Retake is { } retake)
@@ -934,6 +935,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     RetakeInstruction = state.Input.RetakeInstruction ?? shot.RetakeInstruction,
                     VideoPrompt = SceneVideoPromptBuilder.Prepare(workspace, shot.Id, state.WorkspaceRevision).Prompt
                 }];
+                await LoadNextFilmAnchorAsync(run, state, workspace, ct);
                 state.PlanReviewed = true;
                 run.Phase = "submit";
                 return state.Clips[0].RetakeInstruction != null
@@ -1015,6 +1017,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                 clip.VideoPrompt = selected.VideoPrompt;
                 clip.ReplacesJobKey = selected.ReplacesJobKey;
                 clip.SpeechInstruction = selected.SpeechInstruction;
+                clip.RetakeInstruction = selected.RetakeInstruction;
+                clip.RetakeFraming = selected.RetakeFraming;
                 clip.Boundary = null; clip.Continuity = null; clip.VisualAccepted = false;
                 clip.SpeechDiagnosis = null; clip.AudioPreview = null; clip.AudioPreviewReview = null;
                 clip.ApprovedAudioVersion = null; clip.AudioDecision = null; clip.KeepOriginalAudio = false;
@@ -1300,7 +1304,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     state.Current > 0 ? $"{run.Id}-{state.Current}-{state.Clips[state.Current - 1].RenderAttempt}" : null,
                     state.Input.StoryMode ?? (state.Input.WorkspaceId == null ? "new" : "continue"), state.ProjectId, clip.ReplacesJobKey,
                     state.SpeechReviewEnabled ? SpeechDirection(state, clip) : null, SceneBoundaryGuidance.Instruction(state, clip),
-                    ContinuityMedia(state), FilmSlot(state), state.Input.KeepLaterClips), ct);
+                    ContinuityMedia(state), FilmSlot(state), state.Input.KeepLaterClips,
+                    state.Retake != null && clip.RetakeFraming?.Conflicts == true ? true : null), ct);
                 clip.SubmittedAt ??= DateTimeOffset.UtcNow; clip.ProviderJobId = job.Id;
                 run.Phase = "poll"; clip.Status = "rendering";
                 return AcceptJob(run, state, job, label);
@@ -1784,8 +1789,28 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
             : nextShot?.Prompt?.Trim();
 
         SceneBoundaryState? observedOpening = null;
-        // A retake is conditioned on the actual next frame in Cynelo. Do not hold
-        // submission behind a second vision-model description of the same frame.
+        // Check the actual conditioning image, not the next shot's planned story.
+        // Decide before submission so retries of the same render key use identical inputs.
+        if (state.Retake != null && state.Clips.SingleOrDefault() is { RetakeInstruction: { Length: > 0 } note } target
+            && anchorEvidence?.Opening?.Valid() == true && critic != null)
+        {
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                budget.CancelAfter(TimeSpan.FromSeconds(30));
+                using (SceneVideoTrace.SwitchRole(SceneVideoRoles.VisualCritic))
+                    target.RetakeFraming = await critic.CheckRetakeFramingAsync(note, anchorEvidence.Opening, budget.Token).WaitAsync(budget.Token);
+                if (target.RetakeFraming?.Conflicts == true)
+                    SceneDirectorRecovery.Record(state, run.Phase, "Prioritize the creator’s correction",
+                        $"Forcing the opening frame of clip {nextSlot} would conflict with the correction.",
+                        "Match camera movement and lighting without forcing the final pose.", SceneVideoRoles.VisualCritic, state.Current);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Could not check retake framing for slot {Slot}. Keeping the closing anchor.", nextSlot);
+            }
+        }
         if (state.Retake == null && anchorEvidence?.Opening?.Valid() == true && critic != null)
         {
             try
@@ -2581,7 +2606,36 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                     var target = state.Clips[state.Current];
                     if (target.VisualRetries >= 2) throw new InvalidOperationException("Visual correction limit reached.");
                     var concerns = (target.Continuity?.Concerns ?? []).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
-                    if (!string.IsNullOrWhiteSpace(reply.Text)) concerns.Add(reply.Text.Trim());
+                    // Creator text is a requirement, never part of the critic's untrusted evidence.
+                    var correction = reply.Text?.Trim();
+                    // A pre-upgrade retake put the creator's words at the end of the critic evidence.
+                    // Recover only a verbatim match against this single shot's recorded human reply.
+                    if (string.IsNullOrEmpty(correction) && state.Retake != null && target.RetakeInstruction == null &&
+                        target.TransitionCorrection is { Length: > 0 } previous)
+                    {
+                        var prefix = question.Choices.First(c => c.Id == "regenerate").Label + "\n";
+                        var last = state.HumanNotes.LastOrDefault(n => n.StartsWith(prefix, StringComparison.Ordinal));
+                        if (last != null && last[prefix.Length..].Trim() is { Length: > 0 } words &&
+                            (previous == words || previous.EndsWith("; " + words, StringComparison.Ordinal)))
+                            correction = words;
+                    }
+                    if (!string.IsNullOrWhiteSpace(correction))
+                    {
+                        if (state.Retake != null && correction.Length > 500)
+                        {
+                            Ask(run, "continuity", "Shorten your replacement instruction to 500 characters.", question.Choices);
+                            return run.Question!.Prompt;
+                        }
+                        target.RetakeInstruction = correction;
+                        target.RetakeFraming = null;
+                        if (state.Retake != null)
+                        {
+                            var workspace = await UnchangedAsync(run, state, ct);
+                            if (workspace == null) return "Scene Memory changed before regeneration.";
+                            state.NextFilmAnchor = null;
+                            await LoadNextFilmAnchorAsync(run, state, workspace, ct);
+                        }
+                    }
                     target.TransitionCorrection = string.Join("; ", concerns).Truncate(2000);
                     target.VisualRevisionContext = null;
                     StartVisualRetry(run, state, target); run.Phase = "submit";

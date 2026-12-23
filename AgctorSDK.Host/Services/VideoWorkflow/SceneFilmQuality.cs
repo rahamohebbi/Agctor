@@ -8,7 +8,8 @@ public sealed record FilmScan(int Frames, double Seconds, IReadOnlyList<FilmSign
 public sealed record FilmFinding(string Status, string Note, double? At = null);
 public sealed record FilmTake(int Attempt, string JobId, string Status, int Frames, string Summary,
     Dictionary<string, FilmFinding> Findings, IReadOnlyList<FilmSignal> Signals, string? VideoUrl,
-    string? LastFrameUrl, string? VideoPrompt, string? ReplacesJobKey, string? SpeechInstruction, string? SoundNote = null, string? SyncNote = null);
+    string? LastFrameUrl, string? VideoPrompt, string? ReplacesJobKey, string? SpeechInstruction, string? SoundNote = null, string? SyncNote = null,
+    string? RetakeInstruction = null, RetakeFraming? RetakeFraming = null);
 
 /// <summary>Specialists share one vision pass. The Director retains control over accepting a take.</summary>
 public static class SceneFilmQuality
@@ -105,10 +106,22 @@ public static class SceneFilmQuality
     static string Short(string? s) => string.IsNullOrWhiteSpace(s) ? "" :
         s.Trim().Replace('\n',' ').Replace('\r',' ')[..Math.Min(80, s.Trim().Length)];
 
-    public static object Schema(object schema, bool enabled)
+    public static object Schema(object schema, bool enabled, bool checkCreator = false)
     {
-        if (!enabled) return schema;
+        if (!enabled && !checkCreator) return schema;
         var root = JsonSerializer.SerializeToNode(schema)!;
+        if (checkCreator)
+        {
+            root["required"]!.AsArray().Add("creatorCheck");
+            root["properties"]!["creatorCheck"] = JsonSerializer.SerializeToNode(new {
+                type = "object", additionalProperties = false, required = new[] { "status", "note" },
+                properties = new {
+                    status = new { type = "string", @enum = new[] { "passed", "concerns", "uncertain" } },
+                    note = new { type = "string", maxLength = 240 }
+                }
+            });
+        }
+        if (!enabled) return root;
         var properties = new JsonObject();
         foreach (var axis in Axes)
             properties[axis] = JsonSerializer.SerializeToNode(new { type = "object", additionalProperties = false,
@@ -163,7 +176,8 @@ public static class SceneFilmQuality
             review.Status == "passed" && status != "passed" ? "Review the crew findings. " + review.Summary : review.Summary;
         clip.Continuity = review with { Status = status, Concerns = concerns.Distinct().Take(20).ToArray(), Summary = summary, Findings = null };
         var take = new FilmTake(clip.RenderAttempt, clip.ProviderJobId!, status, complete ? scan!.Frames : 0,
-            summary, findings, signals, clip.VideoUrl, clip.LastFrameUrl, clip.VideoPrompt, clip.ReplacesJobKey, clip.SpeechInstruction);
+            summary, findings, signals, clip.VideoUrl, clip.LastFrameUrl, clip.VideoPrompt, clip.ReplacesJobKey, clip.SpeechInstruction,
+            RetakeInstruction: clip.RetakeInstruction, RetakeFraming: clip.RetakeFraming);
         clip.Takes.RemoveAll(x => x.Attempt == take.Attempt);
         clip.Takes.Add(take);
         clip.VisualAccepted = status == "passed";

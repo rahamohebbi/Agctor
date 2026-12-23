@@ -1761,6 +1761,83 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Empty(renderer.Requests);
     }
 
+    [Theory]
+    [InlineData("passed", "passed")]
+    [InlineData("concerns", "concerns")]
+    [InlineData(null, "uncertain")]
+    public async Task Creator_check_requires_its_own_visual_verdict(string? verdict, string expected)
+    {
+        var client = new TracedClientFactory(request =>
+        {
+            var json = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            Assert.Contains("creatorCheck", json.RootElement.GetProperty("format").GetProperty("required").ToString());
+            var response = new {
+                status = "passed", summary = "Smooth camera.", transitionStatus = "not_applicable", concerns = Array.Empty<string>(),
+                creatorCheck = verdict == null ? null : new FilmFinding(verdict, verdict == "passed" ? "Bird visible." : "Bird disappeared.")
+            };
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new {
+                message = new { content = JsonSerializer.Serialize(response) }
+            })) };
+        });
+        var result = await new OllamaSceneVideoCritic(client).CheckAsync("CREATOR RETAKE DIRECTION\nKeep the bird visible.",
+            new SceneVideoEvidence(["first", "middle", "last"]), null, default);
+        Assert.Equal(expected, result.Status);
+        if (expected != "passed") Assert.Contains("Correction check", result.Summary);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Regenerating_a_retake_prioritizes_the_creator_over_conflicting_frames_and_uses_a_fresh_take(bool legacy, bool conflict)
+    {
+        const string instruction = "Keep the bird perched on the robot's hand.";
+        var run = await ProductionRun(false);
+        var ws = await memory.GetAsync(run.WorkspaceId);
+        ws = await memory.ApplyPromptAsync(ws.Id, new("active", ScenePromptReducer.Revision(ws),
+            "Reveal the city.", "Active", "model", new([], [], []), DurationSeconds: 5));
+        production.Retake = new("active", null, null, "ending", 5, 0, .5);
+        production.Anchors[2] = new(Slot: 2, DurationSeconds: 5, Prompt: "A wide view", SceneTakeId: "next",
+            Frames: ["a", "b", "c"], Opening: new(["a", "b", "c"], [0, .3, .6]));
+        critic.Status = "concerns";
+        critic.Framing = new(conflict, "Track the visible perch in one smooth arc.");
+        var lease = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+        var state = SceneVideoLoop.State(lease.Run);
+        state.WorkspaceRevision = ScenePromptReducer.Revision(ws);
+        state.Input = state.Input with { RetakeId = "original", TotalSeconds = 5, ClipSeconds = 5, ReplaceClipIndex = 1,
+            ContinuityMedia = "original", KeepLaterClips = true, ProjectId = Guid.NewGuid().ToString("N") };
+        if (legacy) state.HumanNotes.Add("Regenerate this clip · keep earlier clips\n" + instruction);
+        lease.Run.State = JsonSerializer.SerializeToElement(state);
+        await runs.SaveAsync(lease, "test", "ready", "Retake ready");
+        for (var i = 0; i < 30 && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("continuity", run.Question!.Kind);
+        if (legacy)
+        {
+            var updated = SceneVideoLoop.State(run);
+            updated.Clips.Single().TransitionCorrection = "The camera moved; " + instruction;
+            // Simulate a previous host's review data through the existing durable run.
+            run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "regenerate", null));
+            var pending = (await runs.ClaimAsync(TimeSpan.FromMinutes(1)))!;
+            pending.Run.State = JsonSerializer.SerializeToElement(updated);
+            await runs.SaveAsync(pending, "test", "running", "Resume the saved review");
+        }
+        else run = await runs.ReplyAsync(run.Id, run.Revision, new(run.Question.Id, "regenerate", instruction));
+        critic.Status = "passed";
+        for (var i = 0; i < 30 && !run.IsTerminal && run.Status != "waiting"; i++) run = await ActorTick(run.Id);
+        Assert.Equal("completed", run.Status);
+        Assert.Equal(2, renderer.Requests.Count);
+        var request = renderer.Requests.Last();
+        Assert.StartsWith("CREATOR RETAKE DIRECTION\n" + instruction, request.BoundaryInstruction!.TrimStart());
+        Assert.Contains("one smooth arc", request.BoundaryInstruction);
+        Assert.Equal(conflict, request.RelaxClosingAnchor == true);
+        Assert.Equal(!conflict, request.BoundaryInstruction.Contains("TARGET ENDING ANCHOR"));
+        Assert.Equal(renderer.Keys.First(), request.ReplacesJobKey);
+        Assert.NotEqual(renderer.Keys.First(), renderer.Keys.Last());
+        Assert.Equal(renderer.Keys.Last(), SceneVideoLoop.State(run).Clips.Single().ProviderJobId);
+        Assert.Contains(instruction, critic.LastPrompt);
+        Assert.Equal(instruction, (await memory.GetAsync(ws.Id)).Prompts!.Single().RetakeInstruction);
+    }
+
     [Fact]
     public async Task Retake_instruction_is_scoped_normalized_and_part_of_request_identity()
     {
@@ -3534,6 +3611,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     }
     private sealed class Critic : ISceneVideoCritic
     {
+        public RetakeFraming? Framing;
+        public Task<RetakeFraming?> CheckRetakeFramingAsync(string instruction, SceneBoundaryFrames opening, CancellationToken ct) =>
+            Task.FromResult(Framing);
         public string Status = "passed"; public string EndingStatus = "observed"; public int Calls; public bool Throw; public string? LastPrompt;
         public int EndingCalls;
         public bool TimedOut;
