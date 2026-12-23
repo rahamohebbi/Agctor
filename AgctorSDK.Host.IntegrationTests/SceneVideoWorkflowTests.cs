@@ -599,6 +599,48 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("completed", SceneVideoLoop.State(run).Clips[0].Status);
     }
     [Fact]
+    public async Task A_long_queue_wait_does_not_use_up_the_active_render_deadline()
+    {
+        var run = await WaitingRun(waiting: false);
+        var submitted = SceneVideoLoop.State(run).Clips[0].SubmittedAt;
+        options.CurrentValue.RenderTimeoutMinutes = 120;
+        renderer.PollStatus = "queued";
+        renderer.PollProgress = new(null, "Queued", "Next in line", DateTimeOffset.UtcNow);
+        run = await Tick(run.Id);
+        var queued = SceneVideoLoop.State(run).Clips[0].LastQueuedAt;
+        Assert.NotNull(queued);
+        options.CurrentValue.RenderTimeoutMinutes = 45;
+        renderer.PollStatus = "running";
+        renderer.PollProgress = new(10, "Generating video", "Sampling", DateTimeOffset.UtcNow);
+        MakeDue(run.Id); run = await Tick(run.Id);
+        MakeDue(run.Id); run = await Tick(run.Id);
+        var clip = SceneVideoLoop.State(run).Clips[0];
+        Assert.Null(run.Question); Assert.Equal("running", run.Status);
+        Assert.Equal(submitted, clip.SubmittedAt); Assert.Equal(queued, clip.LastQueuedAt);
+        Assert.Null(clip.WaitExtendedAt); Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
+    public async Task A_queue_timeout_resumes_only_on_confirmation_that_this_job_started()
+    {
+        var run = await WaitingRun(waiting: false);
+        renderer.PollStatus = "queued";
+        renderer.PollProgress = new(null, "Queued", "Next in line", DateTimeOffset.UtcNow);
+        run = await Tick(run.Id);
+        Assert.Equal("renderer_queued", run.Question?.Code);
+        Assert.Equal("wait", Assert.Single(run.Question!.Choices).Id);
+        renderer.PollStatus = "running";
+        renderer.PollProgress = new(null, "Status unavailable", null, DateTimeOffset.UtcNow);
+        MakeDue(run.Id); run = await Tick(run.Id);
+        Assert.Equal("waiting", run.Status);
+        renderer.PollProgress = new(12, "Generating video", "Sampling", DateTimeOffset.UtcNow);
+        MakeDue(run.Id); run = await Tick(run.Id);
+        Assert.Null(run.Question); Assert.Equal("running", run.Status);
+        Assert.Equal("existing-job", SceneVideoLoop.State(run).Clips[0].ProviderJobId);
+        Assert.Empty(renderer.Requests);
+    }
+
+    [Fact]
     public async Task Extending_wait_does_not_change_original_submission_time()
     {
         var run = await WaitingRun(); var submitted = SceneVideoLoop.State(run).Clips[0].SubmittedAt;

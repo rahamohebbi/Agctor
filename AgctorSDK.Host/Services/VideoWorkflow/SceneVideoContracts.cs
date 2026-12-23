@@ -149,6 +149,7 @@ public sealed class SceneVideoClip
     public string? LastFrameUrl { get; set; }
     public int RenderAttempt { get; set; } = 1;
     public DateTimeOffset? SubmittedAt { get; set; }
+    public DateTimeOffset? LastQueuedAt { get; set; }
     public DateTimeOffset? WaitExtendedAt { get; set; }
     /// <summary>When the clip entered post-render saving/processing after the GPU renderer finished.</summary>
     public DateTimeOffset? FinalizingSinceAt { get; set; }

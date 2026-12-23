@@ -1339,9 +1339,21 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                         "Saving the clip exceeded its time limit.", "Monitoring while you decide.", "Render agent", state.Current);
                     return "Clip finalization time limit reached.";
                 }
-                if (job.Status is "queued" or "running" && DateTimeOffset.UtcNow - (clip.WaitExtendedAt ?? clip.SubmittedAt)
+                // Give the GPU its full time once it takes the job. A confirmed queue wait
+                // has its own bounded deadline and must not consume the render allowance.
+                var deadlineFrom = clip.WaitExtendedAt ?? clip.SubmittedAt;
+                if (job.Status == "running" && clip.LastQueuedAt > deadlineFrom)
+                    deadlineFrom = clip.LastQueuedAt;
+                if (job.Status is "queued" or "running" && DateTimeOffset.UtcNow - deadlineFrom
                     > TimeSpan.FromMinutes(Math.Clamp(options.CurrentValue.RenderTimeoutMinutes, 1, 240)))
                 {
+                    if (job.Status == "queued")
+                    {
+                        Ask(run, "timeout", $"{label} is still in the renderer’s queue. We’ll continue automatically when it starts.",
+                            [new("wait", "Keep waiting")], "renderer_queued");
+                        ScheduleObservation(run);
+                        return "Still monitoring the queued clip. No new render was submitted.";
+                    }
                     if (SceneDirectorProgress.TryExtend(state, job, prior, DateTimeOffset.UtcNow))
                         return ContinueProgressingJob(run, state, job, label);
                     Ask(run, "timeout", $"{label}: Cynelo is taking longer than expected. Keep waiting for the same job? Status checks continue while you decide.", [new("wait", "Keep waiting"), new("restart", "Start this clip over · keep completed clips")]);
@@ -1406,6 +1418,10 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
     private async Task<SceneRenderJob> CheckJobAsync(AgentRun run, SceneVideoState state, CancellationToken ct)
     {
         var clip = state.Clips[state.Current];
+        // A run saved before queue timing was tracked may already have waited for a GPU.
+        if (clip.LastQueuedAt == null && clip.LastCheckSucceeded == true &&
+            clip.RendererStatus == "queued" && clip.Progress?.Stage == "Queued")
+            clip.LastQueuedAt = clip.LastCheckedAt;
         clip.LastCheckedAt = DateTimeOffset.UtcNow;
         clip.LastCheckSucceeded = false;
         var job = await renderer.GetAsync(RenderKey(run, state), ct);
@@ -1417,6 +1433,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         if (job.Status == "completed" && (!HttpSceneVideoRenderer.ValidArtifactUrl(job.VideoUrl)
             || (state.Current < state.Clips.Count - 1 && !HttpSceneVideoRenderer.ValidArtifactUrl(job.LastFrameUrl))))
             throw new InvalidOperationException("Completed render is missing a video or continuation frame.");
+        if (job.Status == "queued") clip.LastQueuedAt = clip.LastCheckedAt;
         clip.LastCheckSucceeded = true; clip.RendererStatus = job.Status;
         clip.Progress = NormalizeProgress(job);
         if (job.References != null) clip.References = job.References;
@@ -1473,6 +1490,14 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                 clip.Status = "failed";
                 summary = $"{label}: Cynelo reported a failed render while waiting. Start a new attempt?";
                 Ask(run, "render-failed", summary, [new("retry", "Render this clip again"), new("cancel", "Stop here")]);
+            }
+            else if (job.Status == "running" && run.Question is { Kind: "timeout", Code: "renderer_queued" } &&
+                job.Progress?.Stage is "Preparing video" or "Generating video" or "Processing video" or "Saving video")
+            {
+                run.Status = "running"; run.Question = null; run.Failures = 0;
+                summary = AcceptJob(run, state, job, label);
+                SceneDirectorRecovery.Record(state, observedPhase, "Resume the queued clip",
+                    "The renderer started the original job.", "Tracking the same render.", SceneVideoRoles.Render, state.Current);
             }
             else if (job.Status is "running" or "queued" && run.Question?.Kind == "retry")
             {
@@ -2989,7 +3014,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         clip.AudioPreview = null; clip.AudioPreviewReview = null; clip.ApprovedAudioVersion = null;
         clip.KeepOriginalAudio = false;
         clip.StripOriginalVocals = false; clip.MuteAllAudio = false; clip.RemoveBackgroundAudio = false; clip.SpeechDiagnosis = null;
-        clip.SubmittedAt = null; clip.WaitExtendedAt = null; clip.FinalizingSinceAt = null; clip.ProviderJobId = null;
+        clip.SubmittedAt = null; clip.LastQueuedAt = null; clip.WaitExtendedAt = null; clip.FinalizingSinceAt = null; clip.ProviderJobId = null;
         clip.LastCheckedAt = null; clip.LastCheckSucceeded = null; clip.RendererStatus = null;
         clip.Progress = null;
     }
