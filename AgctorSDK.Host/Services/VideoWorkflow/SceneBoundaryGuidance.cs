@@ -24,15 +24,38 @@ public static class SceneBoundaryGuidance
     internal static bool RequiresVisibleEnding(string note)
     {
         var text = string.Join(" ", note.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
-        foreach (var clause in Regex.Split(text, @"[.!?;]|\b(?:then|but)\b"))
+        var clauses = Regex.Split(text, @"[.!?;]|\b(?:then|but)\b");
+        foreach (var clause in clauses)
         {
-            if (!Regex.IsMatch(clause, @"\b(?:visible|in (?:view|frame|sight)|perched|contact)\b") ||
-                Regex.IsMatch(clause, @"\b(?:not|no longer|stop|lose|break) (?:\w+ )?(?:visible|in view|perched|contact)\b")) continue;
-            if (Regex.IsMatch(clause, @"\b(?:(?:final|last) frame|(?:through|until) the end|(?:entire|whole|throughout the) (?:clip|shot))\b"))
+            if (!Regex.IsMatch(clause, @"\b(?:visibl[ey]|in (?:view|frame|sight)|perched|contact|on (?:[\w’']+ ){0,4}(?:hand|palm))\b") ||
+                Regex.IsMatch(clause, @"\b(?:not|no longer|stop|lose|break) (?:\w+ )?(?:visibl[ey]|in view|perched|contact|on)\b")) continue;
+            if (Regex.IsMatch(clause, @"\b(?:(?:final|last) frame|(?:through|until) the end|(?:entire|whole) (?:clip|shot)|throughout(?: the (?:clip|shot|video|scene))?(?=\s*(?:$|,)))\b"))
                 return true;
         }
         return false;
     }
+
+    // Use a coherent moving measurement when the semantic caption describes a still camera.
+    // Keep the original observation in memory. Subject stillness is independent of lens motion.
+    private static SceneCameraTrack? CameraTrack(SceneBoundaryState end, SceneCameraMotionEvidence? measured)
+    {
+        var track = end.CameraTrack;
+        if (measured is not { Consistent: true, Stability: >= .7 and <= 1, Speed: "slow" or "moderate" or "fast" } ||
+            measured.Movement is "" or "static" or "mixed" || string.IsNullOrWhiteSpace(measured.Movement) ||
+            track is { } && track.Speed != "still" && track.Movement != "static") return track;
+        return new(measured.Movement, measured.Movement, measured.Speed, track?.Framing ?? end.Camera);
+    }
+
+    internal static SceneCameraTrack? IncomingCamera(SceneVideoState state)
+    {
+        if (state.Current == 0 && (state.Input.StoryMode != "continue" || state.Input.ReplaceClipIndex == 1)) return null;
+        var boundary = state.Current > 0 ? state.Clips[state.Current - 1].Boundary : state.PriorFilmBoundary;
+        return boundary?.Ending is { Status: "observed" } end && end.Valid() ? CameraTrack(end, boundary.EndingCamera) : null;
+    }
+
+    internal const string ProtectEnding =
+        "Keep the requested subject and its support together at a readable foreground scale through the final frame. " +
+        "For a wide reveal, open the view around them with a shallow arc and background parallax while maintaining their size.";
 
     // Keep the approved Scene Memory prompt byte-for-byte verifiable. The correction travels
     // separately as visual direction and cannot introduce native speech tags.
@@ -42,6 +65,9 @@ public static class SceneBoundaryGuidance
         static string VisualText(string text) => string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
             .Replace('<', '‹').Replace('>', '›');
         var camera = clip.RetakeFraming is { } framing ? "\nCamera and blocking: " + VisualText(framing.Direction) : "";
+        if (state.Retake != null && state.Input.Stage3DStageId == null && state.VerifiedSetBlueprints is not { Count: > 0 } &&
+            IncomingCamera(state) is { Speed: not "still", Movement: not "static" } incoming)
+            camera += $"\nOpening: continue the incoming {VisualText(incoming.Speed)} {VisualText(incoming.Movement)} immediately. Ease into the new camera path over the first second.";
         return "\n\nCREATOR RETAKE DIRECTION\n" + VisualText(clip.RetakeInstruction) + camera +
             "\nPrioritize this visual correction in this shot only. Respect the requested timing. " +
             "For ongoing actions, maintain visibility and any required physical contact through movement and the final frame. " +
@@ -151,6 +177,7 @@ public static class SceneBoundaryGuidance
 
     private static string ObservedMovementBlock(SceneBoundaryState end, SceneCameraMotionEvidence? endingCamera = null)
     {
+        end = end with { CameraTrack = CameraTrack(end, endingCamera) };
         var text = "\n\nCONTINUE THE OBSERVED MOVEMENT\nThe first frame continues the preceding saved clip. " +
             "Lock frame 1 to the exact observed composition, position, travel direction, pose, lighting, and object contact. Advance smoothly from this point into the next unfinished action. " +
             "Do not replay completed entrances, exits or placements; do not reverse direction, jump-cut, or reset position without an explicit story reason. " +

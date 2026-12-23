@@ -24,7 +24,7 @@ public static class SceneFilmQuality
         var stage = state.VerifiedSetBlueprints is { Count: > 0 } || state.Input.Stage3DStageId != null;
         var seconds = clip.DurationSeconds;
         var lighting = clip.Performance?.Lighting;
-        var movement = previous?.Boundary?.Ending.CameraTrack ?? state.PriorFilmBoundary?.Ending.CameraTrack;
+        var movement = SceneBoundaryGuidance.IncomingCamera(state);
         return phase switch {
             "design-plan" => SetDirection(clip),
             "motion-plan" => (stage ? "Respect the approved 3D paths, contact points and clearances. " : "") +

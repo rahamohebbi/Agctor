@@ -1671,7 +1671,8 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
     private static string ReviewChecks(AgentRun run, SceneVideoState state, string label)
     {
         var clip = state.Clips[state.Current];
-        if (run.Reply == null && SceneDirectorRecovery.CanDirect(state) &&
+        if (run.Reply == null && (SceneDirectorRecovery.CanDirect(state) ||
+            run.Phase == "take-select" && SceneDirectorRecovery.Options(state, clip).Contains("protect-ending")) &&
             run.Phase is "critic" or "take-select" or "speech-check" or "sound-design" or "dialogue-sync")
         {
             run.Phase = "director-review";
@@ -1842,7 +1843,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
             }
             var unverified = target.RetakeFraming == null;
             if (unverified && SceneBoundaryGuidance.RequiresVisibleEnding(note))
-                target.RetakeFraming = new(true, "Track the subject through the last frame. Preserve the requested pose and keep the subject clear of occlusions as the camera moves.");
+                target.RetakeFraming = new(true, SceneBoundaryGuidance.ProtectEnding);
             if (target.RetakeFraming?.Conflicts == true)
             {
                 SceneDirectorRecovery.Record(state, "retake-framing", "Prioritize the creator’s correction",
@@ -2659,6 +2660,16 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
                         if (last != null && last[prefix.Length..].Trim() is { Length: > 0 } words &&
                             (previous == words || previous.EndsWith("; " + words, StringComparison.Ordinal)))
                             correction = words;
+                    }
+                    // A failed visual check supersedes an earlier prediction about the same request.
+                    if (SceneDirectorRecovery.FailedVisibilityRequest(state, target) &&
+                        (string.IsNullOrWhiteSpace(correction) || correction == target.RetakeInstruction))
+                    {
+                        if (await UnchangedAsync(run, state, ct) == null) return "Scene Memory changed before regeneration.";
+                        ProtectRetakeEnding(state, target);
+                        StartVisualRetry(run, state, target);
+                        run.Phase = "submit";
+                        break;
                     }
                     // Retry a missing preflight on older takes, even if the creator kept the same note.
                     if (string.IsNullOrWhiteSpace(correction) && state.Retake != null && target.RetakeFraming == null)

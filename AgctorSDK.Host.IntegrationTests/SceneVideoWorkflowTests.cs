@@ -1935,6 +1935,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
     [Theory]
     [InlineData("passed", "completed", null, null)]
     [InlineData("passed", "completed", "Keep the bird visible on the raised hand through the final frame.", null, true)]
+    [InlineData("passed", "completed", "Keep Cyno’s right hand raised with the bird visibly perched on his open palm throughout. His left arm hangs naturally beside his body, with its hand clearly visible as the camera pulls back. Preserve the city reveal, lighting, character design, and smooth camera movement. Maintain these details through the final frame.", null, true)]
+    [InlineData("passed", "completed", "Keep the bird on the robot’s hand through the final frame.", null, true)]
+    [InlineData("passed", "completed", "Keep the bird perched throughout the first second. Then let it go.", null)]
     [InlineData("passed", "completed", null, "Keep the bird perched throughout the entire clip.", true)]
     [InlineData("passed", "completed", "Keep the bird visible for the first second, then let it fly away by the final frame.", null)]
     [InlineData("passed", "completed", "Make the wire invisible throughout the entire clip.", null)]
@@ -3708,6 +3711,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         }
         public string? SummaryOverride;
         public string[]? ConcernsOverride;
+        public FilmFinding? CreatorCheck;
         public Dictionary<string, FilmFinding>? Findings;
         public int OpeningCalls;
         public SceneBoundaryState? ObservedOpening;
@@ -3716,7 +3720,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
             if (TimedOut) return Task.FromResult(new SceneContinuityReport("uncertain", "Visual review timed out.", []));
             var summary = SummaryOverride ?? "Sampled-frame review";
             var concerns = Status == "passed" ? [] : (ConcernsOverride ?? ["Check the outfit"]);
-            return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision", Findings));
+            return Task.FromResult(new SceneContinuityReport(Status, summary, concerns, new(EndingStatus, "Inside greenhouse", "Moving toward bench", "Pot in both arms", "Entered greenhouse", "Camera follows from behind"), previous == null ? "not_applicable" : Status, "fake-vision", Findings, CreatorCheck));
         }
         public Task<SceneBoundaryState?> InspectOpeningAsync(string? prompt, SceneBoundaryFrames opening, SceneCameraMotionEvidence? openingCamera, CancellationToken ct)
         {

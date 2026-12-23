@@ -13,7 +13,7 @@ internal static class SceneDirectorRecovery
         string source = "Director", int? index = null)
     {
         // Manual review also needs a record of decisions affecting the cut.
-        if (!SceneDirectorPolicy.Active(state) && phase is not ("ending-recheck" or "retake-framing" or "anatomy")) return;
+        if (!SceneDirectorPolicy.Active(state) && phase is not ("ending-recheck" or "retake-framing" or "retake-recovery" or "anatomy")) return;
         int? slot = index is >= 0 && index < state.Clips.Count ? SceneDirectorPolicy.FirstSlot(state) + index : null;
         var history = state.DirectorDecisions;
         history.Add(new(DateTimeOffset.UtcNow, slot, phase, action, reason, outcome, source));
@@ -27,8 +27,19 @@ internal static class SceneDirectorRecovery
     public static FilmTake? CurrentTake(SceneVideoClip clip) =>
         clip.Takes.LastOrDefault(t => t.Attempt == clip.RenderAttempt && t.JobId == clip.ProviderJobId);
 
+    public static bool FailedVisibilityRequest(SceneVideoState state, SceneVideoClip clip) =>
+        state.Retake?.ShotId == clip.ShotId && clip.RetakeInstruction is { Length: > 0 } note &&
+        clip.Continuity?.CreatorCheck?.Status == "concerns" && SceneBoundaryGuidance.RequiresVisibleEnding(note);
+
+    private static bool MayCorrectReplacement(SceneVideoState state, SceneVideoClip clip) =>
+        state.ProductionEnabled && state.Input is { DirectorMode: true, AllowDirectorRetake: true, FilmQuality: true,
+            ReviewPlan: false, ReviewTakes: not true, RetakeId: not null, KeepLaterClips: true } &&
+        !state.ResolvingSavedRetake && state.Clips.Count == 1 && state.Retake?.ShotId == clip.ShotId &&
+        state.Input.RetakeInstruction == clip.RetakeInstruction && !string.IsNullOrWhiteSpace(clip.RetakeInstruction);
+
     public static bool CanSelectCurrent(SceneVideoState state, SceneVideoClip clip) =>
-        CanDirect(state) && clip.DirectorRetakeAttempt == clip.RenderAttempt &&
+        (CanDirect(state) || MayCorrectReplacement(state, clip) && clip.Continuity?.CreatorCheck?.Status == "passed") &&
+        clip.DirectorRetakeAttempt == clip.RenderAttempt &&
         clip.RecommendedAttempt == clip.RenderAttempt && CurrentTake(clip) is { } take &&
         SceneFilmQuality.Recommend([take]) == clip.RenderAttempt;
 
@@ -36,14 +47,15 @@ internal static class SceneDirectorRecovery
     // overwrite an approved line, spend a second attempt or turn a signal peak into a defect.
     public static IReadOnlyList<string> Options(SceneVideoState state, SceneVideoClip clip)
     {
-        if (!CanDirect(state) || clip.VisualAccepted || clip.Accepted ||
+        var replacement = MayCorrectReplacement(state, clip) && FailedVisibilityRequest(state, clip);
+        if ((!CanDirect(state) && !replacement) || clip.VisualAccepted || clip.Accepted ||
             clip.Continuity == null || clip.AudioReviewRequired || clip.AudioDecision != null ||
             clip.ApprovedAudioVersion != null || clip.KeepOriginalAudio || clip.MuteAllAudio ||
             clip.StripOriginalVocals || clip.RemoveBackgroundAudio || clip.PendingTake != null)
             return [];
 
         var take = CurrentTake(clip);
-        if (clip.Continuity.Status == "uncertain" && clip.VisualRechecks == 0 && take?.SyncNote == null)
+        if (!replacement && clip.Continuity.Status == "uncertain" && clip.VisualRechecks == 0 && take?.SyncNote == null)
             return ["recheck", "escalate"];
 
         if (state.Input.AllowDirectorRetake != true || state.Input.FilmQuality != true ||
@@ -59,6 +71,12 @@ internal static class SceneDirectorRecovery
                 SceneFilmQuality.Valid(axis, finding, clip.DurationSeconds) && finding.Status != "uncertain"))
             return [];
 
+        // Saved-shot corrections have a narrower budget than a full production. Require a
+        // localized late failure in addition to the independent creator verdict.
+        if (replacement)
+            return take.RetakeInstruction == clip.RetakeInstruction &&
+                take.Findings["motion"] is { Status: "concerns", At: double at } && at >= clip.DurationSeconds * .70
+                ? ["protect-ending"] : [];
         var options = SceneFilmQuality.Axes.Where(axis => take.Findings[axis].Status == "concerns").ToList();
         if (clip.Continuity.TransitionStatus == "concerns") options.Add("continuity");
         if (options.Count == 0) return [];

@@ -33,7 +33,8 @@ public sealed partial class SceneVideoLoop
     {
         var proposal = state.DirectorProposal;
         var options = SceneDirectorRecovery.Options(state, clip);
-        if (options.Count > 0 && proposal == null && directorAdvisor != null)
+        var protectEnding = options.Contains("protect-ending");
+        if (!protectEnding && options.Count > 0 && proposal == null && directorAdvisor != null)
         {
             run.Phase = "director-advice";
             return "Asking the Planner to compare the current crew findings with the intended shot.";
@@ -50,6 +51,14 @@ public sealed partial class SceneVideoLoop
         state.DirectorProposal = null;
         var current = proposal == null || proposal.RenderKey == RenderKey(run, state) &&
             proposal.JobId == clip.ProviderJobId && proposal.Revision == state.WorkspaceRevision;
+        if (protectEnding && current)
+        {
+            ProtectRetakeEnding(state, clip);
+            StartVisualRetry(run, state, clip);
+            clip.DirectorRetakeAttempt = clip.RenderAttempt;
+            run.Phase = "submit";
+            return "The correction failed near the end. Saved the first take and scheduled one retry with closer framing.";
+        }
         var action = current && proposal?.Choice is { } choice && options.Contains(choice) ? choice : null;
         if (!current || clip.Continuity is not { Status: "passed", Concerns.Count: 0 } ||
             clip.Continuity.TransitionStatus is "uncertain" or "concerns")
@@ -103,6 +112,23 @@ public sealed partial class SceneVideoLoop
                 state.AudioEnabled ? "Continuing to audio." : "Ready for assembly.", "Director and crew", state.Current);
         }
         return ReviewChecks(run, state, label);
+    }
+
+    private static void ProtectRetakeEnding(SceneVideoState state, SceneVideoClip clip)
+    {
+        var at = SceneDirectorRecovery.CurrentTake(clip)?.Findings.GetValueOrDefault("motion")?.At;
+        var timing = at is double seconds && seconds > 0 && seconds < clip.DurationSeconds
+            ? FormattableString.Invariant($" Before {seconds:0.##}s, ease back to the closer composition.") : "";
+        // Never echo failure descriptions (or arbitrary critic text) as generation instructions.
+        clip.RetakeFraming = new(state.NextFilmAnchor != null, SceneBoundaryGuidance.ProtectEnding + timing +
+            " Hold the subject and contact point clearly in view through the last frame. This takes priority over shrinking the subjects for scale.");
+        clip.VisualRevisionContext = null;
+        clip.TransitionCorrection = null;
+        SceneDirectorRecovery.Record(state, "retake-recovery", "Keep the subject readable through the ending",
+            "The visual check found a violation of the requested visibility or contact.",
+            state.NextFilmAnchor == null ? "Reframe the end and recheck the new take." :
+                "Match the following shot’s light and camera direction without forcing its opening pose. Recheck the new take.",
+            index: state.Current);
     }
 
     private static void StartVisualRetry(AgentRun run, SceneVideoState state, SceneVideoClip target)
