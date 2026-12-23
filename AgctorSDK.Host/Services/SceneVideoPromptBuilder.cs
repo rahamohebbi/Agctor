@@ -132,6 +132,18 @@ public static class SceneVideoPromptBuilder
         string Fact(SceneFact f) => $"{Name(f.EntityId)} — {f.Property.Replace('_', ' ')}: {(f.RelatedEntityId is null ? f.Value : Name(f.RelatedEntityId))}";
         var text = new StringBuilder();
         text.AppendLine("SHOT ACTION").AppendLine(shot.Prompt.Trim()).AppendLine();
+        // Both the standard prompt and the active-film retake inherit this section.
+        // Shot-specific anatomy facts are replayed below, on the correct timeline.
+        var cast = entities.Where(e => e.Kind == "Character").ToArray();
+        if (cast.Length > 0)
+        {
+            text.AppendLine("CHARACTER ANATOMY")
+                .AppendLine("Preserve each character's established body structure, proportions, joints and left/right sides through movement and camera changes. Follow explicit scripted transformations at their stated time.")
+                .AppendLine("Keep limbs connected and distinct from clothing, props and other characters. When the shot widens, reveal previously hidden limbs naturally. Preserve the framing of close-ups.");
+            foreach (var actor in cast.Where(e => !string.IsNullOrWhiteSpace(e.Anatomy)))
+                text.Append("- ").Append(actor.Name).Append(" — ").AppendLine(actor.Anatomy);
+            text.AppendLine();
+        }
         var plannedEvents = (shot.TimedEvents ?? []).Where(e => e.Status == "planned").OrderBy(e => e.Timing.StartSeconds).ToArray();
         if (plannedEvents.Length > 0) {
             text.AppendLine("PLANNED SHOT TIMING (seconds from shot start; not verified video observations)");

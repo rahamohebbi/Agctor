@@ -71,6 +71,7 @@ internal static class SceneDirectorRecovery
     {
         "motion" => "Keep contact, weight and motion physically consistent. Show a clear path around obstacles.",
         "identity" => "Keep the same subject, facial proportions, wardrobe and props as in the approved references.",
+        "anatomy" => "Restore the affected character's established anatomy and limb attachments. Keep the free limb distinct through the camera move. Preserve all other action, contacts, composition and lighting.",
         "photography" => "Keep the scripted subject in sharp focus with stable framing and motivated camera movement.",
         "performance" => "Match the intended emotion, gaze and timing of each scripted reaction.",
         "design" => "Preserve the approved layout, object positions, materials and scale throughout the shot.",

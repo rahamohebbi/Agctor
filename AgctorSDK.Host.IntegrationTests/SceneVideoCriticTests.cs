@@ -33,7 +33,8 @@ public sealed class SceneVideoCriticTests
         var handler = new Handler(async request => {
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var root = body.RootElement;
-            Assert.Equal(8, root.GetProperty("format").GetProperty("properties").GetProperty("findings").GetProperty("required").GetArrayLength());
+            Assert.Contains("anatomy", root.GetProperty("format").GetProperty("properties").GetProperty("findings").GetProperty("required").EnumerateArray().Select(a => a.GetString()));
+            Assert.Contains("natural occlusion", root.GetProperty("messages")[0].GetProperty("content").GetString());
             var message = root.GetProperty("messages")[1];
             Assert.Equal(new[] {"a","b","c","design"}, message.GetProperty("images").EnumerateArray().Select(x => x.GetString()));
             Assert.Contains("outside the timeline",message.GetProperty("content").GetString());

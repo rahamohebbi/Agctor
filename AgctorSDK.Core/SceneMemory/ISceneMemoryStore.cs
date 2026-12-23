@@ -19,6 +19,9 @@ public interface ISceneMemoryStore
     /// <summary>Atomically replace or unlink an entity's Studio binding, preserving all scene facts and identity.</summary>
     Task<SceneWorkspace> ChangeStudioLinkAsync(string workspaceId, string entityId, string expectedRevision,
         string? instanceKey, SceneStudioInput? input, CancellationToken cancellationToken = default);
+    /// <summary>Set or clear a character's baseline body description for this story.</summary>
+    Task<SceneWorkspace> SaveCharacterAnatomyAsync(string workspaceId, string entityId, string expectedRevision,
+        string? anatomy, CancellationToken cancellationToken = default);
     /// <summary>Loads a workspace or throws KeyNotFoundException.</summary>
     Task<SceneWorkspace> GetAsync(string workspaceId, CancellationToken cancellationToken = default);
     /// <summary>Adds a named entity; names are unique within a workspace.</summary>
@@ -68,7 +71,9 @@ public sealed record SceneWorkspace(string Id, string Name, DateTimeOffset Creat
     IReadOnlyList<SceneEntity> Entities, IReadOnlyList<SceneFact> History,
     IReadOnlyList<ScenePromptRecord>? Prompts = null, SceneWorkspaceConnection? Connection = null, IReadOnlyList<string>? DeletedShotIds = null);
 /// <summary>A stable identity with a human-maintained type.</summary>
-public sealed record SceneEntity(string Id, string Name, string Kind, SceneStudioBinding? Studio = null, long? CreatedAtSequence = null);
+public sealed record SceneEntity(string Id, string Name, string Kind, SceneStudioBinding? Studio = null, long? CreatedAtSequence = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Anatomy = null);
 /// <summary>An explicit state change; sequence is entry order, not inferred story time.</summary>
 public sealed record SceneFact(long Sequence, string EntityId, string Property, string Value, string Note, DateTimeOffset RecordedAt,
     string? RelatedEntityId = null, bool Removed = false, string? PromptId = null,

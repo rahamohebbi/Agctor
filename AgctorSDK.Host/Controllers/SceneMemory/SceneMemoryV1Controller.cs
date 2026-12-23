@@ -21,7 +21,7 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     [ProducesResponseType(typeof(SceneMemoryCapabilitiesResponse), StatusCodes.Status200OK)]
     public ActionResult<SceneMemoryCapabilitiesResponse> Capabilities() => new SceneMemoryCapabilitiesResponse("1",
         ["Character", "Object", "Location"], false, 20,
-        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis", "director-audio", "shot-prompt-edit", "ai-fix"]);
+        ["studio-instances", "explicit-entity-linking", "studio-version-checks", "studio-link-management", "character-anatomy", "prompt-preview", "preview-edit", "idempotent-apply", "shot-timeline", "continuity-context", "approved-shot-video-prompt", "shot-design-snapshots", "video-prompt-rewrite", "latest-linked-designs", "shot-deletion", "timed-events", "timed-event-search", "sampled-boundary-observations", "video-cue-analysis", "director-audio", "shot-prompt-edit", "ai-fix"]);
 
     /// <summary>List connected stories in one external application/project namespace. The caller must authorize that namespace.</summary>
     [HttpGet("workspaces")]
@@ -64,6 +64,12 @@ public sealed class SceneMemoryV1Controller(ISceneMemoryStore store, ScenePrompt
     public Task<ActionResult<SceneMemoryWorkspaceResponse>> ChangeDesign(string workspaceId, string entityId, ChangeSceneDesignRequest body, CancellationToken ct) => Run(async () =>
         SceneMemoryApiProjection.Workspace(await store.ChangeStudioLinkAsync(workspaceId, entityId, body.ExpectedRevision, body.InstanceKey,
             body.Design is { } d ? new(d.AssetId, d.Version, d.Name, d.Kind, d.Defaults, d.EntityId) : null, ct)));
+
+    [HttpPut("workspaces/{workspaceId}/entities/{entityId}/anatomy")]
+    public Task<ActionResult<SceneMemoryWorkspaceResponse>> Anatomy(string workspaceId, string entityId,
+        SaveCharacterAnatomyRequest body, CancellationToken ct) => Run(async () =>
+        SceneMemoryApiProjection.Workspace(await store.SaveCharacterAnatomyAsync(workspaceId, entityId,
+            body.ExpectedRevision, body.Anatomy, ct)));
 
     /// <summary>Interpret a prompt without saving story state. This request can take several minutes.</summary>
     [HttpPost("workspaces/{workspaceId}/previews")]

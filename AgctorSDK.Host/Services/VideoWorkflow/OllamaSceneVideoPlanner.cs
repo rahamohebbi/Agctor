@@ -37,7 +37,7 @@ public sealed class OllamaSceneVideoPlanner(IHttpClientFactory clients, Microsof
         .Select(f => new { f.EntityId, f.Property, f.Value, f.RelatedEntityId }).ToArray();
 
     private static object[] Entities(SceneWorkspace workspace) => workspace.Entities
-        .Select(e => new { e.Id, e.Name, e.Kind, description = e.Studio?.Defaults.GetValueOrDefault("description") })
+        .Select(e => new { e.Id, e.Name, e.Kind, e.Anatomy, description = e.Studio?.Defaults.GetValueOrDefault("description") })
         .ToArray();
 
     private static void CheckBudget(string context)

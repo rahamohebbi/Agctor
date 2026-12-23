@@ -34,6 +34,8 @@ public static class SceneStateRules
         IReadOnlyDictionary<(string EntityId, string Property), SceneFact> current)
     {
         if (change.Remove) return;
+        if (change.Property == "anatomy" && (subject.Kind != "Character" || target != null))
+            throw new ArgumentException("Anatomy is a character attribute and cannot target an entity.");
         if (change.Property is "ability" or "abilities" or "skill" or "skills" or "capabilities")
             throw new ArgumentException("Store abilities separately as ability_<base_verb>, for example ability_sing=true and ability_dance=true. Temporary health or availability does not erase learned skills.");
         if ((change.Property.StartsWith("ability_", StringComparison.Ordinal) || change.Property.StartsWith("availability_", StringComparison.Ordinal)) && target != null)

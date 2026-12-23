@@ -3,6 +3,9 @@ using AgctorSDK.Core.SceneMemory;
 
 namespace AgctorSDK.Host.Models.SceneMemory;
 
+public sealed record SaveCharacterAnatomyRequest([Required, StringLength(128)] string ExpectedRevision,
+    [StringLength(300)] string? Anatomy);
+
 public sealed record RewriteSceneVideoRequest([Required, StringLength(128)] string ExpectedRevision,
     [Required, StringLength(32000)] string Prompt, [Required, StringLength(2000)] string Instruction,
     [StringLength(200)] string? Model = null);

@@ -208,6 +208,27 @@ public sealed partial class SqliteSceneMemoryStore : ISceneMemoryStore
         }, cancellationToken);
     }
 
+    public Task<SceneWorkspace> SaveCharacterAnatomyAsync(string workspaceId, string entityId, string expectedRevision,
+        string? anatomy, CancellationToken cancellationToken = default)
+    {
+        var description = string.IsNullOrWhiteSpace(anatomy) ? null : Text(anatomy, "Character anatomy", 300);
+        if (description?.IndexOfAny(new[] { '<', '>' }) >= 0)
+            throw new ArgumentException("Describe the character in plain text without tags.");
+        return ChangeAsync(workspaceId, workspace =>
+        {
+            var entities = workspace.Entities.ToArray();
+            var index = Array.FindIndex(entities, e => e.Id == entityId);
+            if (index < 0) throw new KeyNotFoundException("Character not found in this story.");
+            var character = entities[index];
+            if (character.Kind != "Character") throw new ArgumentException("Only characters have anatomy.");
+            if (character.Anatomy == description) return workspace;
+            if (ScenePromptReducer.Revision(workspace) != expectedRevision)
+                throw new InvalidOperationException("Scene Memory changed. Refresh before editing this character.");
+            entities[index] = character with { Anatomy = description };
+            return workspace with { Entities = entities };
+        }, cancellationToken);
+    }
+
     public Task<SceneWorkspace> SaveRetakeInstructionAsync(string workspaceId, string shotId, string expectedRevision,
         string instruction, CancellationToken cancellationToken = default)
     {

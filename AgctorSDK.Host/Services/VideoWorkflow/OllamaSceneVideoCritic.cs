@@ -113,11 +113,11 @@ public sealed class OllamaSceneVideoCritic(IHttpClientFactory clients) : ISceneV
             deadline.CancelAfter(ReviewTimeout(OllamaRuntimeConfiguration.GetVisionTimeoutSeconds()));
             using var http = clients.CreateClient("SceneVideoPlanner");
             var checkCreator = prompt.StartsWith("CREATOR RETAKE DIRECTION\n", StringComparison.Ordinal);
-            var creatorReview = checkCreator
+            var creatorReview = SceneFilmQuality.AnatomyReview + "\n" + (checkCreator
                 ? "For creatorCheck, judge the visual constraint in CREATOR RETAKE DIRECTION against this take's opening, action and final samples. " +
                   "Describe what the frames show. A required subject disappearing or losing contact is a concern. " +
                   "If you cannot verify the request, return uncertain. Do not use neighboring shots as proof.\n"
-                : "";
+                : "");
             var (response, usedModel1) = await PostVisionChatAsync(http, model => new {
                 model, stream = false, think = false,
                 format = SceneFilmQuality.Schema(new { type = "object", required = new[] { "status", "summary", "concerns", "transitionStatus", "ending" }, additionalProperties = false,

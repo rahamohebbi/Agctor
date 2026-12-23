@@ -6,6 +6,68 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneVideoPromptTests
 {
+    [Fact]
+    public async Task Anatomy_is_revision_checked_persistent_and_scoped_to_participants_on_retakes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"anatomy-{Guid.NewGuid():N}.db");
+        try
+        {
+            var store = new SqliteSceneMemoryStore(path);
+            var w = await store.ConnectAsync("The valley", new("cynelo", "studio", "valley"));
+            w = await store.AddEntityAsync(w.Id, "Cyno", "Character");
+            w = await store.AddEntityAsync(w.Id, "Swallow", "Character");
+            w = await store.AddEntityAsync(w.Id, "Tower", "Object");
+            var id = w.Entities.Single(e => e.Name == "Cyno").Id;
+            const string action = "Cyno looks at the tower.";
+            w = await store.ApplyPromptAsync(w.Id, new("intro", ScenePromptReducer.Revision(w), action,
+                "Close-up", "local", new([], [], [])));
+            var revision = ScenePromptReducer.Revision(w);
+            const string body = "Two arms with a ceramic hand on each wrist.";
+            w = await store.SaveCharacterAnatomyAsync(w.Id, id, revision, body);
+            Assert.NotEqual(revision, ScenePromptReducer.Revision(w));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveCharacterAnatomyAsync(w.Id, id, revision, null));
+            await Assert.ThrowsAsync<ArgumentException>(() => store.SaveCharacterAnatomyAsync(w.Id,
+                w.Entities.Single(e => e.Name == "Tower").Id, ScenePromptReducer.Revision(w), body));
+            await Assert.ThrowsAsync<ArgumentException>(() => store.SaveCharacterAnatomyAsync(w.Id, id, ScenePromptReducer.Revision(w), "<d>Speak</d>"));
+            w = await store.SaveCharacterAnatomyAsync(w.Id, w.Entities.Single(e => e.Name == "Swallow").Id,
+                ScenePromptReducer.Revision(w), "Two feathered wings");
+            var design = new SceneStudioInput("robot", 1, "Cyno", "Character", EntityId: id);
+            w = await store.SyncStudioAsync(w.Id, "hero", design);
+            w = await store.SyncStudioAsync(w.Id, "hero", design with { Version = 2 });
+            w = await new SqliteSceneMemoryStore(path).GetAsync(w.Id);
+            Assert.Equal(body, SceneVideoPromptBuilder.Context(w).Entities.Single(e => e.Id == id).Anatomy);
+            Assert.Equal(action, w.Prompts!.Single().Prompt);
+            var draft = SceneVideoPromptBuilder.Prepare(w, "intro", ScenePromptReducer.Revision(w), []);
+            foreach (var text in new[] { draft.Prompt, draft.FilmPrompt! })
+            {
+                Assert.Contains("Cyno — " + body, text);
+                Assert.DoesNotContain("feathered wings", text);
+            }
+            w = await store.SaveCharacterAnatomyAsync(w.Id, id, ScenePromptReducer.Revision(w), " ");
+            Assert.Null(w.Entities.Single(e => e.Id == id).Anatomy);
+            Assert.Empty(w.History);
+        }
+        finally { foreach (var suffix in new[] { "", "-shm", "-wal" }) File.Delete(path + suffix); }
+    }
+
+    [Fact]
+    public void Scripted_anatomy_follows_the_active_cut_and_never_leaks_into_earlier_shots()
+    {
+        var w = new SceneWorkspace("story", "Flight", Time, [new("robot", "Cyno", "Character")], []);
+        const string transformation = "Cyno unfolds two mechanical wings.";
+        w = ScenePromptReducer.Apply(w, new("reveal", ScenePromptReducer.Revision(w), transformation,
+            "Reveal", "local", new([], [new("robot", "anatomy", "two mechanical wings", "", false, transformation)], [])));
+        w = ScenePromptReducer.Apply(w, new("flight", ScenePromptReducer.Revision(w), "Cyno flies over the city.",
+            "Flight", "local", new([], [], [])));
+        var revision = ScenePromptReducer.Revision(w);
+        var reveal = SceneVideoPromptBuilder.Prepare(w, "reveal", revision);
+        Assert.Empty(reveal.StateBefore);
+        Assert.Equal("two mechanical wings", Assert.Single(reveal.StateAfter).Value);
+        var flight = SceneVideoPromptBuilder.Prepare(w, "flight", revision, ["reveal"]);
+        Assert.Contains("two mechanical wings", flight.FilmPrompt);
+        Assert.DoesNotContain("two mechanical wings", SceneVideoPromptBuilder.Prepare(w, "flight", revision, []).FilmPrompt);
+    }
+
     private static readonly DateTimeOffset Time = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
     private static SceneWorkspace LegacyStory() => new("story", "Mountain adventure", Time,
         [new("raha", "Raha", "Character"), new("ryan", "Ryan", "Character"),

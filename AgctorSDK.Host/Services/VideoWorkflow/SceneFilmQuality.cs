@@ -14,7 +14,7 @@ public sealed record FilmTake(int Attempt, string JobId, string Status, int Fram
 /// <summary>Specialists share one vision pass. The Director retains control over accepting a take.</summary>
 public static class SceneFilmQuality
 {
-    public static readonly string[] Axes = ["motion", "identity", "photography", "performance", "design", "color", "editing", "audience"];
+    public static readonly string[] Axes = ["motion", "identity", "anatomy", "photography", "performance", "design", "color", "editing", "audience"];
     public static string Brief(string phase, SceneVideoState state, SceneVideoClip clip)
     {
         var cast = clip.Performance?.Characters ?? [];
@@ -33,7 +33,8 @@ public static class SceneFilmQuality
             "identity-plan" => participants is { Length: 0 } ? "Preserve object scale, surface detail and set geometry." :
                 "Match approved references and incoming frame for " +
                 (actors.Length == 0 ? "recurring subjects" : string.Join(", ", actors.Select(a => Short(a.Name)))) +
-                ". Hold facial proportions, hair, wardrobe, prop ownership and set geography unless scripted to change.",
+                ". Hold facial proportions, hair, wardrobe, prop ownership and set geography unless scripted to change. " +
+                "Keep each limb attached to its own body. When one hand carries something, preserve the free arm and hand independently, clear of the torso in wide shots.",
             "camera-plan" => (stage ? "Follow the locked 3D lens, composition and camera path." :
                 movement is { } m ? $"Carry the incoming {Short(m.Movement)} at {Short(m.Speed)} speed unless a cut is scripted." :
                 state.Current == 0 && state.Input.StoryMode != "continue" ? "Establish subject and geography with a clear silhouette and motivated framing." :
@@ -136,9 +137,17 @@ public static class SceneFilmQuality
         return root;
     }
 
+    public const string AnatomyReview = """
+        Compare each character's anatomy across the current samples with Scene Memory, reference images and scripted changes.
+        Check limb count, attachments, left/right continuity and proportions. Check the free limb separately from one holding a subject.
+        Respect nonhuman bodies, asymmetry and prosthetics. Never assume a human body. A crop or natural occlusion alone is not a defect.
+        Flag only visible missing, extra, fused or detached parts. Name the character, affected part and time, and suggest a local correction.
+        """;
+
     public const string Instructions = """
         Return short, independent findings with evidence and a concrete correction for each issue.
         motion: clearance, occlusion versus penetration, contact and weight. identity: face, hair, outfit, props versus reference and adjacent frames.
+        anatomy: assess visible body structure. Use na when no character appears. Use uncertain when a suspected defect cannot be verified.
         photography: framing, focus and motivated camera motion. performance: visible gaze, gesture and reaction versus intended emotion.
         design: layout, scale and prop persistence. color: unwanted shifts in white balance, skin, light and contrast.
         editing: repeated beats, jump cuts and pacing. audience: is the intended action visually legible? Do not predict viewer sentiment.
@@ -148,7 +157,7 @@ public static class SceneFilmQuality
 
     public static bool Valid(string axis, FilmFinding? f, double duration) =>
         f != null && (f.Status is "passed" or "uncertain" or "concerns" ||
-            f.Status == "na" && axis is "identity" or "performance" or "editing") &&
+            f.Status == "na" && axis is "identity" or "anatomy" or "performance" or "editing") &&
         !string.IsNullOrWhiteSpace(f.Note) && f.Note.Length <= 240 &&
         (f.At == null || double.IsFinite(f.At.Value) && f.At >= 0 && f.At <= duration);
 

@@ -84,6 +84,20 @@ public class SceneFilmQualityTests
         var old = new {required=new[]{"status"}, properties=new { status = new {type="string"} } };
         Assert.Same(old, SceneFilmQuality.Schema(old,false));
         var schema = JsonSerializer.SerializeToElement(SceneFilmQuality.Schema(old,true));
-        Assert.Equal(8, schema.GetProperty("properties").GetProperty("findings").GetProperty("required").GetArrayLength());
+        Assert.Equal(9, schema.GetProperty("properties").GetProperty("findings").GetProperty("required").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("concerns", false)]
+    [InlineData("uncertain", false)]
+    [InlineData("na", true)]
+    public void Anatomy_affects_take_selection_without_penalizing_empty_scenes(string status, bool expected)
+    {
+        var clip = Clip();
+        clip.Continuity!.Findings!["anatomy"] = new(status, "Inspect the left wrist.", 5.25);
+        SceneFilmQuality.Assess(clip, new(240, 10, []));
+        Assert.Equal(expected, clip.VisualAccepted);
+        Assert.Equal(expected, clip.RecommendedAttempt.HasValue);
+        if (status == "concerns") Assert.Contains("anatomy at 5.25s", clip.Continuity.Concerns.Single());
     }
 }

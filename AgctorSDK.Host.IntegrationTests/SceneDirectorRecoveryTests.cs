@@ -45,6 +45,20 @@ public sealed partial class SceneVideoWorkflowTests
     }
 
     [Fact]
+    public async Task Director_targets_anatomy_without_rewriting_the_action()
+    {
+        var run = await CrewRun();
+        critic.Findings!["motion"] = new("passed", "Clear");
+        critic.Findings["anatomy"] = new("concerns", "Left hand merges into torso.", 5);
+        var advice = new Advice("anatomy");
+        run = await UntilDirector(run, advice, _ => renderer.Requests.Count == 2);
+        Assert.Equal(new[] { "anatomy", "escalate" }, advice.Options);
+        Assert.Equal(2, renderer.Requests.Count);
+        Assert.Equal(renderer.Requests[0].Prompt, renderer.Requests[1].Prompt);
+        Assert.Contains("established anatomy", renderer.Requests[1].BoundaryInstruction);
+    }
+
+    [Fact]
     public async Task Director_rechecks_a_corrective_take_after_restart_and_keeps_the_original_script()
     {
         var run = await CrewRun();
