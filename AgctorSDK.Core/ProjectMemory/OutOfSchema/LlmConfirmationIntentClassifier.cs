@@ -34,7 +34,7 @@ public sealed class LlmConfirmationIntentClassifier : IConfirmationIntentClassif
         if (string.IsNullOrWhiteSpace(userMessage))
             return ConfirmationInputDetector.ConfirmationSignal.None;
 
-        // Long messages should be treated as new content (e.g. "Raha also has two dogs"), not consent.
+        // Long messages should be treated as new content (e.g. "Maya also has two dogs"), not consent.
         if (userMessage.Length > MaxUserCharsForLlm)
             return ConfirmationInputDetector.ConfirmationSignal.None;
 
@@ -89,8 +89,8 @@ public sealed class LlmConfirmationIntentClassifier : IConfirmationIntentClassif
         sb.AppendLine("NEGATIVE: please do not save it");
         sb.AppendLine("NEGATIVE: I do not consent to save it");
         sb.AppendLine("NONE: yes and also add his dog named Fido and also his car");
-        sb.AppendLine("NONE: who is Raha?");
-        sb.AppendLine("NONE: my last name is Mohebbi");
+        sb.AppendLine("NONE: who is Maya?");
+        sb.AppendLine("NONE: my last name is Chen");
         sb.AppendLine();
         sb.Append("Previous assistant prompt:\n\"").Append(lastPrompt).AppendLine("\"");
         sb.Append("User reply:\n\"").Append(userReply).AppendLine("\"");

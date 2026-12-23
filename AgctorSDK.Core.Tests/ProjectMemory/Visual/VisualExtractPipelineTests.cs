@@ -79,7 +79,7 @@ public sealed class VisualExtractPipelineTests
                 AssetId = assetId,
                 ScenarioId = "people",
                 State = VisualAssetStates.Uploaded,
-                Subjects = { new VisualAssetSubject { EntityKey = "raha", Role = "primary" } },
+                Subjects = { new VisualAssetSubject { EntityKey = "maya", Role = "primary" } },
                 Storage = new VisualAssetStorageRef
                 {
                     Bucket = "agctor-visual",
@@ -130,12 +130,12 @@ public sealed class VisualExtractPipelineTests
                 AssetId = assetId,
                 ScenarioId = "people",
                 State = VisualAssetStates.Uploaded,
-                Subjects = { new VisualAssetSubject { EntityKey = "raha", Role = "primary" } },
+                Subjects = { new VisualAssetSubject { EntityKey = "maya", Role = "primary" } },
                 Inference = new VisualAssetInference
                 {
                     Source = "manual_tag",
                     Confidence = 0.95,
-                    EntityKeys = ["raha"]
+                    EntityKeys = ["maya"]
                 },
                 Storage = new VisualAssetStorageRef
                 {
@@ -153,8 +153,8 @@ public sealed class VisualExtractPipelineTests
             ProjectRoot = _root,
             ScenarioId = "people",
             AssetId = assetId,
-            UserMessage = "How does Raha look?",
-            FocusEntityKey = "raha"
+            UserMessage = "How does Maya look?",
+            FocusEntityKey = "maya"
         }, CancellationToken.None);
 
         result.Success.Should().BeTrue();
@@ -196,7 +196,7 @@ public sealed class VisualExtractPipelineTests
                     ModelUsed = "fake-vision",
                     Content =
                         """
-                        {"sceneSummary":"Raha in a blue kayak with a dog, wearing sunglasses","memoryIntents":[{"entityKey":"raha","knowledgeType":"unknown_visual_fact","attribute":"note","value":"wearing blue shirt","confidence":0.88}]}
+                        {"sceneSummary":"Maya in a blue kayak with a dog, wearing sunglasses","memoryIntents":[{"entityKey":"maya","knowledgeType":"unknown_visual_fact","attribute":"note","value":"wearing blue shirt","confidence":0.88}]}
                         """
                 });
             }
@@ -207,7 +207,7 @@ public sealed class VisualExtractPipelineTests
                 {
                     Success = true,
                     ModelUsed = "fake-vision",
-                    Content = "Raha is paddling a blue kayak on the water with a black dog and sunglasses."
+                    Content = "Maya is paddling a blue kayak on the water with a black dog and sunglasses."
                 });
             }
 
@@ -215,7 +215,7 @@ public sealed class VisualExtractPipelineTests
             {
                 Success = true,
                 ModelUsed = "fake-vision",
-                Content = """{"entityKeys":["raha"],"confidence":0.91,"rationale":"visible subject","suggestedIntent":"fitness"}"""
+                Content = """{"entityKeys":["maya"],"confidence":0.91,"rationale":"visible subject","suggestedIntent":"fitness"}"""
             });
         }
     }

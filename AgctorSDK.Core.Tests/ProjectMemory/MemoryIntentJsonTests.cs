@@ -31,7 +31,7 @@ public sealed class MemoryIntentJsonTests
     [TestMethod]
     public void TryParseBatch_OptionalScenarioId_RoundTrips()
     {
-        const string json = """{"scenarioId":"people","memoryIntents":[{"entityKey":"raha","knowledgeType":"identity","value":"x","confidence":1}]}""";
+        const string json = """{"scenarioId":"people","memoryIntents":[{"entityKey":"maya","knowledgeType":"identity","value":"x","confidence":1}]}""";
         Assert.IsTrue(MemoryIntentJson.TryParseBatch(json, out var batch, out var err, out _), err);
         Assert.AreEqual("people", batch!.ScenarioId);
         Assert.AreEqual(1, batch.MemoryIntents.Count);
@@ -43,13 +43,13 @@ public sealed class MemoryIntentJsonTests
         var raw = """
             Here is the extraction:
 
-            {"memoryIntents":[{"entityKey":"melody","knowledgeType":"skill","attribute":"","value":"walking","confidence":0.9}]}
+            {"memoryIntents":[{"entityKey":"nora","knowledgeType":"skill","attribute":"","value":"walking","confidence":0.9}]}
 
             Thanks.
             """;
         Assert.IsTrue(MemoryIntentJson.TryParseBatch(raw, out var batch, out var err, out _), err);
         Assert.AreEqual(1, batch!.MemoryIntents.Count);
-        Assert.AreEqual("melody", batch.MemoryIntents[0].EntityKey);
+        Assert.AreEqual("nora", batch.MemoryIntents[0].EntityKey);
         Assert.AreEqual("skill", batch.MemoryIntents[0].KnowledgeType);
     }
 
@@ -58,14 +58,14 @@ public sealed class MemoryIntentJsonTests
     {
         const string json = """
             [
-              {"entityKey":"match/people/melody/","knowledgeType":"profile_fact","attribute":"name","value":"Melody","confidence":1},
-              {"entityKey":"match/people/raha/","knowledgeType":"family_role","attribute":"brother","value":"Melody","confidence":1}
+              {"entityKey":"match/people/nora/","knowledgeType":"profile_fact","attribute":"name","value":"Nora","confidence":1},
+              {"entityKey":"match/people/maya/","knowledgeType":"family_role","attribute":"brother","value":"Nora","confidence":1}
             ]
             """;
         Assert.IsTrue(MemoryIntentJson.TryParseBatch(json, out var batch, out var err, out _), err);
         Assert.AreEqual(2, batch!.MemoryIntents.Count);
-        Assert.AreEqual("melody", batch.MemoryIntents[0].EntityKey);
-        Assert.AreEqual("raha", batch.MemoryIntents[1].EntityKey);
+        Assert.AreEqual("nora", batch.MemoryIntents[0].EntityKey);
+        Assert.AreEqual("maya", batch.MemoryIntents[1].EntityKey);
     }
 
     [TestMethod]
@@ -107,7 +107,7 @@ public sealed class MemoryIntentJsonTests
                   "intentType": "memory.persist",
                   "payload": {
                     "memoryIntents": [
-                      {"entityKey":"melody","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}
+                      {"entityKey":"nora","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}
                     ]
                   }
                 }
@@ -118,7 +118,7 @@ public sealed class MemoryIntentJsonTests
         Assert.IsTrue(MemoryIntentJson.TryParseBatch(json, out var batch, out var err, out var source), err);
         Assert.AreEqual("people", batch!.ScenarioId);
         Assert.AreEqual(1, batch.MemoryIntents.Count);
-        Assert.AreEqual("melody", batch.MemoryIntents[0].EntityKey);
+        Assert.AreEqual("nora", batch.MemoryIntents[0].EntityKey);
         Assert.AreEqual("actionIntents.memory.persist", source);
     }
 
@@ -133,7 +133,7 @@ public sealed class MemoryIntentJsonTests
                   "intentType": "memory.persist",
                   "payload": {
                     "intents": [
-                      {"entityKey":"raha","knowledgeType":"occupation","value":"Engineer","confidence":0.9}
+                      {"entityKey":"maya","knowledgeType":"occupation","value":"Engineer","confidence":0.9}
                     ]
                   }
                 }
@@ -143,7 +143,7 @@ public sealed class MemoryIntentJsonTests
 
         Assert.IsTrue(MemoryIntentJson.TryParseBatch(json, out var batch, out var err, out var source), err);
         Assert.AreEqual(1, batch!.MemoryIntents.Count);
-        Assert.AreEqual("raha", batch.MemoryIntents[0].EntityKey);
+        Assert.AreEqual("maya", batch.MemoryIntents[0].EntityKey);
         Assert.AreEqual("actionIntents.memory.persist", source);
     }
 
@@ -153,7 +153,7 @@ public sealed class MemoryIntentJsonTests
         const string json = """
             {
               "memoryIntents": [
-                {"entityKey":"melody","knowledgeType":"profile_fact","attribute":"age","value":47,"confidence":1}
+                {"entityKey":"nora","knowledgeType":"profile_fact","attribute":"age","value":47,"confidence":1}
               ]
             }
             """;

@@ -302,13 +302,13 @@ Base structure:
       timeline.template.md
 
   people/
-    raha/
+    maya/
       entity.yaml
       profile.md
       skills.md
       relationships.md
       timeline.md
-    ryan/
+    leo/
       entity.yaml
       profile.md
       relationships.md
@@ -706,22 +706,22 @@ Each canonical entity folder should contain:
 - `entity.yaml`
 - one or more markdown docs defined by schema
 
-Example `people/raha/entity.yaml`:
+Example `people/maya/entity.yaml`:
 
 ```yaml
-entityKey: raha
+entityKey: maya
 entityType: person
-displayName: Raha
+displayName: Maya
 aliases:
-  - Raha Mohebbi
+  - Maya Chen
 schemaVersion: 1
 status: active
 ```
 
-Example `people/raha/profile.md`:
+Example `people/maya/profile.md`:
 
 ```markdown
-# Raha Profile
+# Maya Profile
 
 ## Basic Info
 - Occupation: Software Engineer
@@ -766,19 +766,19 @@ Example:
 {
   "memoryIntents": [
     {
-      "entityKey": "raha",
+      "entityKey": "maya",
       "knowledgeType": "occupation",
       "value": "software engineer",
       "confidence": 0.95
     },
     {
-      "entityKey": "raha",
+      "entityKey": "maya",
       "knowledgeType": "family_role",
       "value": "father",
       "confidence": 0.98
     },
     {
-      "entityKey": "raha",
+      "entityKey": "maya",
       "knowledgeType": "physical_attribute",
       "attribute": "eye_color",
       "value": "green",
@@ -936,7 +936,7 @@ sales/
       outreach.md
   views/
     cities/
-      irvine.md
+      harborview.md
       orange.md
     types/
       construction.md
@@ -1013,7 +1013,7 @@ This avoids duplication and allows the same entity to appear in:
 Example:
 - canonical: `sales/businesses/abc-construction/`
 - views:
-  - `views/cities/irvine.md`
+  - `views/cities/harborview.md`
   - `views/types/construction.md`
   - `views/pipeline/hot-leads.md`
 
@@ -1321,7 +1321,7 @@ Mitigation:
       timeline.template.md
 
   people/
-    raha/
+    maya/
       entity.yaml
       profile.md
       skills.md

@@ -11,7 +11,7 @@ public sealed class AliasMatcherTests
     private static SignalContext Ctx(string surface, string display, params string[] aliases) => new()
     {
         Mention = new MentionRef { SurfaceForm = surface },
-        CandidateEntityKey = "raha",
+        CandidateEntityKey = "maya",
         CandidateDisplayName = display,
         CandidateAliases = aliases
     };
@@ -21,7 +21,7 @@ public sealed class AliasMatcherTests
     [TestMethod]
     public void Exact_Match_Scores_One()
     {
-        var s = new AliasMatcher().Score(Ctx("Raha", "Raha"), Policy());
+        var s = new AliasMatcher().Score(Ctx("Maya", "Maya"), Policy());
         Assert.IsNotNull(s);
         Assert.AreEqual("aliasMatch", s!.Kind);
         Assert.AreEqual(1.0, s.Score);
@@ -31,7 +31,7 @@ public sealed class AliasMatcherTests
     [TestMethod]
     public void Alias_Match_Counts()
     {
-        var s = new AliasMatcher().Score(Ctx("Raha Mohebbi", "Raha", "Raha Mohebbi"), Policy());
+        var s = new AliasMatcher().Score(Ctx("Maya Chen", "Maya", "Maya Chen"), Policy());
         Assert.IsNotNull(s);
         Assert.AreEqual(1.0, s!.Score);
     }
@@ -39,7 +39,7 @@ public sealed class AliasMatcherTests
     [TestMethod]
     public void Substring_Match_Gets_Partial_Score()
     {
-        var s = new AliasMatcher().Score(Ctx("Raha", "Raha Mohebbi"), Policy());
+        var s = new AliasMatcher().Score(Ctx("Maya", "Maya Chen"), Policy());
         Assert.IsNotNull(s);
         Assert.AreEqual(0.6, s!.Score);
     }
@@ -47,15 +47,15 @@ public sealed class AliasMatcherTests
     [TestMethod]
     public void No_Match_Returns_Null()
     {
-        var s = new AliasMatcher().Score(Ctx("Sarah", "Raha"), Policy());
+        var s = new AliasMatcher().Score(Ctx("Sarah", "Maya"), Policy());
         Assert.IsNull(s);
     }
 
     [TestMethod]
     public void Produces_Stable_Fingerprint()
     {
-        var a = new AliasMatcher().Score(Ctx("Raha", "Raha"), Policy());
-        var b = new AliasMatcher().Score(Ctx("Raha", "Raha"), Policy());
+        var a = new AliasMatcher().Score(Ctx("Maya", "Maya"), Policy());
+        var b = new AliasMatcher().Score(Ctx("Maya", "Maya"), Policy());
         Assert.AreEqual(a!.InputsFingerprint, b!.InputsFingerprint);
     }
 }

@@ -28,12 +28,12 @@ public sealed class AttributeOverlapTests
     private SignalContext Ctx(IReadOnlyList<string> facts)
     {
         File.WriteAllText(Path.Combine(_root, "profile.md"),
-            "Raha lives in Ottawa and works at Shopify as a software engineer.\n");
+            "Maya lives in Ottawa and works at Shopify as a software engineer.\n");
         File.WriteAllText(Path.Combine(_root, "timeline.md"),
             "2020 moved to Ottawa. 2021 joined Shopify.\n");
         return new SignalContext
         {
-            CandidateEntityKey = "raha",
+            CandidateEntityKey = "maya",
             CandidateEntityPath = _root,
             SessionAssertedFacts = facts
         };
@@ -42,7 +42,7 @@ public sealed class AttributeOverlapTests
     [TestMethod]
     public void Score_Increases_With_Overlapping_Tokens()
     {
-        var s = new AttributeOverlap().Score(Ctx(new[] { "Raha works at Shopify in Ottawa" }), new ResolutionPolicy());
+        var s = new AttributeOverlap().Score(Ctx(new[] { "Maya works at Shopify in Ottawa" }), new ResolutionPolicy());
         Assert.IsNotNull(s);
         Assert.AreEqual("attrOverlap", s!.Kind);
         Assert.IsTrue(s.Score > 0, $"expected >0, got {s.Score}");

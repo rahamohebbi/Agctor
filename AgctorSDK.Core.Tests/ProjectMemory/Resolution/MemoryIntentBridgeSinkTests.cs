@@ -26,11 +26,11 @@ public sealed class MemoryIntentBridgeSinkTests
             var sink = new MemoryIntentBridgeSink(root);
             var draft = new IngestIntentDraft
             {
-                EdgeId = "m1->entity:raha",
+                EdgeId = "m1->entity:maya",
                 Kind = IntentKind.SoftLink,
-                Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan", Field = "relationships.family[0]" },
-                TargetEntityKey = "raha",
-                TargetEntityPath = Path.Combine(root, "people", "raha"),
+                Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo", Field = "relationships.family[0]" },
+                TargetEntityKey = "maya",
+                TargetEntityPath = Path.Combine(root, "people", "maya"),
                 Confidence = 0.72
             };
 
@@ -41,7 +41,7 @@ public sealed class MemoryIntentBridgeSinkTests
             var content = File.ReadAllText(files[0]);
             StringAssert.Contains(content, "\"resolution-proposal\"");
             StringAssert.Contains(content, "\"softLinkTo\""); // soft link maps to softLinkTo knowledge type
-            StringAssert.Contains(content, "\"raha\"");
+            StringAssert.Contains(content, "\"maya\"");
         }
         finally
         {
@@ -61,8 +61,8 @@ public sealed class MemoryIntentBridgeSinkTests
             {
                 EdgeId = "e1",
                 Kind = IntentKind.HardLink,
-                Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan" },
-                TargetEntityKey = "raha",
+                Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo" },
+                TargetEntityKey = "maya",
                 Confidence = 0.95
             });
 

@@ -11,32 +11,32 @@ public sealed class FocusEntityPolicyTests
     [Theory]
     [InlineData("user", true)]
     [InlineData("unknown", true)]
-    [InlineData("raha", false)]
+    [InlineData("maya", false)]
     public void IsPlaceholderSlug_classifies_generic_slugs(string slug, bool expected) =>
         FocusEntityPolicy.IsPlaceholderSlug(slug).Should().Be(expected);
 
     [Fact]
     public void TryInferFromProjectName_matches_display_name()
     {
-        var entities = new List<(string, string)> { ("raha", "Raha Mohebbi"), ("ryan", "Ryan") };
-        var hit = FocusEntityPolicy.TryInferFromProjectName("Raha", entities);
+        var entities = new List<(string, string)> { ("maya", "Maya Chen"), ("leo", "Leo") };
+        var hit = FocusEntityPolicy.TryInferFromProjectName("Maya", entities);
         hit.Should().NotBeNull();
-        hit!.Value.EntityKey.Should().Be("raha");
+        hit!.Value.EntityKey.Should().Be("maya");
     }
 
     [Fact]
     public void CoalesceActiveSubject_prefers_real_candidate_over_placeholder()
     {
-        FocusEntityPolicy.CoalesceActiveSubject("user", "raha").Should().Be("raha");
-        FocusEntityPolicy.CoalesceActiveSubject("ryan", "raha").Should().Be("ryan");
+        FocusEntityPolicy.CoalesceActiveSubject("user", "maya").Should().Be("maya");
+        FocusEntityPolicy.CoalesceActiveSubject("leo", "maya").Should().Be("leo");
     }
 
     [Fact]
     public void ResolveFocusFromExtract_skips_placeholder_entity_keys()
     {
         const string json = """{"memoryIntents":[{"entityKey":"user","knowledgeType":"observation","value":"gym","confidence":0.9}]}""";
-        var (slug, source) = ProjectMemoryCoreferenceCoordinator.ResolveFocusFromExtract(json, "raha");
-        slug.Should().Be("raha");
+        var (slug, source) = ProjectMemoryCoreferenceCoordinator.ResolveFocusFromExtract(json, "maya");
+        slug.Should().Be("maya");
         source.Should().Be("resolved");
     }
 
@@ -44,26 +44,26 @@ public sealed class FocusEntityPolicyTests
     public void TryRewritePlaceholderEntityKeys_remaps_user_to_focus()
     {
         const string json = """{"memoryIntents":[{"entityKey":"user","knowledgeType":"observation","value":"gym","confidence":0.9}]}""";
-        MemoryIntentJson.TryRewritePlaceholderEntityKeys(json, "raha", out var rewritten).Should().BeTrue();
-        rewritten.Should().Contain("\"entityKey\":\"raha\"");
+        MemoryIntentJson.TryRewritePlaceholderEntityKeys(json, "maya", out var rewritten).Should().BeTrue();
+        rewritten.Should().Contain("\"entityKey\":\"maya\"");
     }
 
     [Fact]
     public void TryMatchPrimaryEntityInMessage_prefers_earliest_name()
     {
-        var entities = new List<(string, string)> { ("raha", "Raha Mohebbi"), ("ryan", "Ryan") };
-        var hit = FocusEntityPolicy.TryMatchPrimaryEntityInMessage("Ryan is Raha's son.", entities);
+        var entities = new List<(string, string)> { ("maya", "Maya Chen"), ("leo", "Leo") };
+        var hit = FocusEntityPolicy.TryMatchPrimaryEntityInMessage("Leo is Maya's son.", entities);
         hit.Should().NotBeNull();
-        hit!.Value.EntityKey.Should().Be("ryan");
+        hit!.Value.EntityKey.Should().Be("leo");
     }
 
     [Fact]
     public void ResolveFocusFromExtract_prefers_coreference_over_first_intent()
     {
         const string json =
-            """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"relationship","value":"mother","confidence":0.9}]}""";
-        var (slug, source) = ProjectMemoryCoreferenceCoordinator.ResolveFocusFromExtract(json, "ryan");
-        slug.Should().Be("ryan");
+            """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"relationship","value":"mother","confidence":0.9}]}""";
+        var (slug, source) = ProjectMemoryCoreferenceCoordinator.ResolveFocusFromExtract(json, "leo");
+        slug.Should().Be("leo");
         source.Should().Be("resolved");
     }
 }

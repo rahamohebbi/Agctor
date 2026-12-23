@@ -22,13 +22,13 @@ public sealed class ProjectMemoryPipelineRunnerTests
         public readonly Queue<string> Responses = new();
 
         /// <summary>Coordinator calls focus-subject before extract/query LLM steps.</summary>
-        public void EnqueueIngestPipeline(string extractJson, string focusSlug = "raha")
+        public void EnqueueIngestPipeline(string extractJson, string focusSlug = "maya")
         {
             Responses.Enqueue($$"""{"activeSubject":"{{focusSlug}}","reason":"test"}""");
             Responses.Enqueue(extractJson);
         }
 
-        public void EnqueueQueryPipeline(string queryAnswer, string focusSlug = "raha")
+        public void EnqueueQueryPipeline(string queryAnswer, string focusSlug = "maya")
         {
             Responses.Enqueue($$"""{"activeSubject":"{{focusSlug}}","reason":"test"}""");
             Responses.Enqueue(queryAnswer);
@@ -128,7 +128,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
             const string marker = "OrchestratorUnitTestOccupation";
             var llm = new QueueLlm();
             llm.EnqueueIngestPipeline(
-                $$"""{"memoryIntents":[{"entityKey":"raha","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""");
+                $$"""{"memoryIntents":[{"entityKey":"maya","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""");
 
             var services = new ServiceCollection();
             services.AddAgctorProjectMemory();
@@ -139,12 +139,12 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha works as something new.",
+                UserMessage = "Maya works as something new.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
+            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
             StringAssert.Contains(profile, marker);
         }
         finally
@@ -175,7 +175,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
             const string marker = "ScopedScenarioOccupation";
             var llm = new QueueLlm();
             llm.EnqueueIngestPipeline(
-                $$"""{"memoryIntents":[{"entityKey":"raha","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""");
+                $$"""{"memoryIntents":[{"entityKey":"maya","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""");
 
             var services = new ServiceCollection();
             services.AddAgctorProjectMemory();
@@ -186,17 +186,17 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha works as something new.",
+                UserMessage = "Maya works as something new.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly,
                 ScenarioId = "demo-scen"
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var scopedProfile = Path.Combine(temp, "scenarios", "demo-scen", "people", "raha", "profile.md");
+            var scopedProfile = Path.Combine(temp, "scenarios", "demo-scen", "people", "maya", "profile.md");
             Assert.IsTrue(File.Exists(scopedProfile), "Expected scoped profile path.");
             var profile = await File.ReadAllTextAsync(scopedProfile).ConfigureAwait(false);
             StringAssert.Contains(profile, marker);
-            Assert.IsFalse(File.Exists(Path.Combine(temp, "people", "raha", "profile.md")), "Legacy project-root people/ must not be used.");
+            Assert.IsFalse(File.Exists(Path.Combine(temp, "people", "maya", "profile.md")), "Legacy project-root people/ must not be used.");
         }
         finally
         {
@@ -226,7 +226,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
 
             const string marker = "IngestFromExtractorOutputAsyncMarker";
             var json =
-                $$"""{"memoryIntents":[{"entityKey":"raha","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""";
+                $$"""{"memoryIntents":[{"entityKey":"maya","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}]}""";
 
             var services = new ServiceCollection();
             services.AddAgctorProjectMemory();
@@ -238,7 +238,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
 
             Assert.IsTrue(ingest.ParseSuccess, ingest.Summary);
             Assert.IsTrue(ingest.WroteAnyFile, ingest.Summary);
-            var scopedProfile = Path.Combine(temp, "scenarios", "api-scen", "people", "raha", "profile.md");
+            var scopedProfile = Path.Combine(temp, "scenarios", "api-scen", "people", "maya", "profile.md");
             Assert.IsTrue(File.Exists(scopedProfile), "Expected scoped profile path.");
             var profile = await File.ReadAllTextAsync(scopedProfile).ConfigureAwait(false);
             StringAssert.Contains(profile, marker);
@@ -273,7 +273,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var json =
                 $$"""
                   [
-                    {"entityKey":"match/people/raha/","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}
+                    {"entityKey":"match/people/maya/","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}
                   ]
                   """;
 
@@ -287,7 +287,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
 
             Assert.IsTrue(ingest.ParseSuccess, ingest.Summary);
             Assert.IsTrue(ingest.WroteAnyFile, ingest.Summary);
-            var scopedProfile = Path.Combine(temp, "scenarios", "array-scen", "people", "raha", "profile.md");
+            var scopedProfile = Path.Combine(temp, "scenarios", "array-scen", "people", "maya", "profile.md");
             Assert.IsTrue(File.Exists(scopedProfile), "Expected scoped profile path.");
             var profile = await File.ReadAllTextAsync(scopedProfile).ConfigureAwait(false);
             StringAssert.Contains(profile, marker);
@@ -328,7 +328,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
                         "intentType":"memory.persist",
                         "payload":{
                           "memoryIntents":[
-                            {"entityKey":"match/people/raha/","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}
+                            {"entityKey":"match/people/maya/","knowledgeType":"occupation","attribute":"","value":"{{marker}}","confidence":0.95}
                           ]
                         }
                       }
@@ -346,7 +346,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
 
             Assert.IsTrue(ingest.ParseSuccess, ingest.Summary);
             Assert.IsTrue(ingest.WroteAnyFile, ingest.Summary);
-            var scopedProfile = Path.Combine(temp, "scenarios", "action-scen", "people", "raha", "profile.md");
+            var scopedProfile = Path.Combine(temp, "scenarios", "action-scen", "people", "maya", "profile.md");
             Assert.IsTrue(File.Exists(scopedProfile), "Expected scoped profile path.");
             var profile = await File.ReadAllTextAsync(scopedProfile).ConfigureAwait(false);
             StringAssert.Contains(profile, marker);
@@ -386,7 +386,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "What is Raha's occupation?",
+                UserMessage = "What is Maya's occupation?",
                 Mode = ProjectMemoryPipelineMode.QueryOnly
             }).ConfigureAwait(false);
 
@@ -421,8 +421,8 @@ public sealed class ProjectMemoryPipelineRunnerTests
                 """
                 {
                   "memoryIntents":[
-                    {"entityKey":"match/people/Raha","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.9},
-                    {"entityKey":"match/people/Ryan","knowledgeType":"profile_fact","attribute":"age","value":"5.5","confidence":0.9}
+                    {"entityKey":"match/people/Maya","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.9},
+                    {"entityKey":"match/people/Leo","knowledgeType":"profile_fact","attribute":"age","value":"5.5","confidence":0.9}
                   ]
                 }
                 """);
@@ -436,15 +436,15 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha is 45 and Ryan is 5.5.",
+                UserMessage = "Maya is 45 and Leo is 5.5.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var raha = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
-            var ryan = await File.ReadAllTextAsync(Path.Combine(temp, "people", "ryan", "profile.md")).ConfigureAwait(false);
-            StringAssert.Contains(raha, "Age: 45");
-            StringAssert.Contains(ryan, "Age: 5.5");
+            var maya = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
+            var leo = await File.ReadAllTextAsync(Path.Combine(temp, "people", "leo", "profile.md")).ConfigureAwait(false);
+            StringAssert.Contains(maya, "Age: 45");
+            StringAssert.Contains(leo, "Age: 5.5");
         }
         finally
         {
@@ -467,8 +467,8 @@ public sealed class ProjectMemoryPipelineRunnerTests
                 """
                 {
                   "memoryIntents":[
-                    {"entityKey":"match/people/raha/","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
-                    {"entityKey":"match/people/raha/","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.99}
+                    {"entityKey":"match/people/maya/","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
+                    {"entityKey":"match/people/maya/","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.99}
                   ]
                 }
                 """);
@@ -482,12 +482,12 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha is 45.",
+                UserMessage = "Maya is 45.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
+            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
             StringAssert.Contains(profile, "Age: 45");
             var routeStep = result.Steps.FirstOrDefault(s => s.Name == "route");
             Assert.IsNotNull(routeStep);
@@ -500,7 +500,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
     }
 
     [TestMethod]
-    public async Task IngestOnly_ExactPromptShape_WritesRahaAndRyanProfiles()
+    public async Task IngestOnly_ExactPromptShape_WritesMayaAndLeoProfiles()
     {
         var src = Path.Combine(RepoRoot(), "samples", "people-project");
         var temp = Path.Combine(Path.GetTempPath(), "pm-orchestrator-exact-" + Guid.NewGuid().ToString("N"));
@@ -515,28 +515,28 @@ public sealed class ProjectMemoryPipelineRunnerTests
                 {
                   "memoryIntents": [
                     {
-                      "entityKey": "match/people/raha/",
+                      "entityKey": "match/people/maya/",
                       "knowledgeType": "profile_fact",
                       "attribute": "age",
                       "value": "45",
                       "confidence": 0.99
                     },
                     {
-                      "entityKey": "match/people/ryan/",
+                      "entityKey": "match/people/leo/",
                       "knowledgeType": "profile_fact",
                       "attribute": "age",
                       "value": "5.5",
                       "confidence": 0.99
                     },
                     {
-                      "entityKey": "match/people/ryan/",
+                      "entityKey": "match/people/leo/",
                       "knowledgeType": "family_role",
                       "attribute": "child_of",
-                      "value": "raha",
+                      "value": "maya",
                       "confidence": 0.99
                     },
                     {
-                      "entityKey": "match/people/raha/",
+                      "entityKey": "match/people/maya/",
                       "knowledgeType": "profile_fact",
                       "attribute": "ownership",
                       "value": "Tesla Model Y",
@@ -555,17 +555,17 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha is 45 and his son is 5 and half years old his son name is Ryan. Raha also have a Tesla Model Y",
+                UserMessage = "Maya is 45 and his son is 5 and half years old his son name is Leo. Maya also have a Tesla Model Y",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var rahaProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
-            var ryanProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "ryan", "profile.md")).ConfigureAwait(false);
+            var mayaProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
+            var leoProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "leo", "profile.md")).ConfigureAwait(false);
 
-            StringAssert.Contains(rahaProfile, "Age: 45");
-            StringAssert.Contains(rahaProfile, "Ownership: Tesla Model Y");
-            StringAssert.Contains(ryanProfile, "Age: 5.5");
+            StringAssert.Contains(mayaProfile, "Age: 45");
+            StringAssert.Contains(mayaProfile, "Ownership: Tesla Model Y");
+            StringAssert.Contains(leoProfile, "Age: 5.5");
         }
         finally
         {
@@ -590,12 +590,12 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var runner = services.BuildServiceProvider().GetRequiredService<IProjectMemoryPipelineRunner>();
 
             var json =
-                """{"memoryIntents":[{"entityKey":"Melody","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}]}""";
+                """{"memoryIntents":[{"entityKey":"Nora","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}]}""";
             var ingest = await runner.IngestFromExtractorOutputAsync(temp, null, json).ConfigureAwait(false);
             Assert.IsTrue(ingest.ParseSuccess, ingest.Summary);
             Assert.IsTrue(ingest.WroteAnyFile, ingest.Summary);
 
-            var baseDir = Path.Combine(temp, "people", "melody");
+            var baseDir = Path.Combine(temp, "people", "nora");
             Assert.IsTrue(File.Exists(Path.Combine(baseDir, "entity.yaml")));
             Assert.IsTrue(File.Exists(Path.Combine(baseDir, "profile.md")));
             Assert.IsTrue(File.Exists(Path.Combine(baseDir, "relationships.md")));
@@ -614,7 +614,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
     [TestMethod]
     public async Task IngestOnly_LastName_IsWrittenToBasicInfo()
     {
-        // Regression guard: the Mohebbi-style last_name intent used to drop as "route_miss" because
+        // Regression guard: the Chen-style last_name intent used to drop as "route_miss" because
         // routing only knew about profile_fact/name. Now it should land in Basic Info.
         var src = Path.Combine(RepoRoot(), "samples", "people-project");
         var temp = Path.Combine(Path.GetTempPath(), "pm-lastname-" + Guid.NewGuid().ToString("N"));
@@ -628,8 +628,8 @@ public sealed class ProjectMemoryPipelineRunnerTests
                 """
                 {
                   "memoryIntents": [
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"name","value":"Raha","confidence":1},
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"last_name","value":"Mohebbi","confidence":1}
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"name","value":"Maya","confidence":1},
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"last_name","value":"Chen","confidence":1}
                   ]
                 }
                 """);
@@ -643,16 +643,16 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "My name is Raha. My last name is Mohebbi.",
+                UserMessage = "My name is Maya. My last name is Chen.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
-            StringAssert.Contains(profile, "Mohebbi");
+            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
+            StringAssert.Contains(profile, "Chen");
             // Projection renders attribute labels with underscores flipped to spaces and each word
             // title-cased; "last_name" → "Last name:" (whole label lowercased except first letter).
-            StringAssert.Contains(profile, "Last name: Mohebbi");
+            StringAssert.Contains(profile, "Last name: Chen");
         }
         finally
         {
@@ -678,7 +678,7 @@ public sealed class ProjectMemoryPipelineRunnerTests
                 """
                 {
                   "memoryIntents": [
-                    {"entityKey":"raha","knowledgeType":"education","attribute":"","value":"Computer Science degree from the university of Salford in the UK","confidence":1}
+                    {"entityKey":"maya","knowledgeType":"education","attribute":"","value":"Computer Science degree from the Northbridge University","confidence":1}
                   ]
                 }
                 """);
@@ -692,13 +692,13 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha has a degree in Computer Science from the university of Salford in the UK",
+                UserMessage = "Maya has a degree in Computer Science from the Northbridge University",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
-            StringAssert.Contains(profile, "Education: Computer Science degree from the university of Salford in the UK");
+            var profile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
+            StringAssert.Contains(profile, "Education: Computer Science degree from the Northbridge University");
 
             var pending = Path.Combine(temp, ".agctor", "runtime", "generic-inbox", "pending.yaml");
             if (File.Exists(pending))
@@ -716,24 +716,24 @@ public sealed class ProjectMemoryPipelineRunnerTests
     [TestMethod]
     public async Task IngestOnly_FamilyRole_Bootstraps_Referenced_Person_Folder()
     {
-        // "I have a son called Ryan" should materialize people/ryan even when the only Ryan-facing
-        // intent is a family_role edge whose value is "Ryan" — previously this was dropped.
+        // "I have a son called Leo" should materialize people/leo even when the only Leo-facing
+        // intent is a family_role edge whose value is "Leo" — previously this was dropped.
         var src = Path.Combine(RepoRoot(), "samples", "people-project");
         var temp = Path.Combine(Path.GetTempPath(), "pm-family-boot-" + Guid.NewGuid().ToString("N"));
         try
         {
             CopyDir(src, temp);
             EnsureRootPeopleWorkspace(temp);
-            // Remove any pre-existing ryan folder so we're testing bootstrap, not reuse.
-            var ryanDir = Path.Combine(temp, "people", "ryan");
-            if (Directory.Exists(ryanDir)) Directory.Delete(ryanDir, true);
+            // Remove any pre-existing leo folder so we're testing bootstrap, not reuse.
+            var leoDir = Path.Combine(temp, "people", "leo");
+            if (Directory.Exists(leoDir)) Directory.Delete(leoDir, true);
 
             var llm = new QueueLlm();
             llm.EnqueueIngestPipeline(
                 """
                 {
                   "memoryIntents": [
-                    {"entityKey":"raha","knowledgeType":"family_role","attribute":"son","value":"Ryan","confidence":1}
+                    {"entityKey":"maya","knowledgeType":"family_role","attribute":"son","value":"Leo","confidence":1}
                   ]
                 }
                 """);
@@ -747,14 +747,14 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "I have a son called Ryan.",
+                UserMessage = "I have a son called Leo.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
-            Assert.IsTrue(File.Exists(Path.Combine(temp, "people", "ryan", "entity.yaml")), "ryan entity.yaml should exist after family_role value bootstrap");
-            var ryanYaml = await File.ReadAllTextAsync(Path.Combine(temp, "people", "ryan", "entity.yaml")).ConfigureAwait(false);
-            StringAssert.Contains(ryanYaml, "displayName: Ryan");
+            Assert.IsTrue(File.Exists(Path.Combine(temp, "people", "leo", "entity.yaml")), "leo entity.yaml should exist after family_role value bootstrap");
+            var leoYaml = await File.ReadAllTextAsync(Path.Combine(temp, "people", "leo", "entity.yaml")).ConfigureAwait(false);
+            StringAssert.Contains(leoYaml, "displayName: Leo");
         }
         finally
         {
@@ -765,28 +765,28 @@ public sealed class ProjectMemoryPipelineRunnerTests
     [TestMethod]
     public async Task IngestOnly_UserPrompt_CapturesLastName_And_BootstrapsReferencedSon()
     {
-        // Full regression from the playground run: "My name is Raha. My last name is Mohebbi.
-        // I have a son called Ryan who was born on 27th of October."
+        // Full regression from the playground run: "My name is Maya. My last name is Chen.
+        // I have a son called Leo who was born on 12th of March."
         var src = Path.Combine(RepoRoot(), "samples", "people-project");
         var temp = Path.Combine(Path.GetTempPath(), "pm-userprompt-" + Guid.NewGuid().ToString("N"));
         try
         {
             CopyDir(src, temp);
             EnsureRootPeopleWorkspace(temp);
-            var ryanDir = Path.Combine(temp, "people", "ryan");
-            if (Directory.Exists(ryanDir)) Directory.Delete(ryanDir, true);
+            var leoDir = Path.Combine(temp, "people", "leo");
+            if (Directory.Exists(leoDir)) Directory.Delete(leoDir, true);
 
             var llm = new QueueLlm();
-            // Extractor emits: raha name + raha last_name + family edge + ryan's spoken name + ryan DOB.
+            // Extractor emits: maya name + maya last_name + family edge + leo's spoken name + leo DOB.
             llm.EnqueueIngestPipeline(
                 """
                 {
                   "memoryIntents": [
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"name","value":"Raha","confidence":1},
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"last_name","value":"Mohebbi","confidence":1},
-                    {"entityKey":"raha","knowledgeType":"family_role","attribute":"son","value":"Ryan","confidence":1},
-                    {"entityKey":"ryan","knowledgeType":"profile_fact","attribute":"name","value":"Ryan","confidence":1},
-                    {"entityKey":"ryan","knowledgeType":"profile_fact","attribute":"date_of_birth","value":"27th of October","confidence":0.9}
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"name","value":"Maya","confidence":1},
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"last_name","value":"Chen","confidence":1},
+                    {"entityKey":"maya","knowledgeType":"family_role","attribute":"son","value":"Leo","confidence":1},
+                    {"entityKey":"leo","knowledgeType":"profile_fact","attribute":"name","value":"Leo","confidence":1},
+                    {"entityKey":"leo","knowledgeType":"profile_fact","attribute":"date_of_birth","value":"12th of March","confidence":0.9}
                   ]
                 }
                 """);
@@ -800,26 +800,26 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var result = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "My name is Raha. My last name is Mohebbi. I have a son called Ryan who was born on 27th of October",
+                UserMessage = "My name is Maya. My last name is Chen. I have a son called Leo who was born on 12th of March",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
             Assert.IsTrue(result.Success, result.FinalText);
 
-            var rahaProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "profile.md")).ConfigureAwait(false);
-            StringAssert.Contains(rahaProfile, "Mohebbi");
+            var mayaProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "profile.md")).ConfigureAwait(false);
+            StringAssert.Contains(mayaProfile, "Chen");
 
-            var ryanEntity = Path.Combine(temp, "people", "ryan", "entity.yaml");
-            Assert.IsTrue(File.Exists(ryanEntity), "ryan entity.yaml should have been bootstrapped");
-            var ryanProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "ryan", "profile.md")).ConfigureAwait(false);
-            StringAssert.Contains(ryanProfile, "27th of October");
+            var leoEntity = Path.Combine(temp, "people", "leo", "entity.yaml");
+            Assert.IsTrue(File.Exists(leoEntity), "leo entity.yaml should have been bootstrapped");
+            var leoProfile = await File.ReadAllTextAsync(Path.Combine(temp, "people", "leo", "profile.md")).ConfigureAwait(false);
+            StringAssert.Contains(leoProfile, "12th of March");
 
             // Family edge should land on both sides with the relation type preserved
-            // ("- child: ryan" on Raha, "- parent: raha" on Ryan via the auto-inverse).
-            var rahaRels = await File.ReadAllTextAsync(Path.Combine(temp, "people", "raha", "relationships.md")).ConfigureAwait(false);
-            var ryanRels = await File.ReadAllTextAsync(Path.Combine(temp, "people", "ryan", "relationships.md")).ConfigureAwait(false);
-            StringAssert.Contains(rahaRels, "- child: ryan");
-            StringAssert.Contains(ryanRels, "- parent: raha");
+            // ("- child: leo" on Maya, "- parent: maya" on Leo via the auto-inverse).
+            var mayaRels = await File.ReadAllTextAsync(Path.Combine(temp, "people", "maya", "relationships.md")).ConfigureAwait(false);
+            var leoRels = await File.ReadAllTextAsync(Path.Combine(temp, "people", "leo", "relationships.md")).ConfigureAwait(false);
+            StringAssert.Contains(mayaRels, "- child: leo");
+            StringAssert.Contains(leoRels, "- parent: maya");
         }
         finally
         {
@@ -844,12 +844,12 @@ public sealed class ProjectMemoryPipelineRunnerTests
             var runner = services.BuildServiceProvider().GetRequiredService<IProjectMemoryPipelineRunner>();
 
             var json =
-                """{"memoryIntents":[{"entityKey":"Melody","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}]}""";
+                """{"memoryIntents":[{"entityKey":"Nora","knowledgeType":"profile_fact","attribute":"age","value":"47","confidence":1}]}""";
             var ingest = await runner.IngestFromExtractorOutputAsync(temp, "people_1", json).ConfigureAwait(false);
             Assert.IsTrue(ingest.ParseSuccess, ingest.Summary);
             Assert.IsTrue(ingest.WroteAnyFile, ingest.Summary);
 
-            var baseDir = Path.Combine(temp, "scenarios", "people_1", "people", "melody");
+            var baseDir = Path.Combine(temp, "scenarios", "people_1", "people", "nora");
             Assert.IsTrue(Directory.Exists(baseDir));
             Assert.IsTrue(File.Exists(Path.Combine(baseDir, "profile.md")));
             var profile = await File.ReadAllTextAsync(Path.Combine(baseDir, "profile.md")).ConfigureAwait(false);

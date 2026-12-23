@@ -1,5 +1,5 @@
-%% PRD-018 - Cross-session resolution flow (Raha / Ryan example)
-%% Session A learns about Raha. Session B independently says Ryan's father is Raha.
+%% PRD-018 - Cross-session resolution flow (Maya / Leo example)
+%% Session A learns about Maya. Session B independently says Leo's father is Maya.
 %% The reconciler connects them without either session being aware of the other.
 sequenceDiagram
   autonumber
@@ -8,37 +8,37 @@ sequenceDiagram
   participant Ext as PersonExtractor
   participant Rec as ReconcilerActor
   participant Midx as MentionIndexActor
-  participant RRaha as ResolutionActor_raha
+  participant RMaya as ResolutionActor_maya
   participant Ing as IngestPipeline
   participant Disk as Disk
 
-  Note over SA: Session A describes Raha hometown and job
+  Note over SA: Session A describes Maya hometown and job
   SA->>Ext: turn text and context
-  Ext->>Ing: memoryIntents profile facts for people/raha
-  Ing->>Disk: write people/raha/profile.md
-  Ext-->>Rec: MentionObserved surface Raha scope projectRoot
+  Ext->>Ing: memoryIntents profile facts for people/maya
+  Ing->>Disk: write people/maya/profile.md
+  Ext-->>Rec: MentionObserved surface Maya scope projectRoot
   SA-->>Rec: SessionSummary A
 
-  Note over SB: Session B asserts Ryan father is Raha
+  Note over SB: Session B asserts Leo father is Maya
   SB->>Ext: turn text and context
-  Ext-->>Rec: MentionObserved mention ryan.family[0] surface Raha scope scenario
-  Rec->>Midx: LookupBySurface Raha
-  Midx-->>Rec: candidates people/raha alias uniq
-  Rec->>RRaha: ResolveCandidate mention and people/raha
+  Ext-->>Rec: MentionObserved mention leo.family[0] surface Maya scope scenario
+  Rec->>Midx: LookupBySurface Maya
+  Midx-->>Rec: candidates people/maya alias uniq
+  Rec->>RMaya: ResolveCandidate mention and people/maya
 
-  RRaha->>RRaha: signal ensemble S1 S2 S3 S7
-  RRaha->>Disk: append incoming.yaml soft edge conf 0.72
-  RRaha-->>Rec: EvidenceAppended conf 0.72 state soft
-  RRaha-->>Ing: IngestIntentDraft softLinkTo people/raha
+  RMaya->>RMaya: signal ensemble S1 S2 S3 S7
+  RMaya->>Disk: append incoming.yaml soft edge conf 0.72
+  RMaya-->>Rec: EvidenceAppended conf 0.72 state soft
+  RMaya-->>Ing: IngestIntentDraft softLinkTo people/maya
   Ing->>Disk: apply validated intent to relationships.md
 
   SB-->>Rec: SessionSummary B
   Note over Rec: Coalesce window of about 2s ends
 
   Note over SA,SB: Later Session C adds attribute overlap S4
-  Rec->>RRaha: ResolveCandidate same edge new signals
-  RRaha->>RRaha: confidence 0.93
-  RRaha->>Disk: append promotions.log.yaml from soft to hard by auto
-  RRaha-->>Rec: LinkStateChanged soft to hard
-  RRaha-->>Ing: IngestIntentDraft softLinkTo to entityRef
+  Rec->>RMaya: ResolveCandidate same edge new signals
+  RMaya->>RMaya: confidence 0.93
+  RMaya->>Disk: append promotions.log.yaml from soft to hard by auto
+  RMaya-->>Rec: LinkStateChanged soft to hard
+  RMaya-->>Ing: IngestIntentDraft softLinkTo to entityRef
   Ing->>Disk: apply canonical update to relationships.md

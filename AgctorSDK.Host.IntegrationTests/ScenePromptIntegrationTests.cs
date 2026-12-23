@@ -345,7 +345,7 @@ public sealed class OllamaScenePromptInterpreterTests
 
     private sealed class DiagnosticHandler(string mode) : HttpMessageHandler
     {
-        public const string Prompt = "Raha says “Don’t go!”";
+        public const string Prompt = "Maya says “Don’t go!”";
         public int Calls { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -358,9 +358,9 @@ public sealed class OllamaScenePromptInterpreterTests
                 Assert.Contains("changes[0]", payload);
             }
             var invalid = mode == "invalid" || mode == "repair" && Calls == 1;
-            var extraction = new ScenePromptExtraction(new[] { new ScenePromptEntity("r", "Raha", "Character") },
+            var extraction = new ScenePromptExtraction(new[] { new ScenePromptEntity("r", "Maya", "Character") },
                 new[] { new ScenePromptChange("r", invalid ? "Speech Text" : "speech", "Don’t go!", "", false,
-                    invalid ? "Raha asks Ryan to stay" : "Raha says \"Don't go!\"") }, Array.Empty<string>());
+                    invalid ? "Maya asks Leo to stay" : "Maya says \"Don't go!\"") }, Array.Empty<string>());
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new {
                 content = JsonSerializer.Serialize(extraction, new JsonSerializerOptions(JsonSerializerDefaults.Web)) } }) };
         }
@@ -379,12 +379,12 @@ public sealed class OllamaScenePromptInterpreterTests
         var workspace = new SceneWorkspace("scene", "Scene", DateTimeOffset.UtcNow, Array.Empty<SceneEntity>(), Array.Empty<SceneFact>());
         var result = await new OllamaScenePromptInterpreter(factory.Object).InterpretAsync(workspace, PossessionRepairHandler.Prompt, "test", default);
         Assert.Equal(4, handler.Calls);
-        Assert.Contains(result.Entities, e => e.Name == "Raha" && e.Kind == "Character");
-        Assert.Contains(result.Entities, e => e.Name == "Ryan" && e.Kind == "Character");
+        Assert.Contains(result.Entities, e => e.Name == "Maya" && e.Kind == "Character");
+        Assert.Contains(result.Entities, e => e.Name == "Leo" && e.Kind == "Character");
         Assert.Contains(result.Entities, e => e.Name == "Earth Monster" && e.Kind == "Character");
         var proposed = ScenePromptReducer.Apply(workspace, new("preview", ScenePromptReducer.Revision(workspace),
             PossessionRepairHandler.Prompt, "", "test", result));
-        foreach (var name in new[] { "Raha", "Ryan" })
+        foreach (var name in new[] { "Maya", "Leo" })
         {
             var character = proposed.Entities.Single(e => e.Name == name);
             Assert.Single(proposed.History.Where(f => f.Property == "held_by" && f.RelatedEntityId == character.Id));
@@ -404,33 +404,33 @@ public sealed class OllamaScenePromptInterpreterTests
         var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => new OllamaScenePromptInterpreter(factory.Object)
             .InterpretAsync(workspace, PossessionRepairHandler.Prompt, "test", default));
         Assert.Equal(3, handler.Calls);
-        Assert.Contains("'Raha' (Character) held_by 'Slime' (Object)", error.Message);
-        Assert.Contains("Raha and Ryan are trapped in slime", error.Message);
+        Assert.Contains("'Maya' (Character) held_by 'Slime' (Object)", error.Message);
+        Assert.Contains("Maya and Leo are trapped in slime", error.Message);
         Assert.Contains("two correction attempts", error.Message);
         Assert.Empty(workspace.Entities);
     }
 
     private sealed class PossessionRepairHandler(string failure, bool reviewFirst, bool alwaysInvalid) : HttpMessageHandler
     {
-        public const string Prompt = "Raha and Ryan are chipmunk characters. The Earth Monster approaches. They hold matching swords. Raha and Ryan are trapped in slime.";
+        public const string Prompt = "Maya and Leo are chipmunk characters. The Earth Monster approaches. They hold matching swords. Maya and Leo are trapped in slime.";
         public int Calls { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
             var invalid = alwaysInvalid || Calls < (reviewFirst ? 4 : 3);
             var entities = new[] {
-                new ScenePromptEntity("raha", "Raha", failure == "animal_type" && invalid ? "Object" : "Character"),
-                new ScenePromptEntity("ryan", "Ryan", "Character"),
+                new ScenePromptEntity("maya", "Maya", failure == "animal_type" && invalid ? "Object" : "Character"),
+                new ScenePromptEntity("leo", "Leo", "Character"),
                 new ScenePromptEntity("monster", "Earth Monster", "Character"),
                 new ScenePromptEntity("slime", "Slime", "Object"),
-                new ScenePromptEntity("sword_a", "Raha's sword", "Object"),
-                new ScenePromptEntity("sword_b", "Ryan's sword", "Object") };
+                new ScenePromptEntity("sword_a", "Maya's sword", "Object"),
+                new ScenePromptEntity("sword_b", "Leo's sword", "Object") };
             var changes = new[] {
-                new ScenePromptChange("sword_a", "held_by", "", "raha", false, "They hold matching swords"),
-                new ScenePromptChange("sword_b", "held_by", "", "ryan", false, "They hold matching swords"),
-                new ScenePromptChange("raha", "stuck_in", "", "slime", false, "Raha and Ryan are trapped in slime"),
-                new ScenePromptChange("ryan", "stuck_in", "", "slime", false, "Raha and Ryan are trapped in slime") };
-            if (invalid && failure == "reversed") changes[0] = changes[0] with { Subject = "raha", Target = "sword_a" };
+                new ScenePromptChange("sword_a", "held_by", "", "maya", false, "They hold matching swords"),
+                new ScenePromptChange("sword_b", "held_by", "", "leo", false, "They hold matching swords"),
+                new ScenePromptChange("maya", "stuck_in", "", "slime", false, "Maya and Leo are trapped in slime"),
+                new ScenePromptChange("leo", "stuck_in", "", "slime", false, "Maya and Leo are trapped in slime") };
+            if (invalid && failure == "reversed") changes[0] = changes[0] with { Subject = "maya", Target = "sword_a" };
             if (invalid && failure == "restraint") changes[2] = changes[2] with { Property = "held_by" };
             if (reviewFirst && Calls == 1) changes = Array.Empty<ScenePromptChange>();
             var payload = await request.Content!.ReadAsStringAsync(ct);
@@ -451,9 +451,9 @@ public sealed class OllamaScenePromptInterpreterTests
     }
 
     [Theory]
-    [InlineData("invented evidence", "intended", "raha")]
-    [InlineData("Raha considers waving", "planned", "raha")]
-    [InlineData("Raha considers waving", "intended", "unknown")]
+    [InlineData("invented evidence", "intended", "maya")]
+    [InlineData("Maya considers waving", "planned", "maya")]
+    [InlineData("Maya considers waving", "intended", "unknown")]
     public async Task Invalid_events_are_sent_back_to_model_and_never_silently_dropped_or_asserted_as_completed(string evidence, string mode, string participant)
     {
         var handler = new InvalidEventHandler(evidence, mode, participant);
@@ -461,7 +461,7 @@ public sealed class OllamaScenePromptInterpreterTests
         factory.Setup(f => f.CreateClient(OllamaScenePromptInterpreter.ClientName)).Returns(new HttpClient(handler));
         var workspace = new SceneWorkspace("scene", "Scene", DateTimeOffset.UtcNow, Array.Empty<SceneEntity>(), Array.Empty<SceneFact>());
         await Assert.ThrowsAnyAsync<ArgumentException>(() => new OllamaScenePromptInterpreter(factory.Object)
-            .InterpretAsync(workspace, "Raha considers waving", "test", default));
+            .InterpretAsync(workspace, "Maya considers waving", "test", default));
         Assert.Equal(3, handler.Calls);
         Assert.Empty(workspace.History);
     }
@@ -472,9 +472,9 @@ public sealed class OllamaScenePromptInterpreterTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
-            var result = new ScenePromptExtraction(new[] { new ScenePromptEntity("raha", "Raha", "Character") },
+            var result = new ScenePromptExtraction(new[] { new ScenePromptEntity("maya", "Maya", "Character") },
                 Array.Empty<ScenePromptChange>(), Array.Empty<string>(), new[] {
-                    new ScenePromptEvent("Raha considers waving", new[] { participant }, evidence, mode) });
+                    new ScenePromptEvent("Maya considers waving", new[] { participant }, evidence, mode) });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new {
                 content = JsonSerializer.Serialize(result, new JsonSerializerOptions(JsonSerializerDefaults.Web)) } }) });
         }
@@ -547,14 +547,14 @@ public sealed class OllamaScenePromptInterpreterTests
         var factory = new Moq.Mock<IHttpClientFactory>();
         factory.Setup(f => f.CreateClient(OllamaScenePromptInterpreter.ClientName)).Returns(new HttpClient(handler));
         var workspace = new SceneWorkspace("scene", "Scene", DateTimeOffset.UtcNow, Array.Empty<SceneEntity>(), Array.Empty<SceneFact>());
-        const string prompt = "Raha and Ryan are trapped in slime, holding their swords and facing the Earth Monster.";
+        const string prompt = "Maya and Leo are trapped in slime, holding their swords and facing the Earth Monster.";
 
         var extraction = await new OllamaScenePromptInterpreter(factory.Object).InterpretAsync(workspace, prompt, "local-model", default);
 
         Assert.Equal(3, handler.Calls);
         Assert.DoesNotContain(extraction.Changes, c => c.Property == "action");
-        Assert.Contains(extraction.Changes, c => c.Subject == "raha" && c.Property == "facing" && c.Target == "monster");
-        Assert.Contains(extraction.Events!, e => e.Participants.Contains("raha") && e.Participants.Contains("monster"));
+        Assert.Contains(extraction.Changes, c => c.Subject == "maya" && c.Property == "facing" && c.Target == "monster");
+        Assert.Contains(extraction.Events!, e => e.Participants.Contains("maya") && e.Participants.Contains("monster"));
         Assert.Equal(2, extraction.Entities.Count(e => e.Name.Contains("sword", StringComparison.OrdinalIgnoreCase)));
         var proposed = ScenePromptReducer.Apply(workspace, new("preview", ScenePromptReducer.Revision(workspace), prompt, "", "local-model", extraction));
         Assert.Contains(proposed.History, f => f.Property == "facing" && f.RelatedEntityId == proposed.Entities.Single(e => e.Name == "Earth Monster").Id);
@@ -568,23 +568,23 @@ public sealed class OllamaScenePromptInterpreterTests
         {
             Calls++;
             var extraction = new ScenePromptExtraction(new[] {
-                new ScenePromptEntity("raha", "Raha", "Character"),
-                new ScenePromptEntity("ryan", "Ryan", "Character"),
+                new ScenePromptEntity("maya", "Maya", "Character"),
+                new ScenePromptEntity("leo", "Leo", "Character"),
                 new ScenePromptEntity("slime", "Slime", "Object"),
                 new ScenePromptEntity("monster", "Earth Monster", "Character"),
                 new ScenePromptEntity("sword", "Glowing sword", "Object") }, new[] {
-                    new ScenePromptChange("raha", "stuck_in", "", "slime", false, "trapped in slime"),
-                    new ScenePromptChange("ryan", "stuck_in", "", "slime", false, "trapped in slime"),
-                    new ScenePromptChange("raha", "holding", "", "sword", false, "holding their swords"),
-                    new ScenePromptChange("ryan", "holding", "", "sword", false, "holding their swords"),
-                    new ScenePromptChange("raha", Calls == 1 ? "action" : "facing", "", "Earth Monster", false, "facing the Earth Monster") },
+                    new ScenePromptChange("maya", "stuck_in", "", "slime", false, "trapped in slime"),
+                    new ScenePromptChange("leo", "stuck_in", "", "slime", false, "trapped in slime"),
+                    new ScenePromptChange("maya", "holding", "", "sword", false, "holding their swords"),
+                    new ScenePromptChange("leo", "holding", "", "sword", false, "holding their swords"),
+                    new ScenePromptChange("maya", Calls == 1 ? "action" : "facing", "", "Earth Monster", false, "facing the Earth Monster") },
                 Array.Empty<string>(), new[] {
-                    new ScenePromptEvent("Raha faces the Earth Monster", new[] { "Raha", "Earth Monster" }, "facing the Earth Monster", "ongoing") });
+                    new ScenePromptEvent("Maya faces the Earth Monster", new[] { "Maya", "Earth Monster" }, "facing the Earth Monster", "ongoing") });
             if (Calls > 1)
                 extraction = extraction with {
-                    Entities = extraction.Entities.Append(new ScenePromptEntity("ryan_sword", "Ryan's sword", "Object")).ToArray(),
-                    Changes = extraction.Changes.Select(c => c.Subject == "ryan" && c.Property == "holding"
-                        ? c with { Target = "ryan_sword" } : c).ToArray()
+                    Entities = extraction.Entities.Append(new ScenePromptEntity("leo_sword", "Leo's sword", "Object")).ToArray(),
+                    Changes = extraction.Changes.Select(c => c.Subject == "leo" && c.Property == "holding"
+                        ? c with { Target = "leo_sword" } : c).ToArray()
                 };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new {
                 content = JsonSerializer.Serialize(extraction, new JsonSerializerOptions(JsonSerializerDefaults.Web)) } }) });

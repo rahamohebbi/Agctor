@@ -14,12 +14,12 @@ namespace AgctorSDK.Core.ProjectMemory.Tools;
 /// <summary>
 /// When ingest references an unknown <c>entityKey</c>, creates <c>people/&lt;slug&gt;/</c> with
 /// <c>entity.yaml</c> plus all required/optional markdown docs from the project type schema so
-/// <see cref="Processing.DocumentProjectionService"/> can apply routed intents (e.g. "Melody is 47").
+/// <see cref="Processing.DocumentProjectionService"/> can apply routed intents (e.g. "Nora is 47").
 /// </summary>
 public static class EntityFolderBootstrapper
 {
     /// <summary>
-    /// Folder-safe slug: prefers the last path segment so <c>match/people/melody/</c> → <c>melody</c>,
+    /// Folder-safe slug: prefers the last path segment so <c>match/people/nora/</c> → <c>nora</c>,
     /// then keeps letters/digits only (lower). Aligns with <see cref="ProjectMemoryPipelineRunner"/> lookup.
     /// </summary>
     public static string SlugFolderSegment(string? rawEntityKey)
@@ -30,7 +30,7 @@ public static class EntityFolderBootstrapper
         if (normalized.Length == 0)
             return "";
         var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        // Paths from extractors often look like match/people/melody/ — entity folder is the leaf.
+        // Paths from extractors often look like match/people/nora/ — entity folder is the leaf.
         var core = segments.Length > 0 ? segments[^1] : normalized;
         return AlphanumericSlug(core);
     }

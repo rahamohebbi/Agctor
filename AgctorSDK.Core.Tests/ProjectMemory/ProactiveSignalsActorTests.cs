@@ -17,9 +17,9 @@ public sealed class ProactiveSignalsActorTests
     public async Task ReceiveAsync_Returns_Scan_Results()
     {
         var root = Path.Combine(Path.GetTempPath(), "agctor-proactive-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(root, "scenarios", "s1", "people", "ryan"));
+        Directory.CreateDirectory(Path.Combine(root, "scenarios", "s1", "people", "leo"));
         File.WriteAllText(
-            Path.Combine(root, "scenarios", "s1", "people", "ryan", "profile.md"),
+            Path.Combine(root, "scenarios", "s1", "people", "leo", "profile.md"),
             "- birthday: 2010-05-20\n");
 
         var actor = new ProactiveSignalsActor("signals");
@@ -40,9 +40,9 @@ public sealed class ProactiveSignalsActorTests
     public async Task Facade_Routes_Through_Runtime()
     {
         var root = Path.Combine(Path.GetTempPath(), "agctor-proactive-facade-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(root, "scenarios", "s1", "people", "ryan"));
+        Directory.CreateDirectory(Path.Combine(root, "scenarios", "s1", "people", "leo"));
         File.WriteAllText(
-            Path.Combine(root, "scenarios", "s1", "people", "ryan", "profile.md"),
+            Path.Combine(root, "scenarios", "s1", "people", "leo", "profile.md"),
             "- birthday: 2010-05-20\n");
 
         using var runtime = new InMemoryActorRuntime();

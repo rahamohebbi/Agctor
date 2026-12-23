@@ -9,8 +9,8 @@ public sealed class EntityFolderBootstrapperTests
     [TestMethod]
     public void SlugFolderSegment_StripsNonAlphanumeric_AndLowercases()
     {
-        Assert.AreEqual("melody", EntityFolderBootstrapper.SlugFolderSegment("Melody"));
-        Assert.AreEqual("melody", EntityFolderBootstrapper.SlugFolderSegment("match/people/Melody/"));
+        Assert.AreEqual("nora", EntityFolderBootstrapper.SlugFolderSegment("Nora"));
+        Assert.AreEqual("nora", EntityFolderBootstrapper.SlugFolderSegment("match/people/Nora/"));
         Assert.AreEqual("", EntityFolderBootstrapper.SlugFolderSegment("///"));
     }
 }

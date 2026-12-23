@@ -12,18 +12,18 @@ public sealed class VisualSceneSummaryTests
     {
         VisualSceneSummary.IsPhotoRelatedQuestion("what am I doing in this photo?").Should().BeTrue();
         VisualSceneSummary.IsPhotoRelatedQuestion("what else am I doing in the last photo?").Should().BeTrue();
-        VisualSceneSummary.IsPhotoRelatedQuestion("tell me about Raha").Should().BeFalse();
+        VisualSceneSummary.IsPhotoRelatedQuestion("tell me about Maya").Should().BeFalse();
     }
 
     [Fact]
     public void TryParseFromExtractJson_reads_sceneSummary_field()
     {
         var json = """
-                   {"sceneSummary":"Raha kayaking with a dog wearing sunglasses","memoryIntents":[]}
+                   {"sceneSummary":"Maya kayaking with a dog wearing sunglasses","memoryIntents":[]}
                    """;
         VisualSceneSummary.TryParseFromExtractJson(json)
             .Should()
-            .Be("Raha kayaking with a dog wearing sunglasses");
+            .Be("Maya kayaking with a dog wearing sunglasses");
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class VisualSceneSummaryTests
                 new PersonVisualContextAsset
                 {
                     AssetId = "a1",
-                    SceneSummary = "Raha paddling a kayak on the lake with sunglasses"
+                    SceneSummary = "Maya paddling a kayak on the lake with sunglasses"
                 }
             });
         VisualSceneSummary.HasSufficientSceneContext(result).Should().BeTrue();
@@ -59,7 +59,7 @@ public sealed class VisualSceneSummaryTests
     {
         var result = new PersonVisualContextResult(
             "appendix",
-            new[] { new PersonVisualContextAsset { AssetId = "a1", Caption = "this is Raha" } });
+            new[] { new PersonVisualContextAsset { AssetId = "a1", Caption = "this is Maya" } });
 
         VisualSceneSummary.ShouldUsePersonQueryVision(
                 "person-query",
@@ -80,7 +80,7 @@ public sealed class VisualSceneSummaryTests
                 new PersonVisualContextAsset
                 {
                     AssetId = "a1",
-                    SceneSummary = "Raha kayaking with a dog on calm water"
+                    SceneSummary = "Maya kayaking with a dog on calm water"
                 }
             });
 

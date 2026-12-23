@@ -50,7 +50,7 @@ public class GraphitiProviderAdapterTests
             return JsonResponse("""
                 {
                   "facts":[
-                    {"uuid":"f1","name":"plays_sport","fact":"Ryan plays soccer.","created_at":"2026-01-01T00:00:00Z"}
+                    {"uuid":"f1","name":"plays_sport","fact":"Leo plays soccer.","created_at":"2026-01-01T00:00:00Z"}
                   ]
                 }
                 """);
@@ -58,7 +58,7 @@ public class GraphitiProviderAdapterTests
 
         var adapter = CreateAdapter(handler, "http://127.0.0.1:8001");
         var result = await adapter.QueryAsync(new RagQueryRequest(
-            "Who is Ryan?",
+            "Who is Leo?",
             CollectionId: "person_1",
             Mode: RagQueryMode.Graph));
 
@@ -88,7 +88,7 @@ public class GraphitiProviderAdapterTests
 
         var adapter = CreateAdapter(handler, "http://127.0.0.1:8001");
         var result = await adapter.IngestAsync(new RagIngestRequest(
-            "scenarios/person_1/people/ryan/profile.md",
+            "scenarios/person_1/people/leo/profile.md",
             Content: "Hello world",
             CollectionId: "person_1"));
 
@@ -96,7 +96,7 @@ public class GraphitiProviderAdapterTests
         captured!.RequestUri!.AbsolutePath.Should().Be("/messages");
         body.Should().Contain("group_id");
         body.Should().Contain("person_1");
-        body.Should().Contain("scenarios__person_1__people__ryan__profile.md");
+        body.Should().Contain("scenarios__person_1__people__leo__profile.md");
         body.Should().Contain("Hello world");
     }
 

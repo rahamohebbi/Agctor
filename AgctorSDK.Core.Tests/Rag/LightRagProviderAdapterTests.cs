@@ -48,7 +48,7 @@ public class LightRagProviderAdapterTests
                   "status":"success",
                   "data":{
                     "chunks":[
-                      {"content":"Ryan plays soccer.","file_path":"people/ryan/profile.md","reference_id":"1"}
+                      {"content":"Leo plays soccer.","file_path":"people/leo/profile.md","reference_id":"1"}
                     ]
                   }
                 }
@@ -56,9 +56,9 @@ public class LightRagProviderAdapterTests
         });
 
         var adapter = CreateAdapter(handler, "http://127.0.0.1:9621");
-        var result = await adapter.QueryAsync(new RagQueryRequest("Who is Ryan?", null, Mode: RagQueryMode.Hybrid));
+        var result = await adapter.QueryAsync(new RagQueryRequest("Who is Leo?", null, Mode: RagQueryMode.Hybrid));
         result.Chunks.Should().ContainSingle(c => c.Text.Contains("soccer"));
-        result.Chunks[0].SourcePath.Should().Contain("ryan");
+        result.Chunks[0].SourcePath.Should().Contain("leo");
     }
 
     [Fact]
@@ -68,13 +68,13 @@ public class LightRagProviderAdapterTests
         var handler = new StubHttpHandler((req, body) =>
         {
             captured = req;
-            body.Should().Contain("scenarios__person_1__people__ryan__profile.md");
+            body.Should().Contain("scenarios__person_1__people__leo__profile.md");
             return JsonResponse("""{"status":"success","document_id":"doc-1"}""");
         });
 
         var adapter = CreateAdapter(handler, "http://127.0.0.1:9621");
         var result = await adapter.IngestAsync(new RagIngestRequest(
-            "scenarios/person_1/people/ryan/profile.md",
+            "scenarios/person_1/people/leo/profile.md",
             Content: "Hello world"));
         result.Success.Should().BeTrue();
         captured!.RequestUri!.AbsolutePath.Should().Be("/documents/text");
@@ -94,7 +94,7 @@ public class LightRagProviderAdapterTests
 
         var adapter = CreateAdapter(handler, "http://127.0.0.1:9621");
         var result = await adapter.IngestAsync(new RagIngestRequest(
-            "scenarios/person_1/people/ryan/profile.md",
+            "scenarios/person_1/people/leo/profile.md",
             Content: "Hello world"));
         result.Success.Should().BeTrue();
         result.Message.Should().Contain("duplicate skipped");

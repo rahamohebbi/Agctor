@@ -14,14 +14,14 @@ public sealed class SqliteSessionStoreFocusIntegrationTests
             var project = await store.CreateProjectAsync(
                 name: "Mom",
                 scenarioId: "people",
-                focusEntityKey: "raha",
-                focusDisplayName: "Raha Mohebbi");
+                focusEntityKey: "maya",
+                focusDisplayName: "Maya Chen");
 
-            project.FocusEntityKey.Should().Be("raha");
-            project.FocusDisplayName.Should().Be("Raha Mohebbi");
+            project.FocusEntityKey.Should().Be("maya");
+            project.FocusDisplayName.Should().Be("Maya Chen");
 
             var loaded = await store.GetProjectAsync(project.ProjectId);
-            loaded!.FocusEntityKey.Should().Be("raha");
+            loaded!.FocusEntityKey.Should().Be("maya");
         }
         finally
         {

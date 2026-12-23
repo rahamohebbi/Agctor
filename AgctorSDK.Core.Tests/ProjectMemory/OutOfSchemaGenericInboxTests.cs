@@ -50,7 +50,7 @@ public sealed class OutOfSchemaGenericInboxTests
     {
         var intent = new MemoryIntent
         {
-            EntityKey = "raha",
+            EntityKey = "maya",
             KnowledgeType = "profile_fact",
             Attribute = "unknown_attr",
             Value = "x",
@@ -78,7 +78,7 @@ public sealed class OutOfSchemaGenericInboxTests
     {
         var intent = new MemoryIntent
         {
-            EntityKey = "raha",
+            EntityKey = "maya",
             KnowledgeType = "pets",
             Attribute = "dogs",
             Value = "two",
@@ -98,7 +98,7 @@ public sealed class OutOfSchemaGenericInboxTests
     {
         var intent = new MemoryIntent
         {
-            EntityKey = "raha",
+            EntityKey = "maya",
             KnowledgeType = "pets",
             Attribute = "dogs",
             Value = "two",
@@ -122,7 +122,7 @@ public sealed class OutOfSchemaGenericInboxTests
             var store = new GenericInboxStore();
             var intent = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "pets",
                 Attribute = "dogs",
                 Value = "two",
@@ -194,8 +194,8 @@ public sealed class OutOfSchemaGenericInboxTests
                 """
                 {
                   "memoryIntents":[
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.99}
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.99}
                   ]
                 }
                 """;
@@ -352,10 +352,10 @@ public sealed class OutOfSchemaGenericInboxTests
             var store = new GenericInboxStore();
             var intent = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "profile_fact",
                 Attribute = "location",
-                Value = "California, Irvine city",
+                Value = "Harborview",
                 Confidence = 0.9
             };
             var pid = OutOfSchemaProposalFactory.ComputeProposalId(intent);
@@ -425,7 +425,7 @@ public sealed class OutOfSchemaGenericInboxTests
             var llm = new ProjectMemoryPipelineRunnerTests.QueueLlm();
             llm.Responses.Enqueue(
                 """
-                {"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.9}]}
+                {"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.9}]}
                 """);
 
             var services = new ServiceCollection();
@@ -438,7 +438,7 @@ public sealed class OutOfSchemaGenericInboxTests
             var first = await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha has two dogs.",
+                UserMessage = "Maya has two dogs.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
             Assert.IsTrue(first.Success, first.FinalText);
@@ -468,7 +468,7 @@ public sealed class OutOfSchemaGenericInboxTests
             var confirmedText = await File.ReadAllTextAsync(confirmedPath).ConfigureAwait(false);
             StringAssert.Contains(confirmedText, "dogs");
             StringAssert.Contains(confirmedText, "two dogs");
-            StringAssert.Contains(confirmedText, "raha");
+            StringAssert.Contains(confirmedText, "maya");
 
             var pendingText = await File.ReadAllTextAsync(pending).ConfigureAwait(false);
             Assert.IsFalse(pendingText.Contains("two dogs"),
@@ -495,10 +495,10 @@ public sealed class OutOfSchemaGenericInboxTests
             var store = new GenericInboxStore();
             var intent = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "profile_fact",
                 Attribute = "location",
-                Value = "California, Irvine city",
+                Value = "Harborview",
                 Confidence = 0.9
             };
             var proposal = new OutOfSchemaFactProposal
@@ -560,7 +560,7 @@ public sealed class OutOfSchemaGenericInboxTests
             var llm = new ProjectMemoryPipelineRunnerTests.QueueLlm();
             llm.Responses.Enqueue(
                 """
-                {"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"dogs","value":"two","confidence":0.9}]}
+                {"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"dogs","value":"two","confidence":0.9}]}
                 """);
 
             var services = new ServiceCollection();
@@ -572,7 +572,7 @@ public sealed class OutOfSchemaGenericInboxTests
             await runner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = temp,
-                UserMessage = "Raha also has two dogs",
+                UserMessage = "Maya also has two dogs",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
 
@@ -617,8 +617,8 @@ public sealed class OutOfSchemaGenericInboxTests
                 """
                 {
                   "memoryIntents":[
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
-                    {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.5}
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99},
+                    {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"unknown_attr","value":"x","confidence":0.5}
                   ]
                 }
                 """;
@@ -647,7 +647,7 @@ public sealed class OutOfSchemaGenericInboxTests
                         new ApprovedGenericFact
                         {
                             ProposalId = ingest.OutOfSchemaProposals[0].ProposalId,
-                            EntityKey = "raha",
+                            EntityKey = "maya",
                             KnowledgeType = "profile_fact",
                             Attribute = "unknown_attr",
                             Value = "x",

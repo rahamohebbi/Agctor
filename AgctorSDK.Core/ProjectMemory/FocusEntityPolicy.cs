@@ -30,7 +30,7 @@ public static class FocusEntityPolicy
 
     /// <summary>
     /// When a chat project has no explicit focus, match its display name to a scenario entity
-    /// (e.g. project "Raha" → entityKey <c>raha</c>).
+    /// (e.g. project "Maya" → entityKey <c>maya</c>).
     /// </summary>
     public static (string EntityKey, string DisplayName)? TryInferFromProjectName(
         string? projectName,
@@ -70,7 +70,7 @@ public static class FocusEntityPolicy
     }
 
     /// <summary>
-    /// When a message names multiple known people, pick the one mentioned earliest (e.g. "Ryan is Raha's son" → ryan).
+    /// When a message names multiple known people, pick the one mentioned earliest (e.g. "Leo is Maya's son" → leo).
     /// </summary>
     public static (string EntityKey, string DisplayName)? TryMatchPrimaryEntityInMessage(
         string? message,

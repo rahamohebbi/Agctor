@@ -48,17 +48,17 @@ public sealed class ProjectMemoryAgentDriftTests
             }),
             LlmResponse = "query-answer"
         };
-        services.SearchHits.Add(new EntitySearchHit("raha", "person", "/tmp/project/people/raha"));
-        services.Documents["people/raha/profile.md"] = "Raha profile facts";
+        services.SearchHits.Add(new EntitySearchHit("maya", "person", "/tmp/project/people/maya"));
+        services.Documents["people/maya/profile.md"] = "Maya profile facts";
 
         var agent = new PersonQueryProjectAgent("query-1", services);
-        var response = await agent.ReceiveAsync(new MessageEnvelope("Who is Raha?"));
+        var response = await agent.ReceiveAsync(new MessageEnvelope("Who is Maya?"));
 
         response.Payload.Should().Be("query-answer");
         services.LastPrompt.Should().Contain("QUERY-SENTINEL");
-        services.LastPrompt.Should().Contain("### raha");
-        services.LastPrompt.Should().Contain("Raha profile facts");
-        services.LastPrompt.Should().Contain("Question:\nWho is Raha?");
+        services.LastPrompt.Should().Contain("### maya");
+        services.LastPrompt.Should().Contain("Maya profile facts");
+        services.LastPrompt.Should().Contain("Question:\nWho is Maya?");
     }
 
     [Fact]
@@ -75,15 +75,15 @@ public sealed class ProjectMemoryAgentDriftTests
         };
         services.DiscoveredEntities.Add(new EntityRecord
         {
-            EntityKey = "raha",
+            EntityKey = "maya",
             EntityType = "person",
-            RootPath = "/tmp/project/people/raha"
+            RootPath = "/tmp/project/people/maya"
         });
         services.RoutedIntents.Add(new RoutedMemoryIntent
         {
             Original = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "profile_fact",
                 Attribute = "age",
                 Value = "45",
@@ -100,7 +100,7 @@ public sealed class ProjectMemoryAgentDriftTests
             {
                 new()
                 {
-                    EntityKey = "raha",
+                    EntityKey = "maya",
                     KnowledgeType = "profile_fact",
                     Attribute = "age",
                     Value = "45",
@@ -175,7 +175,7 @@ public sealed class ProjectMemoryAgentDriftTests
         {
             ApplyProjectionCalled = true;
             var result = new ProjectionResult();
-            result.UpdatedFiles.Add("people/raha/profile.md");
+            result.UpdatedFiles.Add("people/maya/profile.md");
             return Task.FromResult(result);
         }
     }

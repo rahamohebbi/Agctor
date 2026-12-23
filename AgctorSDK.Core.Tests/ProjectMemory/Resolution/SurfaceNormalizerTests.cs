@@ -9,13 +9,13 @@ public sealed class SurfaceNormalizerTests
     [TestMethod]
     public void Lowercases_Trims_And_Collapses_Whitespace()
     {
-        Assert.AreEqual("raha mohebbi", SurfaceNormalizer.Normalize("  Raha   Mohebbi  "));
+        Assert.AreEqual("maya chen", SurfaceNormalizer.Normalize("  Maya   Chen  "));
     }
 
     [TestMethod]
     public void Strips_Diacritics()
     {
-        Assert.AreEqual("raha", SurfaceNormalizer.Normalize("Rähä"));
+        Assert.AreEqual("maya", SurfaceNormalizer.Normalize("Mäyä"));
         Assert.AreEqual("jose", SurfaceNormalizer.Normalize("José"));
     }
 

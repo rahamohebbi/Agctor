@@ -29,7 +29,7 @@ public sealed class ResolutionEdgeStoreTests
         {
             EdgeId = edgeId,
             TargetEntityKey = target,
-            Mention = new MentionRef { SurfaceForm = "Raha", MentionId = "m1" },
+            Mention = new MentionRef { SurfaceForm = "Maya", MentionId = "m1" },
             Confidence = conf
         };
 
@@ -37,7 +37,7 @@ public sealed class ResolutionEdgeStoreTests
     public void Upsert_Creates_File_With_One_Edge()
     {
         var store = new ResolutionEdgeStore(_tmp);
-        store.Upsert(Edge("e1", "raha"));
+        store.Upsert(Edge("e1", "maya"));
 
         Assert.IsTrue(File.Exists(ResolutionPaths.IncomingPath(_tmp)));
         var doc = store.Load();
@@ -49,11 +49,11 @@ public sealed class ResolutionEdgeStoreTests
     public void Upsert_Twice_With_Same_EdgeId_Does_Not_Duplicate()
     {
         var store = new ResolutionEdgeStore(_tmp);
-        var a = Edge("e1", "raha", 0.4);
+        var a = Edge("e1", "maya", 0.4);
         a.Signals.Add(new ResolutionSignal { Kind = "aliasMatch", InputsFingerprint = "fp1", Score = 1.0, Weight = 0.25 });
         store.Upsert(a);
 
-        var b = Edge("e1", "raha", 0.6);
+        var b = Edge("e1", "maya", 0.6);
         b.Signals.Add(new ResolutionSignal { Kind = "aliasMatch", InputsFingerprint = "fp1", Score = 1.0, Weight = 0.25 });     // same fingerprint, should not duplicate
         b.Signals.Add(new ResolutionSignal { Kind = "uniqueness", InputsFingerprint = "fp2", Score = 1.0, Weight = 0.20 });     // new
         store.Upsert(b);

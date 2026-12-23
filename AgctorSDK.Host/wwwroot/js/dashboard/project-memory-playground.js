@@ -2974,7 +2974,7 @@
             onPlaceholderHint: function (hasAttachments) {
                 if (!input) return;
                 input.placeholder = hasAttachments
-                    ? 'Add a note (optional) — e.g. “this is Raha” or “leg day week 2”'
+                    ? 'Add a note (optional) — e.g. “this is Maya” or “leg day week 2”'
                     : 'Type a message… (paste or drop images)';
             },
             onError: function (msg) {

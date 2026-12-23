@@ -12,13 +12,13 @@ public sealed class ScenarioFlowOutputComposerTests
         var map = flow.Nodes!.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
         var store = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["n_query"] = "Ryan can hold a ping pong racket.",
-            ["n_curator"] = "Saved skill play ping pong for ryan."
+            ["n_query"] = "Leo can hold a ping pong racket.",
+            ["n_curator"] = "Saved skill play ping pong for leo."
         };
 
         var text = ScenarioFlowOutputComposer.Compose(flow, map, store, "n_merge", flow.OutputPolicy);
 
-        text.Should().Be("Ryan can hold a ping pong racket.");
+        text.Should().Be("Leo can hold a ping pong racket.");
     }
 
     [Fact]

@@ -34,8 +34,8 @@ public sealed class RagInspectionTests
         var adapter = new Mock<IRagProviderAdapter>();
         adapter.Setup(a => a.GetHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new RagHealthResult(RagHealthStatus.Healthy, "Ready"));
         adapter.Setup(a => a.QueryAsync(It.IsAny<RagQueryRequest>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RagQueryResult(
-            [new("Raha is Ryan's parent.", .91, "people/raha/profile.md", new Dictionary<string,string> { ["api_key"]="secret", ["entity"]="raha" })],
-            "provider-trace", """{"results":[{"text":"Raha is Ryan's parent."}],"authorization":"secret"}"""));
+            [new("Maya is Leo's parent.", .91, "people/maya/profile.md", new Dictionary<string,string> { ["api_key"]="secret", ["entity"]="maya" })],
+            "provider-trace", """{"results":[{"text":"Maya is Leo's parent."}],"authorization":"secret"}"""));
         factory.Setup(f => f.CreateProvider("Graphiti")).Returns(adapter.Object);
         var store = new MemoryStore();
         return (new RagContextService(factory.Object, store), adapter, store);
@@ -46,13 +46,13 @@ public sealed class RagInspectionTests
     {
         var (service, _, store) = Build();
         using var scope = RagInspectionScope.Begin(new("session", "turn", "trace", "query-node", "person-query", "chat override"));
-        var context = await service.InspectContextAsync("person-query", "people", "graph_rag", "who is Ryan?", null, async () =>
-            (await service.BuildAppendixAsync(new("who is Ryan?", CollectionId:"people", Mode:RagQueryMode.Graph))).Appendix + "\nAgent instructions");
+        var context = await service.InspectContextAsync("person-query", "people", "graph_rag", "who is Leo?", null, async () =>
+            (await service.BuildAppendixAsync(new("who is Leo?", CollectionId:"people", Mode:RagQueryMode.Graph))).Appendix + "\nAgent instructions");
         var record = store.Snapshots.Last();
         record.Outcome.Should().Be("success");
         record.ProviderSource.Should().Be("chat override");
         record.PreparedContext.Should().Be(context);
-        record.Results.Single().Text.Should().Contain("Ryan");
+        record.Results.Single().Text.Should().Contain("Leo");
         record.Results.Single().Metadata!["api_key"].Should().Be("[redacted]");
         record.RawResponseJson.Should().NotContain("secret").And.Contain("[redacted]");
         record.ProviderTraceId.Should().Be("provider-trace");
@@ -75,7 +75,7 @@ public sealed class RagInspectionTests
         var spec = ctx.AgentSpecs.First(a => a.Id == "person-query");
         using var scope = RagInspectionScope.Begin(new("s", "t"));
         var appendix = await PersonMemoryMarkdownContextBuilder.BuildAppendixAsync(new(loader,new EntityRegistry()), spec, root,
-            "person_1", "rag", "who is Ryan?", default, ragService:service, ragOptions:new(provider));
+            "person_1", "rag", "who is Leo?", default, ragService:service, ragOptions:new(provider));
         var record = store.Snapshots.Last();
         record.Outcome.Should().Be(outcome);
         record.MarkdownFallback.Should().BeTrue();

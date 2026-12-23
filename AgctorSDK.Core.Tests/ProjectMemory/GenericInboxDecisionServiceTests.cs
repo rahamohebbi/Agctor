@@ -26,7 +26,7 @@ public sealed class GenericInboxDecisionServiceTests
         var store = new GenericInboxStore();
         var intent = new MemoryIntent
         {
-            EntityKey = "raha",
+            EntityKey = "maya",
             KnowledgeType = "profile",
             Attribute = "note",
             Value = "likes hiking",

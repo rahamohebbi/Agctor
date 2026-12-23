@@ -7,7 +7,7 @@ using AgctorSDK.Core.ProjectMemory.Visual.Models;
 
 namespace AgctorSDK.Core.ProjectMemory.Visual;
 
-/// <summary>Heuristic subject linking from captions like "this is me Raha" (no Ollama required).</summary>
+/// <summary>Heuristic subject linking from captions like "this is me Maya" (no Ollama required).</summary>
 public static class VisualMessageIdentityHints
 {
     private static readonly Regex ThisIsMe = new(

@@ -265,7 +265,7 @@ public sealed class ProjectMemoryGenericInboxReplayRequestDto
     /// <summary>When true, includes rows that were already replayed previously.</summary>
     public bool IncludeAlreadyReplayed { get; set; }
 
-    /// <summary>Optional whitelist of entity keys (e.g. <c>raha</c>).</summary>
+    /// <summary>Optional whitelist of entity keys (e.g. <c>maya</c>).</summary>
     public IReadOnlyList<string>? OnlyEntityKeys { get; set; }
 
     /// <summary>Optional whitelist of knowledge types.</summary>

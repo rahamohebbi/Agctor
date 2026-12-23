@@ -316,7 +316,7 @@ public sealed class ProjectMemoryPipelineRunner : IProjectMemoryPipelineRunner
             var answer = await _queryService.RunAsync(querySpec!, root, entityWorkspace, request.UserMessage, request.ConversationPrefix, cancellationToken)
                 .ConfigureAwait(false);
             // PRD-018 §5.7 U4: decorate mentions in the final answer with their resolution grade so
-            // soft links read as "likely Raha (72%)" instead of the plain "Raha".
+            // soft links read as "likely Maya (72%)" instead of the plain "Maya".
             answer = await TryAnnotateWithResolutionAsync(ctx, entityWorkspace, answer, cancellationToken).ConfigureAwait(false);
             steps.Add(new ProjectMemoryPipelineStep { Name = "query", Ok = true, Detail = Truncate(answer, 600) });
             return Finish(correlationId, success, answer, steps);
@@ -414,7 +414,7 @@ public sealed class ProjectMemoryPipelineRunner : IProjectMemoryPipelineRunner
         var discovered = await _entities.DiscoverAsync(ctx, entityWorkspaceRoot, cancellationToken).ConfigureAwait(false);
         // Snapshot the raw (pre-normalization) surface forms of every family_role intent's participants
         // so when we later bootstrap folders for referenced people we preserve display name casing
-        // (e.g. "Ryan" → displayName "Ryan" rather than the slug "ryan").
+        // (e.g. "Leo" → displayName "Leo" rather than the slug "leo").
         var familyReferencedRaw = CollectFamilyReferencedEntityKeys(batch.MemoryIntents);
         var familyNotes = new List<string>();
         FamilyRoleIntentNormalizer.Apply(batch.MemoryIntents, discovered, rawExtract, familyNotes);
@@ -510,7 +510,7 @@ public sealed class ProjectMemoryPipelineRunner : IProjectMemoryPipelineRunner
         var lookup = BuildEntityLookup(discovered);
         var updated = new List<string>();
 
-        // Unknown entityKey (e.g. new "Melody") has no folder yet — discovery skips it and projection needs files on disk.
+        // Unknown entityKey (e.g. new "Nora") has no folder yet — discovery skips it and projection needs files on disk.
         var bootstrapped = false;
         foreach (var g in groups)
         {
@@ -526,7 +526,7 @@ public sealed class ProjectMemoryPipelineRunner : IProjectMemoryPipelineRunner
             }
         }
 
-        // Family edges frequently *reference* people who don't exist yet ("I have a son called Ryan").
+        // Family edges frequently *reference* people who don't exist yet ("I have a son called Leo").
         // Bootstrap those too so a mention of a person is enough to give them a first-class folder,
         // using the raw surface form (captured before FamilyRoleIntentNormalizer slugged the values)
         // as the display name hint so the new profile reads correctly.
@@ -612,7 +612,7 @@ public sealed class ProjectMemoryPipelineRunner : IProjectMemoryPipelineRunner
     /// Pulls referenced people out of <c>family_role</c> intents (both the <c>entityKey</c> side and
     /// the <c>value</c> side) so the pipeline can give them their own folder when they are mentioned
     /// for the first time. Returns (folderSlug, displayNameHint) pairs keyed by slug; the hint is the
-    /// raw surface form a user would recognize on disk ("Ryan" rather than "ryan").
+    /// raw surface form a user would recognize on disk ("Leo" rather than "leo").
     /// </summary>
     private static IReadOnlyList<(string EntityKey, string DisplayNameHint)> CollectFamilyReferencedEntityKeys(
         IReadOnlyList<MemoryIntent> intents)

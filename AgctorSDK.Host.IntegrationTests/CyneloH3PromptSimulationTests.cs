@@ -34,7 +34,7 @@ public sealed class CyneloH3PromptSimulationTests
     [Fact]
     public void Uses_saved_duration_and_discloses_continuation_and_trimming()
     {
-        var result = CyneloH3PromptSimulation.Prepare(Handoff("Raha runs."), new("revision", 1));
+        var result = CyneloH3PromptSimulation.Prepare(Handoff("Maya runs."), new("revision", 1));
         Assert.Equal(12, result.TargetSeconds); Assert.Equal(15, result.ModelSeconds);
         Assert.Contains(result.Warnings, w => w.Contains("current instructions"));
         Assert.Contains(result.Warnings, w => w.Contains("trims"));

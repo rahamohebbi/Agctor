@@ -92,7 +92,7 @@ public sealed class PersonVisualToolTests
                 ["scenarioId"] = "people",
                 ["assetId"] = "a1",
                 ["userCaption"] = "leg day",
-                ["subjects"] = "[{\"entityKey\":\"raha\",\"role\":\"primary\"}]"
+                ["subjects"] = "[{\"entityKey\":\"maya\",\"role\":\"primary\"}]"
             }
         });
         annotate.IsSuccess.Should().BeTrue();
@@ -105,8 +105,8 @@ public sealed class PersonVisualToolTests
                 ["projectRoot"] = _root,
                 ["scenarioId"] = "people",
                 ["assetId"] = "a1",
-                ["userMessage"] = "How does raha look?",
-                ["focusEntityKey"] = "raha"
+                ["userMessage"] = "How does maya look?",
+                ["focusEntityKey"] = "maya"
             }
         });
         infer.IsSuccess.Should().BeTrue();
@@ -114,7 +114,7 @@ public sealed class PersonVisualToolTests
         var saved = await catalog.LoadAsync(_root, "people", "a1", CancellationToken.None);
         saved!.Context.UserCaption.Should().Be("leg day");
         saved.Inference.Should().NotBeNull();
-        saved.Inference!.EntityKeys.Should().Contain("raha");
+        saved.Inference!.EntityKeys.Should().Contain("maya");
         saved.Inference.Source.Should().Be("vision");
     }
 
@@ -144,7 +144,7 @@ public sealed class PersonVisualToolTests
                 ["userCaption"] = "family dinner",
                 ["sensitivity"] = "do_not_infer",
                 ["subjects"] =
-                    "[{\"entityKey\":\"raha\",\"role\":\"primary\"},{\"entityKey\":\"ryan\",\"role\":\"also_in_photo\"}]"
+                    "[{\"entityKey\":\"maya\",\"role\":\"primary\"},{\"entityKey\":\"leo\",\"role\":\"also_in_photo\"}]"
             }
         });
         annotate.IsSuccess.Should().BeTrue();
@@ -153,7 +153,7 @@ public sealed class PersonVisualToolTests
         saved!.Context.UserCaption.Should().Be("family dinner");
         saved.Privacy.Sensitivity.Should().Be("do_not_infer");
         saved.Subjects.Should().HaveCount(2);
-        saved.Subjects[0].EntityKey.Should().Be("raha");
+        saved.Subjects[0].EntityKey.Should().Be("maya");
         saved.Subjects[1].Role.Should().Be("also_in_photo");
     }
 
@@ -248,7 +248,7 @@ public sealed class PersonVisualToolTests
                     Success = true,
                     ModelUsed = "stub",
                     Content =
-                        """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"observation","value":"gym progress visible","confidence":0.8}]}"""
+                        """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"observation","value":"gym progress visible","confidence":0.8}]}"""
                 });
             }
 
@@ -256,7 +256,7 @@ public sealed class PersonVisualToolTests
             {
                 Success = true,
                 ModelUsed = "stub",
-                Content = """{"entityKeys":["raha"],"confidence":0.9,"rationale":"stub","suggestedIntent":"fitness"}"""
+                Content = """{"entityKeys":["maya"],"confidence":0.9,"rationale":"stub","suggestedIntent":"fitness"}"""
             });
         }
     }
@@ -274,7 +274,7 @@ public sealed class PersonVisualToolTests
                 ScenarioId = "people",
                 State = VisualAssetStates.Uploaded,
                 UploadedAt = DateTimeOffset.UtcNow,
-                Subjects = { new VisualAssetSubject { EntityKey = "raha", Role = "primary" } },
+                Subjects = { new VisualAssetSubject { EntityKey = "maya", Role = "primary" } },
                 Storage = new VisualAssetStorageRef { Bucket = "b", Key = "k", ContentType = "image/jpeg", Bytes = 1 }
             },
             CancellationToken.None);
@@ -289,7 +289,7 @@ public sealed class PersonVisualToolTests
                 ["scenarioId"] = "people",
                 ["visualIntent"] = "fitness",
                 ["userMessage"] = "progress check",
-                ["entityKeys"] = "raha",
+                ["entityKeys"] = "maya",
                 ["maxAssets"] = 3
             }
         });
@@ -312,8 +312,8 @@ public sealed class PersonVisualToolTests
                 ScenarioId = "people",
                 State = VisualAssetStates.Ready,
                 UploadedAt = DateTimeOffset.UtcNow,
-                Subjects = { new VisualAssetSubject { EntityKey = "raha", Role = "primary" } },
-                Extraction = { SceneSummary = "Raha kayaking with a dog wearing sunglasses", Status = "completed" },
+                Subjects = { new VisualAssetSubject { EntityKey = "maya", Role = "primary" } },
+                Extraction = { SceneSummary = "Maya kayaking with a dog wearing sunglasses", Status = "completed" },
                 Storage = new VisualAssetStorageRef { Bucket = "b", Key = "k", ContentType = "image/jpeg", Bytes = 1 }
             },
             CancellationToken.None);
@@ -324,7 +324,7 @@ public sealed class PersonVisualToolTests
             "people",
             "what am I doing in this photo?",
             "general",
-            new[] { "raha" },
+            new[] { "maya" },
             maxAssets: 3,
             CancellationToken.None);
 
@@ -349,7 +349,7 @@ public sealed class PersonVisualToolTests
                 AssetId = "x1",
                 ScenarioId = "people",
                 State = VisualAssetStates.Uploaded,
-                Subjects = { new VisualAssetSubject { EntityKey = "raha", Role = "primary" } },
+                Subjects = { new VisualAssetSubject { EntityKey = "maya", Role = "primary" } },
                 Storage = new VisualAssetStorageRef { Bucket = "b", Key = "k2", ContentType = "image/jpeg", Bytes = tinyJpeg.Length }
             },
             CancellationToken.None);

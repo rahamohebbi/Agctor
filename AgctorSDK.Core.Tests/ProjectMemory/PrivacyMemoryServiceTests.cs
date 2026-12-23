@@ -21,12 +21,12 @@ public sealed class PrivacyMemoryServiceTests
     [TestMethod]
     public async Task ForgetPerson_Removes_Entity_Folder()
     {
-        var people = Path.Combine(_root, "scenarios", "s1", "people", "ryan");
+        var people = Path.Combine(_root, "scenarios", "s1", "people", "leo");
         Directory.CreateDirectory(people);
-        File.WriteAllText(Path.Combine(people, "profile.md"), "# Ryan");
+        File.WriteAllText(Path.Combine(people, "profile.md"), "# Leo");
 
         var svc = new PrivacyMemoryService();
-        var ok = await svc.ForgetPersonAsync(_root, "s1", "ryan");
+        var ok = await svc.ForgetPersonAsync(_root, "s1", "leo");
         Assert.IsTrue(ok);
         Assert.IsFalse(Directory.Exists(people));
     }

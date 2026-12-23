@@ -69,7 +69,7 @@ Feature gate: `resolution.enabled` in `.agctor/resolution.yaml` (default `false`
 
 ## Phase 3 — Cross-session reconciliation and richer signals
 
-**Objective:** Reach Raha/Ryan cross-session case and improve confidence quality.
+**Objective:** Reach Maya/Leo cross-session case and improve confidence quality.
 
 1. **Session summary emission.**
    - Hook `ProjectMemoryController` (or the session lifecycle service) to emit `SessionSummary` at session close / checkpoint. Persist to `sessions/<id>/summary.yaml`.
@@ -94,7 +94,7 @@ Feature gate: `resolution.enabled` in `.agctor/resolution.yaml` (default `false`
    - `Resolution/Bridge/IngestIntentDraftEmitter.cs` — translates `LinkStateChanged` into a `memoryIntents`-compatible delta, handed to the existing ingest runner.
    - Validation: intents are dry-run validated against the mention source file before being applied.
 3. **Honest narration hooks.**
-   - When the extractor persona claims a relationship, assistant post-process adds a “(soft-linked 72% → people/raha)” footnote pulled from the resolution store, mirroring PRD-016 §P4’s honesty constraint.
+   - When the extractor persona claims a relationship, assistant post-process adds a “(soft-linked 72% → people/maya)” footnote pulled from the resolution store, mirroring PRD-016 §P4’s honesty constraint.
 4. **Auto-promotion throttling.**
    - Promotion writes are serialized per entity to avoid rewriting the same mention site twice in one batch.
 
@@ -108,12 +108,12 @@ Feature gate: `resolution.enabled` in `.agctor/resolution.yaml` (default `false`
    - `pm.playground.resolve` in `PlaygroundTraceTimelineDetail` with Input (candidate + registry slice), Evidence (signals table), Outcome (edge state + confidence).
    - Reuse the PRD-016 Input / Outcome card layout in `TraceTimeline/Default.cshtml`.
 2. **Inline markers.**
-   - Playground transcript renders soft links as `Raha ⟶ people/raha (72%)` with a popover linking to the evidence panel.
+   - Playground transcript renders soft links as `Maya ⟶ people/maya (72%)` with a popover linking to the evidence panel.
 3. **Review tab.**
    - `Pages/Dashboard/ProjectMemory/ResolutionReview.cshtml` — list pending soft links with Confirm / Reject / Needs-more-evidence.
    - Controller endpoints `POST /api/project-memory/resolution/promote|demote|reject` that send the matching actor messages.
 4. **Person-query integration.**
-   - Query persona receives a resolved mention graph so answers reflect link grade (“likely Raha (72%)” vs “Raha”).
+   - Query persona receives a resolved mention graph so answers reflect link grade (“likely Maya (72%)” vs “Maya”).
 
 **Exit:** Acceptance criterion **6** (ambiguous no-op) visible in review tab; U1–U4 satisfied.
 

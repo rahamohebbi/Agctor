@@ -34,8 +34,8 @@ public sealed class ResolutionLifecycleIntegrationTests
     public void Setup()
     {
         _root = Path.Combine(Path.GetTempPath(), "res-lifecycle-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(_root, "people", "raha"));
-        Directory.CreateDirectory(Path.Combine(_root, "people", "ryan"));
+        Directory.CreateDirectory(Path.Combine(_root, "people", "maya"));
+        Directory.CreateDirectory(Path.Combine(_root, "people", "leo"));
     }
 
     [TestCleanup]
@@ -77,8 +77,8 @@ public sealed class ResolutionLifecycleIntegrationTests
 
         var entities = new List<EntityRecord>
         {
-            MakeEntity("raha", "Raha", "Raha Mohebbi"),
-            MakeEntity("ryan", "Ryan")
+            MakeEntity("maya", "Maya", "Maya Chen"),
+            MakeEntity("leo", "Leo")
         };
 
         var policy = new ResolutionPolicy { Enabled = true };
@@ -88,8 +88,8 @@ public sealed class ResolutionLifecycleIntegrationTests
         var metrics = new ResolutionMetrics();
         var addressing = new DefaultResolutionAddressing();
 
-        // Sidecar sink resolves "ryan" -> its folder so outgoing.yaml lands there.
-        var sink = new SidecarIntentSink(host => host == "ryan" ? Path.Combine(_root, "people", "ryan") : null);
+        // Sidecar sink resolves "leo" -> its folder so outgoing.yaml lands there.
+        var sink = new SidecarIntentSink(host => host == "leo" ? Path.Combine(_root, "people", "leo") : null);
 
         var sup = await runtime.SpawnActorAsync(addressing.SupervisorIdFor("p1"),
             (id) => new ResolutionSupervisorActor(id, "p1", _root, runtime, policy, DefaultProducers(), addressing, sink, metrics));
@@ -97,10 +97,10 @@ public sealed class ResolutionLifecycleIntegrationTests
 
         var mention = new MentionRef
         {
-            MentionId = "scenario:s1:ryan#relationships.family[0]",
+            MentionId = "scenario:s1:leo#relationships.family[0]",
             Scope = ResolutionScope.Scenario("s1"),
-            SurfaceForm = "Raha",
-            WithinEntityKey = "ryan",
+            SurfaceForm = "Maya",
+            WithinEntityKey = "leo",
             SessionId = "sess-B"
         };
 
@@ -112,13 +112,13 @@ public sealed class ResolutionLifecycleIntegrationTests
             Mentions = new List<MentionRef> { mention }
         }, senderId: "test");
 
-        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "raha")), TimeSpan.FromSeconds(3));
+        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "maya")), TimeSpan.FromSeconds(3));
 
-        var raha = new ResolutionEdgeStore(Path.Combine(_root, "people", "raha")).Load();
-        Assert.AreEqual(1, raha.Edges.Count);
-        Assert.AreEqual(ResolutionEdgeState.Soft, raha.Edges[0].State);
+        var maya = new ResolutionEdgeStore(Path.Combine(_root, "people", "maya")).Load();
+        Assert.AreEqual(1, maya.Edges.Count);
+        Assert.AreEqual(ResolutionEdgeState.Soft, maya.Edges[0].State);
 
-        var outgoing = Path.Combine(_root, "people", "ryan", ResolutionPaths.ResolutionFolder, "outgoing.yaml");
+        var outgoing = Path.Combine(_root, "people", "leo", ResolutionPaths.ResolutionFolder, "outgoing.yaml");
         await WaitForAsync(outgoing, TimeSpan.FromSeconds(3));
         Assert.IsTrue(File.Exists(outgoing), "sidecar intent sink should have written outgoing.yaml");
 
@@ -136,7 +136,7 @@ public sealed class ResolutionLifecycleIntegrationTests
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>());
 
-        var entities = new List<EntityRecord> { MakeEntity("raha", "Raha") };
+        var entities = new List<EntityRecord> { MakeEntity("maya", "Maya") };
         var policy = new ResolutionPolicy { Enabled = true };
         policy.Reconciler.CoalesceWindowMs = 10_000;   // long window so both messages fall inside it
         var metrics = new ResolutionMetrics();
@@ -148,7 +148,7 @@ public sealed class ResolutionLifecycleIntegrationTests
 
         var mention = new MentionRef
         {
-            MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan"
+            MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo"
         };
 
         for (int i = 0; i < 3; i++)
@@ -169,7 +169,7 @@ public sealed class ResolutionLifecycleIntegrationTests
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>());
 
-        var entities = new List<EntityRecord> { MakeEntity("raha", "Raha") };
+        var entities = new List<EntityRecord> { MakeEntity("maya", "Maya") };
         var policy = new ResolutionPolicy { Enabled = true };
         var addressing = new DefaultResolutionAddressing();
 
@@ -180,9 +180,9 @@ public sealed class ResolutionLifecycleIntegrationTests
 
         await runtime.SendMessageAsync(addressing.ReconcilerIdFor("p1"), new MentionObserved
         {
-            Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan" }
+            Mention = new MentionRef { MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo" }
         }, senderId: "t");
-        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "raha")), TimeSpan.FromSeconds(3));
+        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "maya")), TimeSpan.FromSeconds(3));
         await sup1.ShutdownAllAsync();
 
         // Second "run" (same disk, fresh actors) should still see the edge persisted.
@@ -204,7 +204,7 @@ public sealed class ResolutionLifecycleIntegrationTests
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>());
 
-        var entities = new List<EntityRecord> { MakeEntity("raha", "Raha") };
+        var entities = new List<EntityRecord> { MakeEntity("maya", "Maya") };
         var policy = new ResolutionPolicy { Enabled = true };
         var addressing = new DefaultResolutionAddressing();
 
@@ -212,22 +212,22 @@ public sealed class ResolutionLifecycleIntegrationTests
             (id) => new ResolutionSupervisorActor(id, "p1", _root, runtime, policy, DefaultProducers(), addressing));
         await sup.SpawnAllAsync(entities);
 
-        var mention = new MentionRef { MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan" };
+        var mention = new MentionRef { MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo" };
         await runtime.SendMessageAsync(addressing.ReconcilerIdFor("p1"), new MentionObserved { Mention = mention }, senderId: "t");
-        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "raha")), TimeSpan.FromSeconds(3));
+        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "maya")), TimeSpan.FromSeconds(3));
 
         var service = new ResolutionReviewService(runtime, addressing, "p1");
-        var edgeId = ResolutionEdge.MakeEdgeId(mention, "raha");
-        await service.PromoteAsync("raha", edgeId, "user:test", "looks good");
+        var edgeId = ResolutionEdge.MakeEdgeId(mention, "maya");
+        await service.PromoteAsync("maya", edgeId, "user:test", "looks good");
 
         // Give the resolution actor time to process the promotion.
         for (int i = 0; i < 40; i++)
         {
-            var doc = new ResolutionEdgeStore(Path.Combine(_root, "people", "raha")).Load();
+            var doc = new ResolutionEdgeStore(Path.Combine(_root, "people", "maya")).Load();
             if (doc.Edges.Count > 0 && doc.Edges[0].State == ResolutionEdgeState.Hard) break;
             await Task.Delay(50);
         }
-        var final = new ResolutionEdgeStore(Path.Combine(_root, "people", "raha")).Load();
+        var final = new ResolutionEdgeStore(Path.Combine(_root, "people", "maya")).Load();
         Assert.AreEqual(ResolutionEdgeState.Hard, final.Edges[0].State);
 
         await sup.ShutdownAllAsync();

@@ -14,7 +14,7 @@ namespace AgctorSDK.Core.Tests.ProjectMemory;
 
 /// <summary>
 /// PRD-019 Option B: replay <c>confirmed.yaml</c> through current routing rules so previously
-/// out-of-schema facts land on entity files (e.g. <c>raha/profile.md</c>) once a matching rule exists.
+/// out-of-schema facts land on entity files (e.g. <c>maya/profile.md</c>) once a matching rule exists.
 /// </summary>
 [TestClass]
 public sealed class GenericInboxReplayTests
@@ -61,12 +61,12 @@ public sealed class GenericInboxReplayTests
             var inboxDir = Path.Combine(temp, ".agctor", "runtime", "generic-inbox");
             if (Directory.Exists(inboxDir)) Directory.Delete(inboxDir, recursive: true);
 
-            // Bootstrap raha's folder under person_1 so projection has a target file.
+            // Bootstrap maya's folder under person_1 so projection has a target file.
             // profile.md must contain the schema's "Basic Info" section header so DocumentProjectionService can replace.
-            var personRoot = Path.Combine(temp, "scenarios", "person_1", "people", "raha");
+            var personRoot = Path.Combine(temp, "scenarios", "person_1", "people", "maya");
             Directory.CreateDirectory(personRoot);
             File.WriteAllText(Path.Combine(personRoot, "entity.yaml"),
-                "entityKey: raha\nentityType: person\nmetadata:\n  displayName: Raha\n");
+                "entityKey: maya\nentityType: person\nmetadata:\n  displayName: Maya\n");
             File.WriteAllText(Path.Combine(personRoot, "profile.md"),
                 "# Profile\n\n## Basic Info\n\n## Physical Attributes\n\n## Roles\n\n## Notes\n");
 
@@ -80,10 +80,10 @@ public sealed class GenericInboxReplayTests
             // Append a routable confirmed row directly: profile_fact/education already routes to profile/Basic Info.
             var intent = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "profile_fact",
                 Attribute = "education",
-                Value = "Computer Science degree from the University of Salford in the UK",
+                Value = "Computer Science degree from the Northbridge University",
                 Confidence = 1.0
             };
             var pid = OutOfSchemaProposalFactory.ComputeProposalId(intent);
@@ -157,7 +157,7 @@ public sealed class GenericInboxReplayTests
 
             var intent = new MemoryIntent
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 // No rule for `unknown_kt` exists in the sample project schema.
                 KnowledgeType = "unknown_kt",
                 Attribute = "anything",
@@ -228,8 +228,8 @@ public sealed class GenericInboxReplayTests
             var replay = sp.GetRequiredService<IGenericInboxReplayService>();
 
             // Two confirmed rows under different scenarios; only person_1 should be replayed.
-            var intentA = new MemoryIntent { EntityKey = "raha", KnowledgeType = "profile_fact", Attribute = "education", Value = "A", Confidence = 1.0 };
-            var intentB = new MemoryIntent { EntityKey = "raha", KnowledgeType = "profile_fact", Attribute = "education", Value = "B", Confidence = 1.0 };
+            var intentA = new MemoryIntent { EntityKey = "maya", KnowledgeType = "profile_fact", Attribute = "education", Value = "A", Confidence = 1.0 };
+            var intentB = new MemoryIntent { EntityKey = "maya", KnowledgeType = "profile_fact", Attribute = "education", Value = "B", Confidence = 1.0 };
 
             await SeedConfirmedAsync(store, temp, "person_1", intentA).ConfigureAwait(false);
             await SeedConfirmedAsync(store, temp, "person_2", intentB).ConfigureAwait(false);

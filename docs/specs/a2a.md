@@ -73,7 +73,7 @@ Not in v1: `TASK_STATE_INPUT_REQUIRED` and `TASK_STATE_AUTH_REQUIRED` flows, pus
 
 ## Decisions
 
-Raha confirmed these. They are closed.
+The maintainer confirmed these. They are closed.
 
 1. `Agctor.A2A` targets `net10.0` only.
 2. The skill metadata key is `agctorSkillId`.

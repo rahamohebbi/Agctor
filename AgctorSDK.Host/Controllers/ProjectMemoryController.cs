@@ -1769,7 +1769,7 @@ public sealed class ProjectMemoryController : ControllerBase
                 JsonSse);
 
             // Seed conversation focus from the project only when the scenario has no persisted focus yet.
-            // Overwriting every turn prevented chat-driven shifts (e.g. talking about Ryan while project is Raha).
+            // Overwriting every turn prevented chat-driven shifts (e.g. talking about Leo while project is Maya).
             try
             {
                 ConversationFocus? existingFocus = null;
@@ -1795,7 +1795,7 @@ public sealed class ProjectMemoryController : ControllerBase
             // PRD-019 Option B + F: resolve pronouns once before the flow graph executes so the rewritten
             // text reaches every persona via ChatInput → person-extractor. Without this, the playground
             // bypasses ProjectMemoryPipelineRunner and follow-ups like "He likes basketball" extract under
-            // the wrong entity (e.g. person_1 instead of raha).
+            // the wrong entity (e.g. person_1 instead of maya).
             CoreferencePreprocessResult? corefForFlow = null;
             try
             {

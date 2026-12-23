@@ -14,16 +14,16 @@ public sealed class FocusSubjectResolverTests
         var resolver = new HeuristicFocusSubjectResolver();
         var result = await resolver.ResolveAsync(new FocusSubjectRequest
         {
-            UserMessage = "Ryan is Raha's son. Ryan's imagination is amazing.",
-            CurrentFocusEntityKey = "raha",
+            UserMessage = "Leo is Maya's son. Leo's imagination is amazing.",
+            CurrentFocusEntityKey = "maya",
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha Mohebbi" },
-                new KnownEntity { EntityKey = "ryan", DisplayName = "Ryan" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya Chen" },
+                new KnownEntity { EntityKey = "leo", DisplayName = "Leo" }
             }
         }).ConfigureAwait(false);
 
-        Assert.AreEqual("ryan", result.EntityKey);
+        Assert.AreEqual("leo", result.EntityKey);
         Assert.IsTrue(result.ChangedFromCurrent);
     }
 
@@ -33,35 +33,35 @@ public sealed class FocusSubjectResolverTests
         var resolver = new HeuristicFocusSubjectResolver();
         var result = await resolver.ResolveAsync(new FocusSubjectRequest
         {
-            UserMessage = "Raha lives in Tehran now",
+            UserMessage = "Maya lives in Riverton now",
             CurrentFocusEntityKey = "person1",
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya" }
             }
         }).ConfigureAwait(false);
 
-        Assert.AreEqual("raha", result.EntityKey);
+        Assert.AreEqual("maya", result.EntityKey);
         Assert.IsTrue(result.ChangedFromCurrent);
     }
 
     [TestMethod]
-    public async Task LlmFocus_PicksRyan_WhenMessageIsMainlyAboutRyan()
+    public async Task LlmFocus_PicksLeo_WhenMessageIsMainlyAboutLeo()
     {
-        var llm = new ScriptedFocusLlm("{\"activeSubject\":\"ryan\",\"reason\":\"grammatical subject\"}");
+        var llm = new ScriptedFocusLlm("{\"activeSubject\":\"leo\",\"reason\":\"grammatical subject\"}");
         var resolver = new FocusSubjectResolver(llm);
         var result = await resolver.ResolveAsync(new FocusSubjectRequest
         {
-            UserMessage = "Ryan is Raha's son. Ryan's imagination is amazing.",
-            CurrentFocusEntityKey = "raha",
+            UserMessage = "Leo is Maya's son. Leo's imagination is amazing.",
+            CurrentFocusEntityKey = "maya",
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha Mohebbi" },
-                new KnownEntity { EntityKey = "ryan", DisplayName = "Ryan" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya Chen" },
+                new KnownEntity { EntityKey = "leo", DisplayName = "Leo" }
             }
         }).ConfigureAwait(false);
 
-        Assert.AreEqual("ryan", result.EntityKey);
+        Assert.AreEqual("leo", result.EntityKey);
         Assert.AreEqual(1, llm.CallCount);
     }
 
@@ -72,16 +72,16 @@ public sealed class FocusSubjectResolverTests
         var resolver = new FocusSubjectResolver(llm);
         var result = await resolver.ResolveAsync(new FocusSubjectRequest
         {
-            UserMessage = "Tell me about Ryan",
-            CurrentFocusEntityKey = "raha",
+            UserMessage = "Tell me about Leo",
+            CurrentFocusEntityKey = "maya",
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha" },
-                new KnownEntity { EntityKey = "ryan", DisplayName = "Ryan" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya" },
+                new KnownEntity { EntityKey = "leo", DisplayName = "Leo" }
             }
         }).ConfigureAwait(false);
 
-        Assert.AreEqual("raha", result.EntityKey);
+        Assert.AreEqual("maya", result.EntityKey);
     }
 
     private sealed class ScriptedFocusLlm : AgctorSDK.Core.ProjectMemory.Orchestration.IProjectMemoryLlmClient

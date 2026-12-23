@@ -87,7 +87,7 @@ public sealed class FocusSubjectResolver : IFocusSubjectResolver
         sb.AppendLine("- activeSubject MUST be one of the allowed slugs below (never invent a new slug).");
         sb.AppendLine("- When several people are named, choose who the message is mainly about (grammatical subject),");
         sb.AppendLine("  not someone mentioned in passing or in a possessive phrase.");
-        sb.AppendLine("- Example: \"Ryan is Raha's son\" → activeSubject is ryan, not raha.");
+        sb.AppendLine("- Example: \"Leo is Maya's son\" → activeSubject is leo, not maya.");
         sb.AppendLine("- If the message is only about the current focus person, return that slug.");
         sb.AppendLine();
         sb.AppendLine("Allowed slugs:");

@@ -33,13 +33,13 @@ public class CogneeProviderAdapterTests
             body.Should().Contain("\"name\":\"recall\"");
             body.Should().Contain("GRAPH_COMPLETION");
             return SseJson("""
-                {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Ryan is 12."}]}}
+                {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Leo is 12."}]}}
                 """);
         });
 
         var adapter = CreateAdapter(handler);
-        var result = await adapter.QueryAsync(new RagQueryRequest("Ryan age?", "people", Mode: RagQueryMode.Graph));
-        result.Chunks.Should().ContainSingle(c => c.Text.Contains("Ryan"));
+        var result = await adapter.QueryAsync(new RagQueryRequest("Leo age?", "people", Mode: RagQueryMode.Graph));
+        result.Chunks.Should().ContainSingle(c => c.Text.Contains("Leo"));
     }
 
     [Fact]

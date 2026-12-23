@@ -66,8 +66,8 @@ public sealed class ResolutionAnnotator
         !string.IsNullOrWhiteSpace(surface) && _bySurface.TryGetValue(surface, out var g) ? g : null;
 
     /// <summary>
-    /// Inline-markup helper: `Raha` becomes `Raha (soft-linked 72% → people/raha)` for soft edges
-    /// and `Raha (→ people/raha)` for hard edges. Leaves unknown surfaces untouched.
+    /// Inline-markup helper: `Maya` becomes `Maya (soft-linked 72% → people/maya)` for soft edges
+    /// and `Maya (→ people/maya)` for hard edges. Leaves unknown surfaces untouched.
     /// </summary>
     public string AnnotateInline(string text)
     {

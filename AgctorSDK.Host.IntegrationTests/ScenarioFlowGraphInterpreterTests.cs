@@ -125,7 +125,7 @@ public sealed class ScenarioFlowGraphInterpreterTests
         var chosen = new List<string>();
         var r = await interpreter.ExecuteAsync(
             flow,
-            "Who is Raha?",
+            "Who is Maya?",
             async (personaId, prompt, _, _) =>
             {
                 chosen.Add(personaId);
@@ -301,7 +301,7 @@ public sealed class ScenarioFlowGraphInterpreterTests
         var interpreter = new ScenarioFlowGraphInterpreter();
         await interpreter.ExecuteAsync(
             flow,
-            "Ryan can draw with chalk. Can Ryan draw outside?",
+            "Leo can draw with chalk. Can Leo draw outside?",
             async (personaId, _, _, _) =>
             {
                 order.Add(personaId);

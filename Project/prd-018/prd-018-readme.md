@@ -13,7 +13,7 @@
 | [prd-018-agent-configuration-and-flow.md](./prd-018-agent-configuration-and-flow.md) | How to configure agents for PRD-018 and how scenario flow should (or should not) change |
 | [docs/resolution-actor-topology.mmd](./docs/resolution-actor-topology.mmd) | Actor diagram (supervisor, reconciler, per-entity resolution, mention index) |
 | [docs/resolution-state-machine.mmd](./docs/resolution-state-machine.mmd) | Edge state machine: soft / hard / rejected / superseded |
-| [docs/resolution-message-flow.mmd](./docs/resolution-message-flow.mmd) | Cross-session sequence flow (Raha/Ryan example) |
+| [docs/resolution-message-flow.mmd](./docs/resolution-message-flow.mmd) | Cross-session sequence flow (Maya/Leo example) |
 
 ## Relationship to other PRDs
 
@@ -46,7 +46,7 @@ Lean on the actor model wherever it adds value:
 | Trace timeline UI | `AgctorSDK.Host/Pages/Shared/Components/TraceTimeline/Default.cshtml` |
 | Playground SSE + ingest gate | `AgctorSDK.Host/Controllers/ProjectMemoryController.cs` |
 | Sample person-extractor agent | `samples/people-project/.agctor/agents/people/person-extractor.agent.yaml` |
-| Sample entity (demonstrates aliases) | `samples/people-project/people/raha/entity.yaml` |
+| Sample entity (demonstrates aliases) | `samples/people-project/people/maya/entity.yaml` |
 
 ## Proposed module placement
 

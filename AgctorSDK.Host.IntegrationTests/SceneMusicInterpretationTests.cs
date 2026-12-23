@@ -10,7 +10,7 @@ namespace AgctorSDK.Host.IntegrationTests;
 
 public sealed class SceneMusicInterpretationTests
 {
-    private const string Prompt = "A 12-year-old boy from Tehran, Iran wakes up in his bed. He stretches and sits up slowly, looking around the room with a gentle expression. Slow, beautiful music plays softly in the background.";
+    private const string Prompt = "A 12-year-old boy from Riverton, Iran wakes up in his bed. He stretches and sits up slowly, looking around the room with a gentle expression. Slow, beautiful music plays softly in the background.";
 
     [Fact]
     public async Task Orphan_music_event_is_repaired_without_losing_soundtrack_or_inventing_a_character()

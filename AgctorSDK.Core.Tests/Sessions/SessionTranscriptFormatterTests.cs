@@ -64,18 +64,18 @@ public class SessionTranscriptFormatterTests
     {
         var prior = new List<SessionTurn>
         {
-            new() { Sequence = 1, Role = SessionRole.User, Content = "What is Ryan's relation to Raha?" },
+            new() { Sequence = 1, Role = SessionRole.User, Content = "What is Leo's relation to Maya?" },
             new() { Sequence = 2, Role = SessionRole.Assistant, Content = "Error: timeout" }
         };
 
         SessionTranscriptFormatter.ExpandFollowUpFromHistory("try again", prior)
-            .Should().Be("What is Ryan's relation to Raha?");
+            .Should().Be("What is Leo's relation to Maya?");
     }
 
     [Fact]
     public void ExpandFollowUpFromHistory_LeavesNormalMessages_Unchanged()
     {
-        SessionTranscriptFormatter.ExpandFollowUpFromHistory("Who is Ryan?", Array.Empty<SessionTurn>())
-            .Should().Be("Who is Ryan?");
+        SessionTranscriptFormatter.ExpandFollowUpFromHistory("Who is Leo?", Array.Empty<SessionTurn>())
+            .Should().Be("Who is Leo?");
     }
 }

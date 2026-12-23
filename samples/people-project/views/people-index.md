@@ -1,4 +1,4 @@
 # People Index
 
-- [Raha](../people/raha/profile.md)
-- [Ryan](../people/ryan/profile.md)
+- [Maya Chen](../scenarios/people/people/maya/profile.md)
+- [Leo Chen](../scenarios/people/people/leo/profile.md)

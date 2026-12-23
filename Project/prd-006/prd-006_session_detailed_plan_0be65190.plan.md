@@ -80,46 +80,46 @@ flowchart LR
   - `SessionInfo`, `SessionTurn`, `SessionTranscript`, `SessionContextPackage`, summary model.
   - session actor message contracts for create/list/load/append/context retrieval.
 - Add interfaces:
-  - `ISessionStore` in [AgctorSDK.Core/Interfaces](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Core/Interfaces)
-  - `ISessionContextComposer` in [AgctorSDK.Core/Interfaces](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Core/Interfaces)
+  - `ISessionStore` in [AgctorSDK.Core/Interfaces](<repo-root>/AgctorSDK.Core/Interfaces)
+  - `ISessionContextComposer` in [AgctorSDK.Core/Interfaces](<repo-root>/AgctorSDK.Core/Interfaces)
 - Add memory policy options (window, summary cadence, size budget).
 - Keep naming short/meaningful and contract payloads serializable.
 
 ## Phase 2: Session Agents (Agents Assembly)
 
-- Implement `SessionMemoryAgent` in [AgctorSDK.Agents/Agents](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Agents/Agents):
+- Implement `SessionMemoryAgent` in [AgctorSDK.Agents/Agents](<repo-root>/AgctorSDK.Agents/Agents):
   - Own per-session turn append/read and context package generation.
   - Use `ISessionStore` for persistence/replay.
-- Implement `SessionCoordinatorAgent` in [AgctorSDK.Agents/Agents](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Agents/Agents):
+- Implement `SessionCoordinatorAgent` in [AgctorSDK.Agents/Agents](<repo-root>/AgctorSDK.Agents/Agents):
   - Resolve/create per-session memory actors.
   - Route operations by `sessionId`.
 - Add explicit comments on actor ownership boundaries and isolation guarantees.
 
 ## Phase 3: Host Persistence and Wiring
 
-- Implement durable store under [AgctorSDK.Host/Services](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Services):
+- Implement durable store under [AgctorSDK.Host/Services](<repo-root>/AgctorSDK.Host/Services):
   - `SqliteSessionStore` + schema bootstrap/migration.
   - metadata list query and ordered turn replay query.
-- Register in DI in [AgctorSDK.Host/Program.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Program.cs):
+- Register in DI in [AgctorSDK.Host/Program.cs](<repo-root>/AgctorSDK.Host/Program.cs):
   - `ISessionStore`, `ISessionContextComposer`.
   - session coordinator startup path for active scenario/chat usage.
 - Ensure thread-safe singleton behavior aligned with existing Host patterns.
 
 ## Phase 4: Session APIs and Message Propagation
 
-- Add `ChatSessionsController` in [AgctorSDK.Host/Controllers](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Controllers):
+- Add `ChatSessionsController` in [AgctorSDK.Host/Controllers](<repo-root>/AgctorSDK.Host/Controllers):
   - `POST /api/chat/sessions`
   - `GET /api/chat/sessions`
   - `GET /api/chat/sessions/{id}`
-- Extend `MessageRequest` in [AgctorSDK.Host/Models/ApiModels.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Models/ApiModels.cs) with session field (or metadata contract helper).
-- Update [AgctorSDK.Host/Services/MessageDispatcher.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Services/MessageDispatcher.cs):
+- Extend `MessageRequest` in [AgctorSDK.Host/Models/ApiModels.cs](<repo-root>/AgctorSDK.Host/Models/ApiModels.cs) with session field (or metadata contract helper).
+- Update [AgctorSDK.Host/Services/MessageDispatcher.cs](<repo-root>/AgctorSDK.Host/Services/MessageDispatcher.cs):
   - propagate `sessionId` consistently in headers and metadata.
   - avoid dropping session metadata on runtime sends.
 - Append user/assistant turns through coordinator on chat path.
 
 ## Phase 5: Agent Prompt Integration (Refactor First)
 
-- Update [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs):
+- Update [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](<repo-root>/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs):
   - request `SessionContextPackage` using `sessionId` before LLM prompt build.
   - merge session context + code-search context + current request deterministically.
 - Keep existing behavior unchanged when no session context is present.
@@ -127,7 +127,7 @@ flowchart LR
 
 ## Phase 6: Dashboard Session UX
 
-- Update [AgctorSDK.Host/Pages/Dashboard/CodeGraph.cshtml](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host/Pages/Dashboard/CodeGraph.cshtml):
+- Update [AgctorSDK.Host/Pages/Dashboard/CodeGraph.cshtml](<repo-root>/AgctorSDK.Host/Pages/Dashboard/CodeGraph.cshtml):
   - add session selector + create session action.
   - load session transcript and render history on switch.
   - include active `sessionId` in send payloads.
@@ -135,25 +135,25 @@ flowchart LR
 
 ## Phase 7: Hardening and Quality Gates
 
-- Parsing hardening in [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs):
+- Parsing hardening in [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](<repo-root>/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs):
   - normalize fenced JSON and whitespace before parse.
   - preserve explicit ambiguity errors cleanly.
 - Concurrency hardening for shared-field orchestration risk in:
-  - [AgctorSDK.Agents/Agents/CoderAgent.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Agents/Agents/CoderAgent.cs)
-  - [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs)
+  - [AgctorSDK.Agents/Agents/CoderAgent.cs](<repo-root>/AgctorSDK.Agents/Agents/CoderAgent.cs)
+  - [AgctorSDK.CodeGraph/Agents/RefactorAgent.cs](<repo-root>/AgctorSDK.CodeGraph/Agents/RefactorAgent.cs)
 - Add `sessionId` log enrichment where request orchestration is traced.
 
 ## Test Strategy
 
-- Unit tests in [AgctorSDK.Core.Tests](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Core.Tests):
+- Unit tests in [AgctorSDK.Core.Tests](<repo-root>/AgctorSDK.Core.Tests):
   - session contract invariants, composer truncation, isolation behavior.
-- Agent tests in [AgctorSDK.CodeGraph.Tests](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.CodeGraph.Tests) and Core tests:
+- Agent tests in [AgctorSDK.CodeGraph.Tests](<repo-root>/AgctorSDK.CodeGraph.Tests) and Core tests:
   - refactor/coder session propagation and overlap safety.
-- Integration tests in [AgctorSDK.Host.IntegrationTests](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Host.IntegrationTests):
+- Integration tests in [AgctorSDK.Host.IntegrationTests](<repo-root>/AgctorSDK.Host.IntegrationTests):
   - create/list/load sessions
   - chat with `sessionId` persists user+assistant turns
   - same follow-up text behaves differently across separate sessions
-- End-to-end validation in [AgctorSDK.Core.IntegrationTests](/Users/rahamohebbi/Projects/AGCTOR/AgctorSDK.Core.IntegrationTests) for actor runtime continuity.
+- End-to-end validation in [AgctorSDK.Core.IntegrationTests](<repo-root>/AgctorSDK.Core.IntegrationTests) for actor runtime continuity.
 
 ## Delivery Order
 

@@ -61,7 +61,7 @@ public sealed class ProjectMemoryPhase1IntegrationTests : IClassFixture<AgctorWe
             .Select(e => e.GetProperty("entityKey").GetString())
             .Where(k => k != null)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        keys.Should().Contain("ryan");
+        keys.Should().Contain("leo");
     }
 
     [Fact]
@@ -71,19 +71,19 @@ public sealed class ProjectMemoryPhase1IntegrationTests : IClassFixture<AgctorWe
         {
             Name = "Phase1 Focus Test",
             ScenarioId = "people",
-            FocusEntityKey = "raha",
-            FocusDisplayName = "Raha Mohebbi"
+            FocusEntityKey = "maya",
+            FocusDisplayName = "Maya Chen"
         });
         create.StatusCode.Should().Be(HttpStatusCode.Created);
         var project = await create.Content.ReadFromJsonAsync<SessionProject>();
         project.Should().NotBeNull();
-        project!.FocusEntityKey.Should().Be("raha");
-        project.FocusDisplayName.Should().Be("Raha Mohebbi");
+        project!.FocusEntityKey.Should().Be("maya");
+        project.FocusDisplayName.Should().Be("Maya Chen");
 
         var get = await _client.GetAsync($"/api/chat/projects/{project.ProjectId}");
         get.StatusCode.Should().Be(HttpStatusCode.OK);
         var loaded = await get.Content.ReadFromJsonAsync<SessionProject>();
-        loaded!.FocusEntityKey.Should().Be("raha");
+        loaded!.FocusEntityKey.Should().Be("maya");
     }
 
     [Fact]

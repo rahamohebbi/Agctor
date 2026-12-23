@@ -70,7 +70,7 @@ public static class MemoryIntentJson
         return false;
     }
 
-    /// <summary>Maps path-like extractor keys to folder slugs (e.g. <c>match/people/melody/</c> → <c>melody</c>).</summary>
+    /// <summary>Maps path-like extractor keys to folder slugs (e.g. <c>match/people/nora/</c> → <c>nora</c>).</summary>
     private static void NormalizeEntityKeys(MemoryIntentBatch batch)
     {
         foreach (var intent in batch.MemoryIntents)

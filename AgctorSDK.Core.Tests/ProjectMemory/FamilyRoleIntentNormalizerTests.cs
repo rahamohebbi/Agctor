@@ -26,90 +26,90 @@ public sealed class FamilyRoleIntentNormalizerTests
     [TestMethod]
     public void ExtractUserMessageCorpus_PrefersSectionAfterMarker()
     {
-        var raw = "System...\n---\nLatest user message:\nRaha met Melody.";
+        var raw = "System...\n---\nLatest user message:\nMaya met Nora.";
         var c = FamilyRoleIntentNormalizer.ExtractUserMessageCorpus(raw);
-        StringAssert.Contains(c, "Raha met Melody");
+        StringAssert.Contains(c, "Maya met Nora");
         Assert.IsFalse(c.Contains("System"));
     }
 
     [TestMethod]
     public void Apply_ParentSynonym_BecomesChildOnParentEntity()
     {
-        var discovered = new List<EntityRecord> { Person("melody", "Melody"), Person("raha", "Raha") };
+        var discovered = new List<EntityRecord> { Person("nora", "Nora"), Person("maya", "Maya") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "family_role",
                 Attribute = "mother",
-                Value = "Melody",
+                Value = "Nora",
                 Confidence = 0.9
             }
         };
         var notes = new List<string>();
-        var corpus = "Latest user message:\nRaha's mother is Melody.";
+        var corpus = "Latest user message:\nMaya's mother is Nora.";
 
         FamilyRoleIntentNormalizer.Apply(intents, discovered, corpus, notes);
 
         // Parent→child canonicalization now also emits the inverse (child→parent).
         Assert.AreEqual(2, intents.Count);
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("melody", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("nora", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute!.Equals("child", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("raha", System.StringComparison.OrdinalIgnoreCase)));
+            && m.Value.Equals("maya", System.StringComparison.OrdinalIgnoreCase)));
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("raha", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("maya", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute!.Equals("parent", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("melody", System.StringComparison.OrdinalIgnoreCase)));
+            && m.Value.Equals("nora", System.StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]
     public void Apply_FuzzySlug_WhenCorpusContainsDisplayName()
     {
-        var discovered = new List<EntityRecord> { Person("raha", "Raha"), Person("melody", "Melody") };
+        var discovered = new List<EntityRecord> { Person("maya", "Maya"), Person("nora", "Nora") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "melody",
+                EntityKey = "nora",
                 KnowledgeType = "family_role",
                 Attribute = "child",
-                Value = "rafa",
+                Value = "maia",
                 Confidence = 0.85
             }
         };
         var notes = new List<string>();
-        var corpus = "Latest user message:\nPlease add Raha under Melody as a child.";
+        var corpus = "Latest user message:\nPlease add Maya under Nora as a child.";
 
         FamilyRoleIntentNormalizer.Apply(intents, discovered, corpus, notes);
 
         // Child edge + auto-inverse parent edge.
         Assert.AreEqual(2, intents.Count);
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("melody", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("nora", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute!.Equals("child", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("raha", System.StringComparison.OrdinalIgnoreCase)));
+            && m.Value.Equals("maya", System.StringComparison.OrdinalIgnoreCase)));
         Assert.IsTrue(notes.Exists(n => n.Contains("fuzzy-matched", System.StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]
     public void Apply_NoFuzzy_WhenCorpusLacksCorroboratingName()
     {
-        var discovered = new List<EntityRecord> { Person("raha", "Raha"), Person("melody", "Melody") };
+        var discovered = new List<EntityRecord> { Person("maya", "Maya"), Person("nora", "Nora") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "melody",
+                EntityKey = "nora",
                 KnowledgeType = "family_role",
                 Attribute = "child",
-                Value = "rafa",
+                Value = "maia",
                 Confidence = 0.85
             }
         };
         var notes = new List<string>();
-        var corpus = "Latest user message:\nAdd rafa under Melody.";
+        var corpus = "Latest user message:\nAdd maia under Nora.";
 
         FamilyRoleIntentNormalizer.Apply(intents, discovered, corpus, notes);
 
@@ -120,98 +120,98 @@ public sealed class FamilyRoleIntentNormalizerTests
     [TestMethod]
     public void Apply_Sibling_AddsInverseEdge()
     {
-        var discovered = new List<EntityRecord> { Person("raha", "Raha"), Person("melody", "Melody") };
+        var discovered = new List<EntityRecord> { Person("maya", "Maya"), Person("nora", "Nora") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "family_role",
                 Attribute = "sibling",
-                Value = "melody",
+                Value = "nora",
                 Confidence = 0.9
             }
         };
         var notes = new List<string>();
-        var corpus = "Latest user message:\nRaha and Melody are siblings.";
+        var corpus = "Latest user message:\nMaya and Nora are siblings.";
 
         FamilyRoleIntentNormalizer.Apply(intents, discovered, corpus, notes);
 
         Assert.AreEqual(2, intents.Count);
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("melody", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("raha", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("nora", System.StringComparison.OrdinalIgnoreCase)
+            && m.Value.Equals("maya", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute?.Equals("sibling", System.StringComparison.OrdinalIgnoreCase) == true));
     }
 
     [TestMethod]
     public void Apply_NewEntitySlug_PreservedWhenNoConflictingNearNeighbor()
     {
-        var discovered = new List<EntityRecord> { Person("raha", "Raha") };
+        var discovered = new List<EntityRecord> { Person("maya", "Maya") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "melody",
+                EntityKey = "nora",
                 KnowledgeType = "family_role",
                 Attribute = "child",
-                Value = "raha",
+                Value = "maya",
                 Confidence = 0.9
             }
         };
         var notes = new List<string>();
-        var corpus = "Latest user message:\nCreate Melody as Raha's parent in the graph.";
+        var corpus = "Latest user message:\nCreate Nora as Maya's parent in the graph.";
 
         FamilyRoleIntentNormalizer.Apply(intents, discovered, corpus, notes);
 
         // Child edge kept + inverse parent edge auto-added.
         Assert.AreEqual(2, intents.Count);
         Assert.IsTrue(intents.Exists(m =>
-            string.Equals(m.EntityKey, "melody", System.StringComparison.OrdinalIgnoreCase)
+            string.Equals(m.EntityKey, "nora", System.StringComparison.OrdinalIgnoreCase)
             && string.Equals(m.Attribute, "child", System.StringComparison.OrdinalIgnoreCase)
-            && string.Equals(m.Value, "raha", System.StringComparison.OrdinalIgnoreCase)));
+            && string.Equals(m.Value, "maya", System.StringComparison.OrdinalIgnoreCase)));
         Assert.IsTrue(intents.Exists(m =>
-            string.Equals(m.EntityKey, "raha", System.StringComparison.OrdinalIgnoreCase)
+            string.Equals(m.EntityKey, "maya", System.StringComparison.OrdinalIgnoreCase)
             && string.Equals(m.Attribute, "parent", System.StringComparison.OrdinalIgnoreCase)
-            && string.Equals(m.Value, "melody", System.StringComparison.OrdinalIgnoreCase)));
+            && string.Equals(m.Value, "nora", System.StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]
     public void Apply_SonEdge_AddsInverseParentEdge()
     {
-        // "raha son ryan" is normalized to (raha, child, ryan); we expect an auto-generated
-        // (ryan, parent, raha) so Ryan's relationships.md also records the tie.
-        var discovered = new List<EntityRecord> { Person("raha", "Raha") };
+        // "maya son leo" is normalized to (maya, child, leo); we expect an auto-generated
+        // (leo, parent, maya) so Leo's relationships.md also records the tie.
+        var discovered = new List<EntityRecord> { Person("maya", "Maya") };
         var intents = new List<MemoryIntent>
         {
             new()
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 KnowledgeType = "family_role",
                 Attribute = "son",
-                Value = "ryan",
+                Value = "leo",
                 Confidence = 0.9
             }
         };
         var notes = new List<string>();
 
-        FamilyRoleIntentNormalizer.Apply(intents, discovered, "Latest user message:\nI have a son called Ryan.", notes);
+        FamilyRoleIntentNormalizer.Apply(intents, discovered, "Latest user message:\nI have a son called Leo.", notes);
 
         Assert.AreEqual(2, intents.Count, string.Join("; ", notes));
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("raha", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("maya", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute!.Equals("child", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("ryan", System.StringComparison.OrdinalIgnoreCase)));
+            && m.Value.Equals("leo", System.StringComparison.OrdinalIgnoreCase)));
         Assert.IsTrue(intents.Exists(m =>
-            m.EntityKey.Equals("ryan", System.StringComparison.OrdinalIgnoreCase)
+            m.EntityKey.Equals("leo", System.StringComparison.OrdinalIgnoreCase)
             && m.Attribute!.Equals("parent", System.StringComparison.OrdinalIgnoreCase)
-            && m.Value.Equals("raha", System.StringComparison.OrdinalIgnoreCase)));
+            && m.Value.Equals("maya", System.StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]
     public void Apply_NonFamilyIntent_Unchanged()
     {
-        var discovered = new List<EntityRecord> { Person("raha", "Raha") };
+        var discovered = new List<EntityRecord> { Person("maya", "Maya") };
         var intents = new List<MemoryIntent>
         {
             new()
@@ -225,7 +225,7 @@ public sealed class FamilyRoleIntentNormalizerTests
         };
         var notes = new List<string>();
 
-        FamilyRoleIntentNormalizer.Apply(intents, discovered, "Latest user message:\nRaha is an engineer.", notes);
+        FamilyRoleIntentNormalizer.Apply(intents, discovered, "Latest user message:\nMaya is an engineer.", notes);
 
         Assert.AreEqual(1, intents.Count);
         Assert.AreEqual("typo-occupation", intents[0].EntityKey);

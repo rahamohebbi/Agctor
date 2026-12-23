@@ -94,3 +94,15 @@ BenchmarkDotNet.Artifacts/
 *.userprefs
 *.DotSettings.user
 AgctorSDK.Host/Config/scene-video-topology.user.json
+
+# Sample runtime, photos, and local dumps (keep sample agents/flows/schemas/templates)
+samples/people-project/.agctor/visual-blobs/
+samples/people-project/.agctor/runtime/coref/
+samples/people-project/.agctor/runtime/generic-inbox/
+samples/people-project/.agctor/runtime/scenario-flow/
+samples/people-project/.agctor/runtime/sqlite/*.db
+samples/people-project/.agctor/logs/rebuilds/*.log
+samples/people-project/scenarios/*/visual/
+tmp-phases.txt
+.cursor-*.txt
+output/

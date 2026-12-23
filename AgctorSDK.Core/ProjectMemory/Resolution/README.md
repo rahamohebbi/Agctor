@@ -77,8 +77,8 @@ The Host also registers `IResolveSpanSink` as a
 
 ## Annotator
 
-`ResolutionAnnotator` turns persisted edges into inline markup (`Raha (soft-linked 72% → raha)`
-/ `Raha (→ raha)`). It is used in `ProjectMemoryPipelineRunner` to decorate person-query answers
+`ResolutionAnnotator` turns persisted edges into inline markup (`Maya (soft-linked 72% → maya)`
+/ `Maya (→ maya)`). It is used in `ProjectMemoryPipelineRunner` to decorate person-query answers
 so the final assistant text honors the link grade.
 
 ## Disabling / enabling

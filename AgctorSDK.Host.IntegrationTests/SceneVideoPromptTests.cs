@@ -70,15 +70,15 @@ public sealed class SceneVideoPromptTests
 
     private static readonly DateTimeOffset Time = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
     private static SceneWorkspace LegacyStory() => new("story", "Mountain adventure", Time,
-        [new("raha", "Raha", "Character"), new("ryan", "Ryan", "Character"),
-         new("sword-a", "Raha's sword", "Object", new("sword-a", "design-a", 1, "Golden sword", new Dictionary<string, string> { ["appearance"] = "Golden glow", ["cynelo_version_id"] = "1" })),
-         new("sword-b", "Ryan's sword", "Object"), new("monster", "Earth Monster", "Character")],
-        [Fact(1, "raha", "status", "trapped", "one"), Fact(2, "ryan", "status", "trapped", "one"),
-         Fact(3, "sword-a", "held_by", "Raha", "one", "raha"), Fact(4, "sword-b", "held_by", "Ryan", "one", "ryan"),
-         Fact(5, "raha", "status", "free", "two"), Fact(6, "ryan", "status", "free", "two"),
+        [new("maya", "Maya", "Character"), new("leo", "Leo", "Character"),
+         new("sword-a", "Maya's sword", "Object", new("sword-a", "design-a", 1, "Golden sword", new Dictionary<string, string> { ["appearance"] = "Golden glow", ["cynelo_version_id"] = "1" })),
+         new("sword-b", "Leo's sword", "Object"), new("monster", "Earth Monster", "Character")],
+        [Fact(1, "maya", "status", "trapped", "one"), Fact(2, "leo", "status", "trapped", "one"),
+         Fact(3, "sword-a", "held_by", "Maya", "one", "maya"), Fact(4, "sword-b", "held_by", "Leo", "one", "leo"),
+         Fact(5, "maya", "status", "free", "two"), Fact(6, "leo", "status", "free", "two"),
          Fact(7, "monster", "location", "over the mountains", "two")],
-        [new("one", "Raha and Ryan are trapped in slime, holding their swords.", "Trapped", "test", 1, 4, Time),
-         new("two", "Raha and Ryan cut through the slime with their swords, leap free and raise their swords. The Earth Monster flees over the mountains.", "Fight back", "test", 5, 7, Time)]);
+        [new("one", "Maya and Leo are trapped in slime, holding their swords.", "Trapped", "test", 1, 4, Time),
+         new("two", "Maya and Leo cut through the slime with their swords, leap free and raise their swords. The Earth Monster flees over the mountains.", "Fight back", "test", 5, 7, Time)]);
     private static SceneWorkspace Story()
     {
         var w = LegacyStory();
@@ -101,9 +101,9 @@ public sealed class SceneVideoPromptTests
     {
         var story = Story(); var revision = ScenePromptReducer.Revision(story);
         var draft = SceneVideoPromptBuilder.Prepare(story, "two", revision);
-        Assert.Equal("trapped", draft.StateBefore.Single(f => f.EntityId == "raha").Value);
-        Assert.Equal("free", draft.StateAfter.Single(f => f.EntityId == "raha").Value);
-        Assert.Equal("free", draft.StateAfter.Single(f => f.EntityId == "ryan").Value);
+        Assert.Equal("trapped", draft.StateBefore.Single(f => f.EntityId == "maya").Value);
+        Assert.Equal("free", draft.StateAfter.Single(f => f.EntityId == "maya").Value);
+        Assert.Equal("free", draft.StateAfter.Single(f => f.EntityId == "leo").Value);
         Assert.Equal(2, draft.StateAfter.Count(f => f.Property == "held_by"));
         Assert.Contains("Golden glow", draft.Prompt);
         Assert.Contains("START OF SHOT", draft.Prompt); Assert.Contains("END OF SHOT", draft.Prompt);
@@ -130,7 +130,7 @@ public sealed class SceneVideoPromptTests
             Prompts = story.Prompts!.Select(p => p.Id == "two" ? p with { LastSequence = 8 } : p).ToArray() };
         var draft = SceneVideoPromptBuilder.Prepare(story, "two", ScenePromptReducer.Revision(story));
         Assert.DoesNotContain(draft.StateAfter, f => f.EntityId == "sword-a" && f.Property == "held_by");
-        Assert.Contains("cleared in this shot (was Raha)", draft.Prompt);
+        Assert.Contains("cleared in this shot (was Maya)", draft.Prompt);
     }
 
     [Fact]
@@ -138,8 +138,8 @@ public sealed class SceneVideoPromptTests
     {
         var story = Story();
         story = story with { History = story.History.Concat([
-            Fact(8, "raha", "mood", "happy", ""), Fact(9, "monster", "location", "", "", removed: true),
-            Fact(10, "raha", "action", "smiles", "") with { IsEvent = true }]).ToArray() };
+            Fact(8, "maya", "mood", "happy", ""), Fact(9, "monster", "location", "", "", removed: true),
+            Fact(10, "maya", "action", "smiles", "") with { IsEvent = true }]).ToArray() };
         var context = SceneVideoPromptBuilder.Context(story);
         Assert.Contains(context.CurrentFacts, f => f.Property == "mood" && f.Value == "happy");
         Assert.DoesNotContain(context.CurrentFacts, f => f.Property is "location" or "action");
@@ -156,7 +156,7 @@ public sealed class SceneVideoPromptTests
         Assert.Equal(4, draft.StateBefore.Count);
         Assert.Equal(4, draft.StateAfter.Count);
         Assert.Contains("Golden glow", draft.Prompt);
-        Assert.Contains(draft.StateAfter, f => f.EntityId == "ryan" && f.Value == "trapped");
+        Assert.Contains(draft.StateAfter, f => f.EntityId == "leo" && f.Value == "trapped");
     }
 
     [Fact]

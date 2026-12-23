@@ -7,10 +7,10 @@ namespace AgctorSDK.Host.IntegrationTests;
 public sealed class PlaygroundPersonQueryContextBuilderTests
 {
     [Theory]
-    [InlineData("Who is Raha?", "Raha")]
-    [InlineData("who is raha?", "raha")]
-    [InlineData("Tell me about Melody Smith", "Melody")]
-    [InlineData("What is Raha?", "Raha")]
+    [InlineData("Who is Maya?", "Maya")]
+    [InlineData("who is maya?", "maya")]
+    [InlineData("Tell me about Nora Smith", "Nora")]
+    [InlineData("What is Maya?", "Maya")]
     public void ExtractFocusQueryFromUserMessage_heuristic(string input, string expected)
     {
         PlaygroundPersonQueryContextBuilder.ExtractFocusQueryFromUserMessage(input).Should().Be(expected);

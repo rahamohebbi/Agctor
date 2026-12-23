@@ -30,20 +30,20 @@ public sealed class SidecarIntentSinkTests
     [TestMethod]
     public async Task Writes_Outgoing_File_For_Known_Host()
     {
-        var sink = new SidecarIntentSink(host => host == "ryan" ? _root : null);
+        var sink = new SidecarIntentSink(host => host == "leo" ? _root : null);
         await sink.ApplyAsync(new IngestIntentDraft
         {
             EdgeId = "e1",
             Kind = IntentKind.SoftLink,
-            Mention = new MentionRef { WithinEntityKey = "ryan", SurfaceForm = "Raha" },
-            TargetEntityKey = "raha",
+            Mention = new MentionRef { WithinEntityKey = "leo", SurfaceForm = "Maya" },
+            TargetEntityKey = "maya",
             Confidence = 0.72
         });
 
         var path = Path.Combine(_root, ResolutionPaths.ResolutionFolder, "outgoing.yaml");
         Assert.IsTrue(File.Exists(path));
         var text = File.ReadAllText(path);
-        StringAssert.Contains(text, "raha");
+        StringAssert.Contains(text, "maya");
         StringAssert.Contains(text, "SoftLink");
     }
 
@@ -64,9 +64,9 @@ public sealed class SidecarIntentSinkTests
     {
         var sink = new SidecarIntentSink(_ => _root);
         await sink.ApplyAsync(new IngestIntentDraft { EdgeId = "e1", Kind = IntentKind.SoftLink,
-            Mention = new MentionRef { WithinEntityKey = "ryan" }, Confidence = 0.5 });
+            Mention = new MentionRef { WithinEntityKey = "leo" }, Confidence = 0.5 });
         await sink.ApplyAsync(new IngestIntentDraft { EdgeId = "e1", Kind = IntentKind.SoftLink,
-            Mention = new MentionRef { WithinEntityKey = "ryan" }, Confidence = 0.9 });
+            Mention = new MentionRef { WithinEntityKey = "leo" }, Confidence = 0.9 });
 
         var text = File.ReadAllText(Path.Combine(_root, ResolutionPaths.ResolutionFolder, "outgoing.yaml"));
         StringAssert.Contains(text, "0.9");
