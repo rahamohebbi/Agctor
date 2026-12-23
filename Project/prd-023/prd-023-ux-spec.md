@@ -78,7 +78,7 @@ User never leaves the chat column.
 | Footer states | `uploading` → `analyzing` → `ready` / `needs_review` |
 | Actions (⋯ menu) | Tag people, Don’t analyze, Delete photo |
 
-After inference without manual tags, show subtle line: `Understood: Raha · fitness` (editable via Tag).
+After inference without manual tags, show subtle line: `Understood: Maya · fitness` (editable via Tag).
 
 ## 4. Assistant message
 
@@ -91,7 +91,7 @@ After inference without manual tags, show subtle line: `Understood: Raha · fitn
 **Not a modal.** Inline **chip row** under the user bubble:
 
 ```
-Who should we save this for?  [ Raha ] [ Ryan ] [ Someone else… ]
+Who should we save this for?  [ Maya ] [ Leo ] [ Someone else… ]
 ```
 
 - Appears when `inference.confidence < 0.45` **and** user asked to save/remember
@@ -111,7 +111,7 @@ Who should we save this for?  [ Raha ] [ Ryan ] [ Someone else… ]
 ## 7. Reminders / inbox integration
 
 - Existing **Confirmation inbox** panel shows visual proposals with **thumbnail**.
-- Row copy: `From photo · gym.jpg · Raha · footwear: white trainers`
+- Row copy: `From photo · gym.jpg · Maya · footwear: white trainers`
 - Approve / Reject unchanged (PRD-022).
 
 ## 8. Project rail context

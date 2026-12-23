@@ -10,6 +10,7 @@ are tagged.
 
 ### Fixed
 
+- Replaced the default people sample with invented profiles, removed committed sample runtime/photos and local dump files, and ignored those paths going forward.
 - Narration review uses measured loudness, clipping, sample rate, transcript, and whether each line was generated, mixed, or dropped. A missing measurement stays a concern instead of an indeterminate guess.
 
 ### Added

@@ -163,7 +163,7 @@ public sealed class ProjectMemoryWorkflowActorTests
         await actor.InitializeAsync();
 
         var envelope = AgctorEnvelopeBuilder.Request(
-            new ProjectMemoryExtractWorkflowRequest(projectRoot, "Raha likes walking.", "Earlier context"),
+            new ProjectMemoryExtractWorkflowRequest(projectRoot, "Maya likes walking.", "Earlier context"),
             senderId: "test",
             receiverId: actor.Id,
             correlationId: "corr-extract");
@@ -191,7 +191,7 @@ public sealed class ProjectMemoryWorkflowActorTests
         await actor.InitializeAsync();
 
         var envelope = AgctorEnvelopeBuilder.Request(
-            new ProjectMemoryQueryWorkflowRequest(projectRoot, "Who is Raha?", "Earlier context", "person_1"),
+            new ProjectMemoryQueryWorkflowRequest(projectRoot, "Who is Maya?", "Earlier context", "person_1"),
             senderId: "test",
             receiverId: actor.Id,
             correlationId: "corr-query");
@@ -203,7 +203,7 @@ public sealed class ProjectMemoryWorkflowActorTests
         var result = response.Payload.Should().BeOfType<ProjectMemoryQueryWorkflowResult>().Subject;
         result.Answer.Should().Be("query-answer");
         result.Prompt.Should().Contain("Context:");
-        result.Prompt.Should().Contain("### raha");
+        result.Prompt.Should().Contain("### maya");
         result.Prompt.Should().Contain("Question:");
         llm.LastPrompt.Should().Be(result.Prompt);
     }
@@ -272,21 +272,21 @@ public sealed class ProjectMemoryWorkflowActorTests
         {
             var llmDirect = new QueueLlm(
                 // ingest-only prompt
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99}]}""",
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99}]}""",
                 // query-only prompt
                 "query-only answer",
                 // auto mode: extract + query
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"profile_fact","attribute":"occupation","value":"Engineer","confidence":0.99}]}""",
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"profile_fact","attribute":"occupation","value":"Engineer","confidence":0.99}]}""",
                 "auto answer",
                 // route miss to immediate confirmation
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.95}]}"""
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.95}]}"""
             );
             var llmActor = new QueueLlm(
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99}]}""",
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"profile_fact","attribute":"age","value":"45","confidence":0.99}]}""",
                 "query-only answer",
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"profile_fact","attribute":"occupation","value":"Engineer","confidence":0.99}]}""",
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"profile_fact","attribute":"occupation","value":"Engineer","confidence":0.99}]}""",
                 "auto answer",
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.95}]}"""
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"dogs","value":"two dogs","confidence":0.95}]}"""
             );
 
             var directRunner = BuildDirectRunner(llmDirect);
@@ -298,13 +298,13 @@ public sealed class ProjectMemoryWorkflowActorTests
             var ingestRequestDirect = new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = directRoot,
-                UserMessage = "Raha is 45.",
+                UserMessage = "Maya is 45.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             };
             var ingestRequestActor = new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = actorRoot,
-                UserMessage = "Raha is 45.",
+                UserMessage = "Maya is 45.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             };
             var ingestDirect = await directRunner.RunAsync(ingestRequestDirect);
@@ -316,13 +316,13 @@ public sealed class ProjectMemoryWorkflowActorTests
             var queryDirect = await directRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = directRoot,
-                UserMessage = "Who is Raha?",
+                UserMessage = "Who is Maya?",
                 Mode = ProjectMemoryPipelineMode.QueryOnly
             });
             var queryActor = await actorRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = actorRoot,
-                UserMessage = "Who is Raha?",
+                UserMessage = "Who is Maya?",
                 Mode = ProjectMemoryPipelineMode.QueryOnly
             });
             queryActor.FinalText.Should().Be(queryDirect.FinalText);
@@ -331,13 +331,13 @@ public sealed class ProjectMemoryWorkflowActorTests
             var autoDirect = await directRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = directRoot,
-                UserMessage = "Raha occupation update and answer.",
+                UserMessage = "Maya occupation update and answer.",
                 Mode = ProjectMemoryPipelineMode.Auto
             });
             var autoActor = await actorRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = actorRoot,
-                UserMessage = "Raha occupation update and answer.",
+                UserMessage = "Maya occupation update and answer.",
                 Mode = ProjectMemoryPipelineMode.Auto
             });
             autoActor.FinalText.Should().Be(autoDirect.FinalText);
@@ -353,13 +353,13 @@ public sealed class ProjectMemoryWorkflowActorTests
             var routeMissDirect = await directRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = directRoot,
-                UserMessage = "Raha has two dogs.",
+                UserMessage = "Maya has two dogs.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             });
             var routeMissActor = await actorRunner.RunAsync(new ProjectMemoryPipelineRequest
             {
                 ProjectRoot = actorRoot,
-                UserMessage = "Raha has two dogs.",
+                UserMessage = "Maya has two dogs.",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             });
             routeMissActor.Success.Should().Be(routeMissDirect.Success);
@@ -385,12 +385,12 @@ public sealed class ProjectMemoryWorkflowActorTests
             var proposalsDirect = await directRunner.IngestFromExtractorOutputAsync(
                 directRoot,
                 scenarioId: null,
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"cats","value":"one cat","confidence":0.5}]}"""
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"cats","value":"one cat","confidence":0.5}]}"""
             );
             var proposalsActor = await actorRunner.IngestFromExtractorOutputAsync(
                 actorRoot,
                 scenarioId: null,
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"pets","attribute":"cats","value":"one cat","confidence":0.5}]}"""
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"pets","attribute":"cats","value":"one cat","confidence":0.5}]}"""
             );
             proposalsDirect.OutOfSchemaProposals.Should().HaveCount(1);
             proposalsActor.OutOfSchemaProposals.Should().HaveCount(1);

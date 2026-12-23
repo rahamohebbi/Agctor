@@ -39,12 +39,12 @@ public class PersonMemoryRagContextIntegrationTests : IClassFixture<AgctorWebApp
             root,
             "person_1",
             "rag",
-            "Who is Ryan?",
+            "Who is Leo?",
             CancellationToken.None,
             ragService: rag);
 
         appendix.Should().Contain("could not use external RAG");
-        appendix.Should().Contain("ryan");
+        appendix.Should().Contain("leo");
     }
 
     [Fact]

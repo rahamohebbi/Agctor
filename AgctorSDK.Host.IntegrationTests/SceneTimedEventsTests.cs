@@ -14,16 +14,16 @@ namespace AgctorSDK.Host.IntegrationTests;
 public sealed class SceneTimedEventsTests
 {
     private static SceneWorkspace Story() {
-        var w = new SceneWorkspace("w", "Sword", DateTimeOffset.UtcNow, [new("ryan", "Ryan", "Character"), new("sword", "Sword", "Object")], []);
-        return ScenePromptReducer.Apply(w, new("shot", ScenePromptReducer.Revision(w), "Ryan lifts the sword.", "Lift", "test", new([], [], [], []), DurationSeconds: 10));
+        var w = new SceneWorkspace("w", "Sword", DateTimeOffset.UtcNow, [new("leo", "Leo", "Character"), new("sword", "Sword", "Object")], []);
+        return ScenePromptReducer.Apply(w, new("shot", ScenePromptReducer.Revision(w), "Leo lifts the sword.", "Lift", "test", new([], [], [], []), DurationSeconds: 10));
     }
-    private static SceneTimedEvent Event(string id = "event", long start = 4000, long end = 7000) => new(id, "action", "Ryan lifts the sword", new(start, end), ["ryan", "sword"]);
+    private static SceneTimedEvent Event(string id = "event", long start = 4000, long end = 7000) => new(id, "action", "Leo lifts the sword", new(start, end), ["leo", "sword"]);
     private static SceneWorkspace Save(SceneWorkspace w, SceneTimedEvent e) => SceneTimedEvents.Save(w, "shot", ScenePromptReducer.Revision(w), e);
 
     [Fact]
     public void Search_combines_names_text_kind_and_half_open_overlap_with_stable_pagination() {
         var w = Save(Save(Story(), Event("one", 2000, 5000)), Event("two", 5000, 7000));
-        Assert.Equal(2, SceneTimedEvents.Query(w, new(Text: "RYAN sword", EntityId: "sword", Kind: "action", Overlap: new(4000, 7000))).Total);
+        Assert.Equal(2, SceneTimedEvents.Query(w, new(Text: "LEO sword", EntityId: "sword", Kind: "action", Overlap: new(4000, 7000))).Total);
         Assert.Equal("two", Assert.Single(SceneTimedEvents.Query(w, new(Overlap: new(5000, 7000))).Matches).Event.Id);
         Assert.Empty(SceneTimedEvents.Query(w, new(Overlap: new(7000, 8000))).Matches);
         Assert.Equal("two", Assert.Single(SceneTimedEvents.Query(w, new(Offset: 1, Limit: 1)).Matches).Event.Id);
@@ -71,16 +71,16 @@ public sealed class SceneTimedEventsTests
             var db = Path.Combine(directory, "scene.db");
             var store = new SqliteSceneMemoryStore(db);
             var w = await store.CreateAsync("Story");
-            w = await store.AddEntityAsync(w.Id, "Ryan", "Character");
+            w = await store.AddEntityAsync(w.Id, "Leo", "Character");
             var id = w.Entities.Single().Id;
-            w = await store.ApplyPromptAsync(w.Id, new("shot", ScenePromptReducer.Revision(w), "Ryan smiles", "Smile", "test", new([], [], [], []), DurationSeconds: 10));
+            w = await store.ApplyPromptAsync(w.Id, new("shot", ScenePromptReducer.Revision(w), "Leo smiles", "Smile", "test", new([], [], [], []), DurationSeconds: 10));
             w = await store.SaveTimedEventAsync(w.Id, "shot", ScenePromptReducer.Revision(w), Event() with { EntityIds = [id] });
             var revision = ScenePromptReducer.Revision(w);
             var reopened = new SqliteSceneMemoryStore(db);
             Assert.Equal(revision, ScenePromptReducer.Revision(await reopened.GetAsync(w.Id)));
             Assert.Single((await reopened.QueryAsync(w.Id, new(id))).TimedEvents!);
             var tool = new SceneMemoryQueryTool("timed-test", reopened);
-            var result = await tool.Handle(new ToolRequest { Operation = "SearchEvents", Parameters = new Dictionary<string, object> { ["workspaceId"] = w.Id, ["text"] = "Ryan", ["startMs"] = 4500, ["endMs"] = 6000 } });
+            var result = await tool.Handle(new ToolRequest { Operation = "SearchEvents", Parameters = new Dictionary<string, object> { ["workspaceId"] = w.Id, ["text"] = "Leo", ["startMs"] = 4500, ["endMs"] = 6000 } });
             Assert.True(result.IsSuccess, result.Error);
             Assert.Single(Assert.IsType<SceneTimedEventResult>(result.Output).Matches);
             await Assert.ThrowsAsync<ArgumentException>(() => reopened.UpdatePromptMetadataAsync(w.Id, "shot", "", "Smile", 3));
@@ -90,23 +90,23 @@ public sealed class SceneTimedEventsTests
     }
 
     [Theory]
-    [InlineData("00:04–00:07 Ryan speaks", true)]
-    [InlineData("From 4 to 7 seconds Ryan speaks", true)]
+    [InlineData("00:04–00:07 Leo speaks", true)]
+    [InlineData("From 4 to 7 seconds Leo speaks", true)]
     [InlineData("from 4 seconds to 7 seconds", true)]
     [InlineData("00:00:04–00:00:07", true)]
-    [InlineData("A 7-second clip. Ryan speaks", false)]
-    [InlineData("Ryan speaks for 3 seconds", false)]
-    [InlineData("Ryan carries 4-7 swords", false)]
-    [InlineData("00:05–00:07 Ryan speaks", false)]
+    [InlineData("A 7-second clip. Leo speaks", false)]
+    [InlineData("Leo speaks for 3 seconds", false)]
+    [InlineData("Leo carries 4-7 swords", false)]
+    [InlineData("00:05–00:07 Leo speaks", false)]
     public void Interpreted_timing_requires_matching_explicit_evidence(string evidence, bool expected) =>
         Assert.Equal(expected, SceneTimingEvidence.Supports(evidence, new(4000, 7000)));
 
     [Fact]
     public void Explicit_prompt_timing_is_reviewable_and_applied_as_planned() {
-        var w = new SceneWorkspace("w", "Story", DateTimeOffset.UtcNow, [new("ryan", "Ryan", "Character")], []);
-        const string prompt = "00:04–00:07 Ryan says hello.";
+        var w = new SceneWorkspace("w", "Story", DateTimeOffset.UtcNow, [new("leo", "Leo", "Character")], []);
+        const string prompt = "00:04–00:07 Leo says hello.";
         var preview = new ScenePromptPreview("shot", ScenePromptReducer.Revision(w), prompt, "Hello", "test",
-            new([], [], [], [new("Ryan speaks", ["ryan"], prompt, Timing: new(4000, 7000), Kind: "dialogue", Dialogue: "hello")]), DurationSeconds: 10);
+            new([], [], [], [new("Leo speaks", ["leo"], prompt, Timing: new(4000, 7000), Kind: "dialogue", Dialogue: "hello")]), DurationSeconds: 10);
         var applied = ScenePromptReducer.Apply(w, preview);
         Assert.Empty(w.Prompts ?? []);
         var saved = Assert.Single(applied.Prompts![0].TimedEvents!);
@@ -115,10 +115,10 @@ public sealed class SceneTimedEventsTests
 
     [Fact]
     public void Prompt_without_an_explicit_range_does_not_grow_a_planned_event() {
-        var w = new SceneWorkspace("w", "Story", DateTimeOffset.UtcNow, [new("ryan", "Ryan", "Character")], []);
-        const string prompt = "Ryan says hello.";
+        var w = new SceneWorkspace("w", "Story", DateTimeOffset.UtcNow, [new("leo", "Leo", "Character")], []);
+        const string prompt = "Leo says hello.";
         var preview = new ScenePromptPreview("shot", ScenePromptReducer.Revision(w), prompt, "Hello", "test",
-            new([], [], [], [new("Ryan speaks", ["ryan"], prompt)]), DurationSeconds: 10);
+            new([], [], [], [new("Leo speaks", ["leo"], prompt)]), DurationSeconds: 10);
         var applied = ScenePromptReducer.Apply(w, preview);
         Assert.Empty(applied.Prompts![0].TimedEvents ?? []);
     }

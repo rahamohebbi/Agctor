@@ -20,17 +20,17 @@ public sealed class MentionObservationPublisherTests
     {
         var intents = new List<MemoryIntent>
         {
-            new() { EntityKey = "ryan", KnowledgeType = "relationships", Attribute = "family", Value = "Father: Raha Mohebbi" },
-            new() { EntityKey = "ryan", KnowledgeType = "profile", Attribute = "workplace", Value = "works at Acme" }
+            new() { EntityKey = "leo", KnowledgeType = "relationships", Attribute = "family", Value = "Father: Maya Chen" },
+            new() { EntityKey = "leo", KnowledgeType = "profile", Attribute = "workplace", Value = "works at Acme" }
         };
 
         var mentions = MentionObservationPublisher.FromMemoryIntents(intents, scenarioId: "s1", sessionId: "sess-1", turnId: "t-3");
 
-        // "Raha Mohebbi", "Acme" (NameToken regex matches capitalized single/pair tokens).
+        // "Maya Chen", "Acme" (NameToken regex matches capitalized single/pair tokens).
         Assert.IsTrue(mentions.Count >= 1);
         foreach (var m in mentions)
         {
-            Assert.AreEqual("ryan", m.WithinEntityKey);
+            Assert.AreEqual("leo", m.WithinEntityKey);
             Assert.AreEqual("scenario", m.Scope.Kind);
             Assert.AreEqual("s1", m.Scope.ScenarioId);
             Assert.AreEqual("sess-1", m.SessionId);
@@ -50,7 +50,7 @@ public sealed class MentionObservationPublisherTests
         {
             new AgctorSDK.Core.ProjectMemory.Resolution.Models.MentionRef
             {
-                MentionId = "m1", SurfaceForm = "Raha", WithinEntityKey = "ryan", SessionId = "sess-xyz"
+                MentionId = "m1", SurfaceForm = "Maya", WithinEntityKey = "leo", SessionId = "sess-xyz"
             }
         };
 
@@ -58,6 +58,6 @@ public sealed class MentionObservationPublisherTests
 
         var snap = acc.Snapshot("sess-xyz");
         Assert.AreEqual(1, snap.Count);
-        Assert.AreEqual("Raha", snap[0].SurfaceForm);
+        Assert.AreEqual("Maya", snap[0].SurfaceForm);
     }
 }

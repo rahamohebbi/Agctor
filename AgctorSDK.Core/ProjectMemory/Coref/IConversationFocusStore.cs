@@ -19,10 +19,10 @@ public interface IConversationFocusStore
 /// <summary>One row of focus state used by coreference resolution and pipeline hints.</summary>
 public sealed class ConversationFocus
 {
-    /// <summary>Canonical slug of the most recently named person (e.g. <c>raha</c>).</summary>
+    /// <summary>Canonical slug of the most recently named person (e.g. <c>maya</c>).</summary>
     public string EntityKey { get; set; } = "";
 
-    /// <summary>Display name as last seen (e.g. <c>Raha Mohebbi</c>) — useful for prompts.</summary>
+    /// <summary>Display name as last seen (e.g. <c>Maya Chen</c>) — useful for prompts.</summary>
     public string DisplayName { get; set; } = "";
 
     /// <summary>UTC instant the focus was last updated.</summary>

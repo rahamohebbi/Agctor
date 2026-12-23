@@ -4,14 +4,14 @@
 
 ## 1. Overview
 
-Today an AGCTOR project stores each canonical person as a folder under `people/<entityKey>/` with an `entity.yaml` plus narrative markdown (`profile.md`, `relationships.md`, …). Mentions inside a scenario — for example `scenarios/people/people/ryan/relationships.md` naming **Raha** as Ryan’s father — are **plain text**. The system has no first-class way to **detect** that this local mention is the same real-world entity as project-root `people/raha/`, and no way to **evolve** that detection across sessions as more evidence arrives.
+Today an AGCTOR project stores each canonical person as a folder under `people/<entityKey>/` with an `entity.yaml` plus narrative markdown (`profile.md`, `relationships.md`, …). Mentions inside a scenario — for example `scenarios/people/people/leo/relationships.md` naming **Maya** as Leo’s father — are **plain text**. The system has no first-class way to **detect** that this local mention is the same real-world entity as project-root `people/maya/`, and no way to **evolve** that detection across sessions as more evidence arrives.
 
 PRD-018 introduces an **actor-first entity-resolution subsystem** that:
 
 1. Treats every mention of an entity as a first-class event.
 2. Accumulates **weighted, inspectable evidence** linking mentions to canonical entities.
 3. Stages linkage in two visible grades — **soft link** (hypothesis, reversible) and **hard link** (canonical, append-only demotion only) — with a **promotion audit** that records *why* we believed the hypothesis at the moment of promotion.
-4. Runs detection **in-session** (fast, recency-rich) and **across sessions** (full registry view) as two cooperating actor pipelines, so the Raha/Ryan case — where session B alone cannot reach the conclusion — is still resolved.
+4. Runs detection **in-session** (fast, recency-rich) and **across sessions** (full registry view) as two cooperating actor pipelines, so the Maya/Leo case — where session B alone cannot reach the conclusion — is still resolved.
 
 The core principle is to *use* the actor model rather than bolt a synchronous resolver onto the ingest path: evidence is a message stream, the per-entity state is an actor, the background reconciler is an actor, and the existing `person-extractor → ingest` flow stays the only path that writes markdown.
 
@@ -34,7 +34,7 @@ The core principle is to *use* the actor model rather than bolt a synchronous re
 ### 2.3 Cross-session detection
 
 1. When a session ends (or hits a checkpoint), a compact **`SessionSummary`** message is emitted with per-mention facts extracted during the session.
-2. The `ReconcilerActor` consumes summaries and runs the resolver signal ensemble (§5.3) across new mentions × existing entities, so conclusions that *only* become visible with the full registry (e.g. Session B’s “Raha” = project-root `people/raha`) are still reached.
+2. The `ReconcilerActor` consumes summaries and runs the resolver signal ensemble (§5.3) across new mentions × existing entities, so conclusions that *only* become visible with the full registry (e.g. Session B’s “Maya” = project-root `people/maya`) are still reached.
 3. Per-entity `ResolutionActor`s accumulate evidence across sessions without any session needing to be “aware of” another.
 
 ### 2.4 Human-in-the-loop and auditability
@@ -45,7 +45,7 @@ The core principle is to *use* the actor model rather than bolt a synchronous re
 ## 3. Non-goals
 
 1. **Replacing the ingest path.** `person-extractor → ingest` is still the only writer of markdown; the resolver emits **intents** that ingest materializes.
-2. **Probabilistic merge of entity *contents*.** Hard-linking `ryan.family[0]` to `people/raha` does **not** copy, merge, or dedupe profile text between folders. Content merges are a future PRD.
+2. **Probabilistic merge of entity *contents*.** Hard-linking `leo.family[0]` to `people/maya` does **not** copy, merge, or dedupe profile text between folders. Content merges are a future PRD.
 3. **Cross-project resolution.** Resolution is scoped to a single project; linking across project roots is out of scope.
 4. **Silent deletion.** No operation removes evidence. Forgetting is modeled as a tombstone with redaction.
 5. **Fully automated promotion without configuration.** The auto threshold must be explicit and overridable per project.
@@ -54,7 +54,7 @@ The core principle is to *use* the actor model rather than bolt a synchronous re
 
 - Entities are discovered from disk by `AgctorSDK.Core/ProjectMemory/Loading/EntityRegistry.cs`, which reads `entity.yaml` (`EntityKey`, `DisplayName`, `Aliases`) and lists required documents.
 - `person-extractor` emits `memoryIntents` JSON that `ingest` writes under `people/` or `scenarios/<id>/people/` (see PRD-016 §4). There is no post-ingest step that links mentions in freshly written documents to other entities.
-- Relationships are free-form markdown (`samples/people-project/scenarios/people/people/ryan/relationships.md` contains the literal string `- Raha`). Nothing tells the system this `Raha` is `people/raha`.
+- Relationships are free-form markdown (`samples/people-project/scenarios/people/people/leo/relationships.md` contains the literal string `- Maya`). Nothing tells the system this `Maya` is `people/maya`.
 - Trace spans already carry `timelineDetailJson` for playground steps; PRD-016 made **Input / Outcome** a convention for drill-down.
 
 ## 5. Requirements
@@ -98,7 +98,7 @@ All messages are plain POCOs under `AgctorSDK.Core/ProjectMemory/Resolution/Mess
 | S4 | **Attribute overlap** | Jaccard / edit-distance over structured fields in `profile.md` / `timeline.md` (birthdate, workplace, hometown). |
 | S5 | **Embedding similarity** | Cosine over profile-text embeddings; tiebreaker when names clash. Provider-pluggable; absence must not be a veto. |
 | S6 | **Graph consistency** | Does a tentative merge introduce contradictions (e.g. two incompatible birthdays, cyclic family ties)? |
-| S7 | **Negative / contradictory** | Explicit user statements (“different Raha”), or contradicting facts. Single strong negative caps confidence below the hard threshold regardless of positives. |
+| S7 | **Negative / contradictory** | Explicit user statements (“different Maya”), or contradicting facts. Single strong negative caps confidence below the hard threshold regardless of positives. |
 
 Confidence = `Σ (weight_i × score_i)` clamped to [0, 1], then subject to the hard-veto rule. Weights are **per-project configuration** (`.agctor/resolution.yaml`) with sane defaults. Each signal record stores `kind`, `score`, `weight`, `rationale`, `producedBy` (actor type + version), and `inputsFingerprint` (hash of the inputs so re-runs are deterministic).
 
@@ -118,7 +118,7 @@ All files are text (YAML) so they show up in diffs and are easy to review. Keep 
 ### 5.5 Edge record schema
 
 ```yaml
-edgeId: "mention:scenario:people/people/ryan#relationships.family[0] -> entity:people/raha"
+edgeId: "mention:scenario:people/people/leo#relationships.family[0] -> entity:people/maya"
 state: soft                # soft | hard | rejected | superseded
 confidence: 0.72
 createdAt: 2026-04-18T12:34:56Z
@@ -131,13 +131,13 @@ signals:
   - kind: aliasMatch
     score: 0.90
     weight: 0.25
-    rationale: "‘Raha’ matches displayName of people/raha (case-insensitive)"
+    rationale: "‘Maya’ matches displayName of people/maya (case-insensitive)"
     producedBy: "AliasMatcher@1"
     inputsFingerprint: "sha256:…"
   - kind: uniqueness
     score: 0.80
     weight: 0.20
-    rationale: "Only one entity with surface ‘Raha’ exists in project"
+    rationale: "Only one entity with surface ‘Maya’ exists in project"
     producedBy: "SurfaceUniqueness@1"
     inputsFingerprint: "sha256:…"
 negatives: []
@@ -159,9 +159,9 @@ promotions: []
 | ID | Requirement |
 | --- | --- |
 | U1 | Add `pm.playground.resolve` trace spans with PRD-016-style **Input / Evidence / Outcome** sections (signals table in the Evidence section). |
-| U2 | Playground transcript rendering surfaces soft links inline (e.g. `Raha ⟶ people/raha (72%)`) with a hover or details link to the evidence panel. |
+| U2 | Playground transcript rendering surfaces soft links inline (e.g. `Maya ⟶ people/maya (72%)`) with a hover or details link to the evidence panel. |
 | U3 | A **Resolution review** tab lists pending soft links sorted by `confidence × recency`, with Confirm / Reject / Needs-more-evidence actions. |
-| U4 | `person-query` responses reflect soft-link grade: “Ryan’s father is **likely** Raha (72%)” vs hard-linked “Ryan’s father is Raha”. |
+| U4 | `person-query` responses reflect soft-link grade: “Leo’s father is **likely** Maya (72%)” vs hard-linked “Leo’s father is Maya”. |
 
 ### 5.8 Configuration
 
@@ -191,8 +191,8 @@ review:
 
 ## 6. Acceptance criteria
 
-1. **Within-session soft link (happy path).** A playground session where the user says “Ryan’s father is Raha” yields, after extractor + reconciler turns, a **soft link** `mention:…ryan#relationships.family[0] → people/raha` with `confidence ≥ softThreshold` and visible Input / Evidence / Outcome sections in the `pm.playground.resolve` trace span.
-2. **Cross-session soft link.** Session A mentions Raha’s details in project root. Session B independently says “Ryan’s father is Raha”. Without either session knowing about the other, the reconciler — after session B’s summary — emits the same soft link as (1). No manual intervention required.
+1. **Within-session soft link (happy path).** A playground session where the user says “Leo’s father is Maya” yields, after extractor + reconciler turns, a **soft link** `mention:…leo#relationships.family[0] → people/maya` with `confidence ≥ softThreshold` and visible Input / Evidence / Outcome sections in the `pm.playground.resolve` trace span.
+2. **Cross-session soft link.** Session A mentions Maya’s details in project root. Session B independently says “Leo’s father is Maya”. Without either session knowing about the other, the reconciler — after session B’s summary — emits the same soft link as (1). No manual intervention required.
 3. **Auto-promotion to hard.** Additional corroborating evidence (e.g. attribute overlap + stable coreference across two more sessions) raises confidence past `hardThreshold`. The resolution actor emits `LinkStateChanged` with `{ from: soft, to: hard, by: auto }`, `.resolution/promotions.log.yaml` gains a row with a signal snapshot, and the mention site is rewritten from `softLinkTo` to `entityRef` via ingest.
 4. **Operator rejection.** From the review tab, operator rejects a soft link. Edge state becomes `rejected`, the reconciler no longer proposes it on subsequent runs until new evidence appears, and existing downstream aggregations drop the edge at their next refresh.
 5. **Demotion.** When a new strong negative is ingested for a previously hard edge, state transitions to `soft` with a demotion row; ingest rewrites `entityRef` back to `softLinkTo`. Nothing is deleted from history.
@@ -213,13 +213,13 @@ review:
 ## 8. Open questions
 
 1. Should **auto-promotion** require two independent *signal families* (as in P1) or two independent *evidence events* (different sessions / different documents)? The stricter reading is safer; the looser one unblocks small projects.
-2. Should a **ContentMergeActor** be in scope later (PRD-019?) to reconcile narrative text between a scenario-scoped `ryan` and a project-root `ryan` once linked, or does that always stay a human job?
+2. Should a **ContentMergeActor** be in scope later (PRD-019?) to reconcile narrative text between a scenario-scoped `leo` and a project-root `leo` once linked, or does that always stay a human job?
 3. How do we expose **negative evidence capture** in the composer UX — a slash command (`/not-same`), a transcript reaction, or only via the review tab?
 4. For **multi-tenant** deployments (future), should `ResolutionActor` grain keys include a tenant segment, and should promotions require a reviewer claim?
 
 ## 9. Why this leans on the actor model
 
-- **Per-entity isolation.** Evidence for `people/raha` is mutated only by `res:<proj>:raha`. No locks on YAML files, no races when two sessions propose links simultaneously.
+- **Per-entity isolation.** Evidence for `people/maya` is mutated only by `res:<proj>:maya`. No locks on YAML files, no races when two sessions propose links simultaneously.
 - **Message log is the audit trail.** Evidence is literally the stream of messages the actor received, projected to disk. That matches what operators want to review.
 - **Backpressure is natural.** Coalescing on `(entityKey, mentionId)` inside the reconciler mailbox is trivial; the same pattern in a synchronous pipeline would need explicit queues and debouncing.
 - **Location-transparent.** The same design works on `InMemory`, Orleans, or Proto.Actor adapters because we only use `IActorRuntimeAdapter` primitives (`SpawnActorAsync`, `SendMessageAsync`, `StopActorAsync`).

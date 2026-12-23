@@ -22,14 +22,14 @@ public sealed class DocumentProjectionServiceTests
         {
             var profilePath = Path.Combine(root, "profile.md");
             await File.WriteAllTextAsync(profilePath,
-                "# Raha Profile\n\n## Basic Info\n\n- Occupation: Software Engineer\n");
+                "# Maya Profile\n\n## Basic Info\n\n- Occupation: Software Engineer\n");
 
             var entity = new EntityRecord
             {
-                EntityKey = "raha",
+                EntityKey = "maya",
                 EntityType = "person",
                 RootPath = root,
-                Metadata = new EntityMetadata { DisplayName = "Raha" },
+                Metadata = new EntityMetadata { DisplayName = "Maya" },
                 DocumentRelativePaths = new List<string> { "profile.md" }
             };
 
@@ -44,10 +44,10 @@ public sealed class DocumentProjectionServiceTests
                     FileName = "profile.md",
                     Original = new MemoryIntent
                     {
-                        EntityKey = "raha",
+                        EntityKey = "maya",
                         KnowledgeType = "person",
                         Attribute = "name",
-                        Value = "Raha",
+                        Value = "Maya",
                         Confidence = 0.9
                     }
                 },
@@ -59,7 +59,7 @@ public sealed class DocumentProjectionServiceTests
                     FileName = "profile.md",
                     Original = new MemoryIntent
                     {
-                        EntityKey = "raha",
+                        EntityKey = "maya",
                         KnowledgeType = "person",
                         Attribute = "age",
                         Value = "45",
@@ -72,7 +72,7 @@ public sealed class DocumentProjectionServiceTests
             Assert.AreEqual(0, res.Issues.Count);
             var updated = await File.ReadAllTextAsync(profilePath).ConfigureAwait(false);
 
-            StringAssert.Contains(updated, "- Name: Raha");
+            StringAssert.Contains(updated, "- Name: Maya");
             StringAssert.Contains(updated, "- Age: 45");
             StringAssert.Contains(updated, "- Occupation: Software Engineer");
         }

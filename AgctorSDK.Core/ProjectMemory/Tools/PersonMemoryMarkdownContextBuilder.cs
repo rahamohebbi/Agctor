@@ -315,8 +315,8 @@ public static class PersonMemoryMarkdownContextBuilder
         if (IsRelationshipCoachingSpec(querySpec))
         {
             sb.AppendLine(externalRag
-                ? "Relationship coaching: use ONLY the retrieved context below. Map who is speaking from relationships when cited (e.g. user → child: ryan means the user is Ryan's parent)."
-                : "Relationship coaching: use ONLY the markdown below. Map who is speaking from relationships.md (e.g. user → child: ryan means the user is Ryan's parent).");
+                ? "Relationship coaching: use ONLY the retrieved context below. Map who is speaking from relationships when cited (e.g. user → child: leo means the user is Leo's parent)."
+                : "Relationship coaching: use ONLY the markdown below. Map who is speaking from relationships.md (e.g. user → child: leo means the user is Leo's parent).");
             sb.AppendLine(
                 "Give advice TO the user in their role toward the named person. Do NOT invent age, grade, hobbies, or timeline events absent from the files.");
             sb.AppendLine(

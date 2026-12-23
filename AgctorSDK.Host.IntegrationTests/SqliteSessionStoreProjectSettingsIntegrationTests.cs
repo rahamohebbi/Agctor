@@ -15,7 +15,7 @@ public sealed class SqliteSessionStoreProjectSettingsIntegrationTests
         try
         {
             var store = new SqliteSessionStore(dbPath);
-            var project = await store.CreateProjectAsync(name: "Raha", scenarioId: "person_3");
+            var project = await store.CreateProjectAsync(name: "Maya", scenarioId: "person_3");
 
             var updated = await store.UpdateProjectAsync(new SessionProject
             {

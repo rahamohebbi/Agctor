@@ -13,16 +13,16 @@ public sealed class MentionIndexActorTests
         {
             new MentionIndexActor.IndexedEntity
             {
-                EntityKey = "raha",
-                EntityPath = "/tmp/raha",
-                DisplayName = "Raha",
-                Aliases = new[] { "Raha Mohebbi" }
+                EntityKey = "maya",
+                EntityPath = "/tmp/maya",
+                DisplayName = "Maya",
+                Aliases = new[] { "Maya Chen" }
             },
             new MentionIndexActor.IndexedEntity
             {
-                EntityKey = "ryan",
-                EntityPath = "/tmp/ryan",
-                DisplayName = "Ryan",
+                EntityKey = "leo",
+                EntityPath = "/tmp/leo",
+                DisplayName = "Leo",
                 Aliases = new List<string>()
             }
         };
@@ -33,9 +33,9 @@ public sealed class MentionIndexActorTests
     public void Finds_Unique_Candidate_For_Rare_Name()
     {
         var idx = BuildIndex();
-        var r = idx.Lookup("Raha");
+        var r = idx.Lookup("Maya");
         Assert.AreEqual(1, r.Candidates.Count);
-        Assert.AreEqual("raha", r.Candidates[0].EntityKey);
+        Assert.AreEqual("maya", r.Candidates[0].EntityKey);
         Assert.AreEqual(1.0, r.Candidates[0].UniquenessScore);
     }
 
@@ -43,7 +43,7 @@ public sealed class MentionIndexActorTests
     public void Case_And_Diacritics_Insensitive()
     {
         var idx = BuildIndex();
-        var r = idx.Lookup("RÄHÄ");
+        var r = idx.Lookup("MÄYÄ");
         Assert.AreEqual(1, r.Candidates.Count);
     }
 
@@ -60,11 +60,11 @@ public sealed class MentionIndexActorTests
     {
         var entities = new[]
         {
-            new MentionIndexActor.IndexedEntity { EntityKey = "raha1", DisplayName = "Raha" },
-            new MentionIndexActor.IndexedEntity { EntityKey = "raha2", DisplayName = "Raha" }
+            new MentionIndexActor.IndexedEntity { EntityKey = "maya1", DisplayName = "Maya" },
+            new MentionIndexActor.IndexedEntity { EntityKey = "maya2", DisplayName = "Maya" }
         };
         var idx = new MentionIndexActor("midx:test", entities);
-        var r = idx.Lookup("Raha");
+        var r = idx.Lookup("Maya");
         Assert.AreEqual(2, r.Candidates.Count);
         Assert.AreEqual(0.5, r.Candidates[0].UniquenessScore);
     }

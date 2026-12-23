@@ -8,7 +8,7 @@ namespace AgctorSDK.Host.IntegrationTests;
 public sealed class PlaygroundFlowAttachmentRoutingTests
 {
     private static PlaygroundFlowRoutingContext PhotoCtx(int count = 1) =>
-        PlaygroundFlowRoutingContextBuilder.Build(count, "caption", "raha");
+        PlaygroundFlowRoutingContextBuilder.Build(count, "caption", "maya");
 
     private static ScenarioFlowRouterPersonaCandidate[] AllCandidates() =>
     [
@@ -24,7 +24,7 @@ public sealed class PlaygroundFlowAttachmentRoutingTests
     {
         var ok = PlaygroundFlowAttachmentRouting.TryPickPersona(
             PhotoCtx(),
-            "this is Raha",
+            "this is Maya",
             AllCandidates(),
             out var persona);
 
@@ -74,11 +74,11 @@ public sealed class PlaygroundFlowAttachmentRoutingTests
     [Fact]
     public void BuildRoutingAppendix_includes_structured_context()
     {
-        var ctx = PlaygroundFlowRoutingContextBuilder.Build(2, "leg day", "raha");
+        var ctx = PlaygroundFlowRoutingContextBuilder.Build(2, "leg day", "maya");
         var text = PlaygroundFlowAttachmentRouting.BuildRoutingAppendix(ctx);
 
         text.Should().Contain("attachmentCount: 2");
         text.Should().Contain("style-coach");
-        text.Should().Contain("raha");
+        text.Should().Contain("maya");
     }
 }

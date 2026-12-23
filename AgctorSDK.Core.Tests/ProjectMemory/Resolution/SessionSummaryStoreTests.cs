@@ -36,9 +36,9 @@ public sealed class SessionSummaryStoreTests
             ProjectId = "p1",
             Mentions = new List<MentionRef>
             {
-                new() { MentionId = "m1", SurfaceForm = "Raha", Scope = ResolutionScope.Project() }
+                new() { MentionId = "m1", SurfaceForm = "Maya", Scope = ResolutionScope.Project() }
             },
-            AssertedFacts = new List<string> { "Raha lives in Ottawa" },
+            AssertedFacts = new List<string> { "Maya lives in Ottawa" },
             NegativeAssertions = new List<string>()
         };
         store.Save(summary);
@@ -47,7 +47,7 @@ public sealed class SessionSummaryStoreTests
         Assert.IsNotNull(loaded);
         Assert.AreEqual("sess-A", loaded!.SessionId);
         Assert.AreEqual(1, loaded.Mentions.Count);
-        Assert.AreEqual("Raha", loaded.Mentions[0].SurfaceForm);
+        Assert.AreEqual("Maya", loaded.Mentions[0].SurfaceForm);
     }
 
     [TestMethod]

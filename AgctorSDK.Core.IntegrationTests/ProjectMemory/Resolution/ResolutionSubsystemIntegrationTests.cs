@@ -29,8 +29,8 @@ public sealed class ResolutionSubsystemIntegrationTests
     public void Setup()
     {
         _projectRoot = Path.Combine(Path.GetTempPath(), "res-int-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(_projectRoot, "people", "raha"));
-        Directory.CreateDirectory(Path.Combine(_projectRoot, "people", "ryan"));
+        Directory.CreateDirectory(Path.Combine(_projectRoot, "people", "maya"));
+        Directory.CreateDirectory(Path.Combine(_projectRoot, "people", "leo"));
     }
 
     [TestCleanup]
@@ -67,8 +67,8 @@ public sealed class ResolutionSubsystemIntegrationTests
 
         var entities = new List<EntityRecord>
         {
-            MakeEntity("raha", "Raha", "Raha Mohebbi"),
-            MakeEntity("ryan", "Ryan")
+            MakeEntity("maya", "Maya", "Maya Chen"),
+            MakeEntity("leo", "Leo")
         };
 
         var policy = new ResolutionPolicy { Enabled = true };
@@ -84,14 +84,14 @@ public sealed class ResolutionSubsystemIntegrationTests
             (id) => new ResolutionSupervisorActor(id, "p1", _projectRoot, runtime, policy, producers, addressing));
         await sup.SpawnAllAsync(entities);
 
-        // Act: reconciler receives a mention of "Raha" while editing ryan's relationships.
+        // Act: reconciler receives a mention of "Maya" while editing leo's relationships.
         var mention = new MentionRef
         {
-            MentionId = "scenario:s1:ryan#relationships.family[0]",
+            MentionId = "scenario:s1:leo#relationships.family[0]",
             Scope = ResolutionScope.Scenario("s1"),
-            SurfaceForm = "Raha",
-            WithinEntityKey = "ryan",
-            SourcePath = "people/ryan/relationships.md",
+            SurfaceForm = "Maya",
+            WithinEntityKey = "leo",
+            SourcePath = "people/leo/relationships.md",
             Field = "relationships.family[0]",
             SessionId = "sess-B",
             TurnId = "turn-2"
@@ -102,14 +102,14 @@ public sealed class ResolutionSubsystemIntegrationTests
             senderId: "test");
 
         // Allow the runtime mailbox to process both the reconciler and the resolution actor.
-        await WaitForIncomingAsync(Path.Combine(_projectRoot, "people", "raha"), TimeSpan.FromSeconds(3));
+        await WaitForIncomingAsync(Path.Combine(_projectRoot, "people", "maya"), TimeSpan.FromSeconds(3));
 
-        // Assert: raha's .resolution/incoming.yaml contains a soft edge for the mention.
-        var store = new ResolutionEdgeStore(Path.Combine(_projectRoot, "people", "raha"));
+        // Assert: maya's .resolution/incoming.yaml contains a soft edge for the mention.
+        var store = new ResolutionEdgeStore(Path.Combine(_projectRoot, "people", "maya"));
         var doc = store.Load();
-        Assert.AreEqual(1, doc.Edges.Count, "expected exactly one inbound edge on raha");
+        Assert.AreEqual(1, doc.Edges.Count, "expected exactly one inbound edge on maya");
         var edge = doc.Edges[0];
-        Assert.AreEqual("raha", edge.TargetEntityKey);
+        Assert.AreEqual("maya", edge.TargetEntityKey);
         Assert.AreEqual(ResolutionEdgeState.Soft, edge.State);
         Assert.IsTrue(edge.Confidence > 0.4, $"expected confidence >0.4, got {edge.Confidence}");
         Assert.AreEqual(mention.MentionId, edge.Mention.MentionId);

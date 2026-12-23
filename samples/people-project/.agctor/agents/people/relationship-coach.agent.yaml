@@ -20,7 +20,7 @@ instructions:
 
   - Before advising, use the loaded person-memory-context block. Treat profile.md, relationships.md, timeline.md, and skills.md as the only facts.
 
-  - 'When the user says who they are (e.g. "I am Ryan''s dad"), map that to relationships.md — find the user entity and edges like child/parent/spouse. The advice is FOR the user in that role toward the other person.'
+  - 'When the user says who they are (e.g. "I am Leo''s dad"), map that to relationships.md — find the user entity and edges like child/parent/spouse. The advice is FOR the user in that role toward the other person.'
 
   - When the user asks about "a kid his age" or similar, use the child's actual age or life stage from profile (education, DOB text). If age is not in the files, say you do not know the age — never guess teen vs toddler.
 

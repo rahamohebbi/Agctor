@@ -45,8 +45,8 @@ public sealed class CorefFocusAndResolverTests
 
             var focus = new ConversationFocus
             {
-                EntityKey = "raha",
-                DisplayName = "Raha Mohebbi",
+                EntityKey = "maya",
+                DisplayName = "Maya Chen",
                 UpdatedBySessionId = "session-A",
                 Source = "extracted"
             };
@@ -56,8 +56,8 @@ public sealed class CorefFocusAndResolverTests
             var freshStore = new ConversationFocusStore();
             var loaded = await freshStore.LoadAsync(temp, "person_1").ConfigureAwait(false);
             Assert.IsNotNull(loaded);
-            Assert.AreEqual("raha", loaded!.EntityKey);
-            Assert.AreEqual("Raha Mohebbi", loaded.DisplayName);
+            Assert.AreEqual("maya", loaded!.EntityKey);
+            Assert.AreEqual("Maya Chen", loaded.DisplayName);
 
             // Different scenario must not see another scenario's focus.
             var other = await freshStore.LoadAsync(temp, "person_2").ConfigureAwait(false);
@@ -72,22 +72,22 @@ public sealed class CorefFocusAndResolverTests
     [TestMethod]
     public async Task LlmCorefResolver_Rewrites_PronounishMessage_UsingFocus()
     {
-        var llm = new ScriptedLlm("{\"changed\":true,\"rewrittenMessage\":\"Raha likes to play basketball as well\",\"activeSubject\":\"raha\"}");
+        var llm = new ScriptedLlm("{\"changed\":true,\"rewrittenMessage\":\"Maya likes to play basketball as well\",\"activeSubject\":\"maya\"}");
         var resolver = new LlmConversationCoreferenceResolver(llm);
         var resolution = await resolver.ResolveAsync(new CoreferenceRequest
         {
             UserMessage = "He likes to play basketball as well",
-            ConversationPrefix = "User: My name is Raha and I am currently living in California.\n",
-            CurrentFocus = new ConversationFocus { EntityKey = "raha", DisplayName = "Raha" },
+            ConversationPrefix = "User: My name is Maya and I am currently living in Harborview.\n",
+            CurrentFocus = new ConversationFocus { EntityKey = "maya", DisplayName = "Maya" },
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya" }
             }
         }).ConfigureAwait(false);
 
         Assert.IsTrue(resolution.Changed);
-        StringAssert.Contains(resolution.RewrittenMessage, "Raha");
-        Assert.AreEqual("raha", resolution.ActiveSubjectEntityKey);
+        StringAssert.Contains(resolution.RewrittenMessage, "Maya");
+        Assert.AreEqual("maya", resolution.ActiveSubjectEntityKey);
     }
 
     [TestMethod]
@@ -97,12 +97,12 @@ public sealed class CorefFocusAndResolverTests
         var resolver = new LlmConversationCoreferenceResolver(llm);
         var resolution = await resolver.ResolveAsync(new CoreferenceRequest
         {
-            UserMessage = "Raha lives in Tehran now",
+            UserMessage = "Maya lives in Riverton now",
             ConversationPrefix = "User: hi\n",
             CurrentFocus = new ConversationFocus { EntityKey = "person1", DisplayName = "Person 1" },
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya" }
             }
         }).ConfigureAwait(false);
 
@@ -119,18 +119,18 @@ public sealed class CorefFocusAndResolverTests
         var resolver = new LlmConversationCoreferenceResolver(llm);
         var resolution = await resolver.ResolveAsync(new CoreferenceRequest
         {
-            UserMessage = "Ryan is Raha's son. Ryan's imagination is amazing.",
+            UserMessage = "Leo is Maya's son. Leo's imagination is amazing.",
             ConversationPrefix = "",
-            CurrentFocus = new ConversationFocus { EntityKey = "raha", DisplayName = "Raha" },
+            CurrentFocus = new ConversationFocus { EntityKey = "maya", DisplayName = "Maya" },
             KnownEntities = new[]
             {
-                new KnownEntity { EntityKey = "raha", DisplayName = "Raha Mohebbi" },
-                new KnownEntity { EntityKey = "ryan", DisplayName = "Ryan" }
+                new KnownEntity { EntityKey = "maya", DisplayName = "Maya Chen" },
+                new KnownEntity { EntityKey = "leo", DisplayName = "Leo" }
             }
         }).ConfigureAwait(false);
 
         Assert.IsFalse(resolution.Changed);
-        Assert.AreEqual("raha", resolution.ActiveSubjectEntityKey,
+        Assert.AreEqual("maya", resolution.ActiveSubjectEntityKey,
             "Subject disambiguation belongs to FocusSubjectResolver, not coref rewrite.");
         Assert.AreEqual(0, llm.CallCount);
     }
@@ -138,20 +138,20 @@ public sealed class CorefFocusAndResolverTests
     [TestMethod]
     public async Task LlmCorefResolver_RejectsResponses_WithUnknownSlug()
     {
-        // The model tries to invent a brand-new slug ("ryan") that is not in the whitelist.
-        var llm = new ScriptedLlm("{\"changed\":true,\"rewrittenMessage\":\"ryan likes basketball\",\"activeSubject\":\"ryan\"}");
+        // The model tries to invent a brand-new slug ("leo") that is not in the whitelist.
+        var llm = new ScriptedLlm("{\"changed\":true,\"rewrittenMessage\":\"leo likes basketball\",\"activeSubject\":\"leo\"}");
         var resolver = new LlmConversationCoreferenceResolver(llm);
         var resolution = await resolver.ResolveAsync(new CoreferenceRequest
         {
             UserMessage = "He likes basketball",
             ConversationPrefix = "User: prior\n",
-            CurrentFocus = new ConversationFocus { EntityKey = "raha", DisplayName = "Raha" },
-            KnownEntities = new[] { new KnownEntity { EntityKey = "raha", DisplayName = "Raha" } }
+            CurrentFocus = new ConversationFocus { EntityKey = "maya", DisplayName = "Maya" },
+            KnownEntities = new[] { new KnownEntity { EntityKey = "maya", DisplayName = "Maya" } }
         }).ConfigureAwait(false);
 
         Assert.IsFalse(resolution.Changed,
             "Resolver must not accept rewrites that mention slugs outside the whitelist.");
-        Assert.AreEqual("raha", resolution.ActiveSubjectEntityKey,
+        Assert.AreEqual("maya", resolution.ActiveSubjectEntityKey,
             "ActiveSubject should fall back to the previously known focus.");
     }
 
@@ -165,7 +165,7 @@ public sealed class CorefFocusAndResolverTests
         {
             UserMessage = longMessage,
             ConversationPrefix = "x",
-            KnownEntities = new[] { new KnownEntity { EntityKey = "raha", DisplayName = "Raha" } }
+            KnownEntities = new[] { new KnownEntity { EntityKey = "maya", DisplayName = "Maya" } }
         }).ConfigureAwait(false);
 
         Assert.IsFalse(resolution.Changed);
@@ -182,9 +182,9 @@ public sealed class CorefFocusAndResolverTests
             CopyDir(src, temp);
 
             // Use heuristic resolver to keep this test deterministic; we are validating focus persistence.
-            var focusJson = """{"activeSubject":"raha","reason":"self-intro"}""";
+            var focusJson = """{"activeSubject":"maya","reason":"self-intro"}""";
             var llmExtract = new ScriptedLlm(focusJson,
-                """{"memoryIntents":[{"entityKey":"raha","knowledgeType":"profile_fact","attribute":"name","value":"Raha","confidence":1}]}""");
+                """{"memoryIntents":[{"entityKey":"maya","knowledgeType":"profile_fact","attribute":"name","value":"Maya","confidence":1}]}""");
 
             var services = new ServiceCollection();
             services.AddAgctorProjectMemory();
@@ -198,21 +198,21 @@ public sealed class CorefFocusAndResolverTests
                 ProjectRoot = temp,
                 ScenarioId = "person_1",
                 SessionId = "session-A",
-                UserMessage = "My name is Raha and I am currently living in California, Irvine city",
+                UserMessage = "My name is Maya and I am currently living in Harborview",
                 Mode = ProjectMemoryPipelineMode.IngestOnly
             }).ConfigureAwait(false);
             Assert.IsTrue(first.Success, first.FinalText);
 
-            // Focus file must exist with raha as the active subject so a new browser session inherits it.
+            // Focus file must exist with maya as the active subject so a new browser session inherits it.
             var focusFile = ConversationFocusPaths.FocusFile(temp, "person_1");
             Assert.IsTrue(File.Exists(focusFile), "Focus file should be written after extraction.");
             var focusYaml = await File.ReadAllTextAsync(focusFile).ConfigureAwait(false);
-            StringAssert.Contains(focusYaml, "entityKey: raha");
+            StringAssert.Contains(focusYaml, "entityKey: maya");
 
             // A fresh focus-store load (independent of pipeline) must see the saved focus.
             var loaded = await new ConversationFocusStore().LoadAsync(temp, "person_1").ConfigureAwait(false);
             Assert.IsNotNull(loaded);
-            Assert.AreEqual("raha", loaded!.EntityKey);
+            Assert.AreEqual("maya", loaded!.EntityKey);
         }
         finally
         {
@@ -224,10 +224,10 @@ public sealed class CorefFocusAndResolverTests
     public async Task Coordinator_RewritesPronoun_AndPersistsFocus_AcrossSessions()
     {
         // LLM ordering: focus-subject -> coref rewrite -> (extract later in persist step).
-        var focusJson = "{\"activeSubject\":\"raha\",\"reason\":\"pronoun-turn\"}";
-        var rewriteJson = "{\"changed\":true,\"rewrittenMessage\":\"Raha likes basketball\",\"activeSubject\":\"raha\"}";
+        var focusJson = "{\"activeSubject\":\"maya\",\"reason\":\"pronoun-turn\"}";
+        var rewriteJson = "{\"changed\":true,\"rewrittenMessage\":\"Maya likes basketball\",\"activeSubject\":\"maya\"}";
         var extractJson =
-            "{\"memoryIntents\":[{\"entityKey\":\"raha\",\"knowledgeType\":\"preference\",\"attribute\":\"sport\",\"value\":\"basketball\",\"confidence\":1}]}";
+            "{\"memoryIntents\":[{\"entityKey\":\"maya\",\"knowledgeType\":\"preference\",\"attribute\":\"sport\",\"value\":\"basketball\",\"confidence\":1}]}";
         var llm = new ScriptedLlm(focusJson, rewriteJson, extractJson);
 
         var src = Path.Combine(RepoRoot(), "samples", "people-project");
@@ -236,11 +236,11 @@ public sealed class CorefFocusAndResolverTests
         {
             CopyDir(src, temp);
 
-            // Seed focus on raha so the resolver has a target for "He".
+            // Seed focus on maya so the resolver has a target for "He".
             var seedFocus = new ConversationFocus
             {
-                EntityKey = "raha",
-                DisplayName = "Raha",
+                EntityKey = "maya",
+                DisplayName = "Maya",
                 UpdatedBySessionId = "session-seed",
                 Source = "extracted"
             };
@@ -256,14 +256,14 @@ public sealed class CorefFocusAndResolverTests
                 temp,
                 scenarioId: "person_1",
                 userMessage: "He likes basketball",
-                conversationPrefix: "User: My name is Raha.\n",
+                conversationPrefix: "User: My name is Maya.\n",
                 cancellationToken: default).ConfigureAwait(false);
 
             Assert.IsTrue(result.Changed, "Coordinator should hand back the resolver's rewritten message.");
-            Assert.AreEqual("Raha likes basketball", result.ResolvedUserMessage);
-            Assert.AreEqual("raha", result.ActiveSubjectKey);
+            Assert.AreEqual("Maya likes basketball", result.ResolvedUserMessage);
+            Assert.AreEqual("maya", result.ActiveSubjectKey);
 
-            // Persist focus from the simulated extractor output and confirm a fresh store sees raha.
+            // Persist focus from the simulated extractor output and confirm a fresh store sees maya.
             await coordinator.PersistFocusFromExtractAsync(
                 temp,
                 scenarioId: "person_1",
@@ -275,7 +275,7 @@ public sealed class CorefFocusAndResolverTests
 
             var reloaded = await new ConversationFocusStore().LoadAsync(temp, "person_1").ConfigureAwait(false);
             Assert.IsNotNull(reloaded);
-            Assert.AreEqual("raha", reloaded!.EntityKey);
+            Assert.AreEqual("maya", reloaded!.EntityKey);
         }
         finally
         {

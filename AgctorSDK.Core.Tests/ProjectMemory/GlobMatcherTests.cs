@@ -9,8 +9,8 @@ public sealed class GlobMatcherTests
     [TestMethod]
     public void Star_MatchesSingleSegment()
     {
-        Assert.IsTrue(GlobMatcher.IsMatch("people/raha/profile.md", "people/*/profile.md"));
-        Assert.IsFalse(GlobMatcher.IsMatch("people/raha/extra/profile.md", "people/*/profile.md"));
+        Assert.IsTrue(GlobMatcher.IsMatch("people/maya/profile.md", "people/*/profile.md"));
+        Assert.IsFalse(GlobMatcher.IsMatch("people/maya/extra/profile.md", "people/*/profile.md"));
     }
 
     [TestMethod]

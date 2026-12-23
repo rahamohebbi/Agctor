@@ -180,7 +180,7 @@ public static class PersonLifeSignalsReader
     {
         month = day = 0;
         raw = raw.Trim().TrimEnd('.');
-        // Curator output often uses ordinals ("22nd May 1980"); strip them before TryParse.
+        // Curator output often uses ordinals ("14th March 1988"); strip them before TryParse.
         var normalized = Regex.Replace(raw, @"(\d{1,2})(?:st|nd|rd|th)\b", "$1", RegexOptions.IgnoreCase).Trim();
 
         foreach (var culture in new[] { CultureInfo.InvariantCulture, CultureInfo.CurrentCulture })
@@ -202,7 +202,7 @@ public static class PersonLifeSignalsReader
             return true;
         }
 
-        // "22 May" or "22 May 1980" after ordinal normalization.
+        // "22 May" or "14 March 1988" after ordinal normalization.
         var dayMonth = Regex.Match(normalized, @"(?i)^(\d{1,2})\s+([A-Za-z]+)(?:\s+\d{2,4})?$");
         if (dayMonth.Success
             && DateTime.TryParse($"{dayMonth.Groups[1].Value} {dayMonth.Groups[2].Value}", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dmDate))

@@ -25,7 +25,7 @@ Operators cannot:
 3. **First-class `people` scenario** — a declarative scenario `id: "people"` suitable for people/person-oriented chat and memory workflows, listed alongside scripted demos.
 4. **Hybrid scenario kinds** — **declarative** scenarios (generic setup from JSON only) and **scripted** scenarios (existing C# `SetupAsync` for CodeGraph/code-gen) both appear in one catalog; JSON holds **metadata + agent roster** for both where possible.
 5. **Dashboard UX** — simple editor: list scenarios, add/remove **agent type ids** per scenario, save validated changes to the user file.
-6. **Chat linkage** — each **chat project** stores a **`scenarioId`** referencing the catalog; APIs and UI validate it. **Display name** of the project remains user-defined (e.g. “Raha Mohebbi”); **scenario** selects the agent bundle / semantic class.
+6. **Chat linkage** — each **chat project** stores a **`scenarioId`** referencing the catalog; APIs and UI validate it. **Display name** of the project remains user-defined (e.g. “Maya Chen”); **scenario** selects the agent bundle / semantic class.
 
 ---
 
@@ -248,7 +248,7 @@ flowchart LR
 ### 10.3 UI
 
 - Playground, Projects, Pipeline: **scenario** dropdown populated from `GET /api/scenarios` (not hardcoded people/person/custom type text fields).
-- **Project display name** remains free text (e.g. “Raha Mohebbi”, “Portable Toilet business — Irvine”).
+- **Project display name** remains free text (e.g. “Maya Chen”, “Portable Toilet business — Harborview”).
 - **Follow-up:** Remove **custom project type** text fields from JS once `scenarioId` is authoritative.
 
 ### 10.4 Relationship to global “Apply scenario”

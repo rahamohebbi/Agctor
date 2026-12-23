@@ -48,25 +48,25 @@ public sealed class ResolutionAnnotatorTests
     [TestMethod]
     public void AnnotateInline_SoftLink_Adds_SoftLinked_Footnote()
     {
-        var e = Seed("raha", "Raha", ResolutionEdgeState.Soft, 0.72);
+        var e = Seed("maya", "Maya", ResolutionEdgeState.Soft, 0.72);
         var annotator = ResolutionAnnotator.FromEntities(new[] { e });
 
-        var annotated = annotator.AnnotateInline("Ryan's father is Raha.");
+        var annotated = annotator.AnnotateInline("Leo's father is Maya.");
 
         StringAssert.Contains(annotated, "soft-linked");
-        StringAssert.Contains(annotated, "raha");
+        StringAssert.Contains(annotated, "maya");
         StringAssert.Contains(annotated, "72%");
     }
 
     [TestMethod]
     public void AnnotateInline_HardLink_Uses_Arrow_Footnote()
     {
-        var e = Seed("raha", "Raha", ResolutionEdgeState.Hard, 0.95);
+        var e = Seed("maya", "Maya", ResolutionEdgeState.Hard, 0.95);
         var annotator = ResolutionAnnotator.FromEntities(new[] { e });
 
-        var annotated = annotator.AnnotateInline("Ryan's father is Raha.");
+        var annotated = annotator.AnnotateInline("Leo's father is Maya.");
 
-        StringAssert.Contains(annotated, "→ raha");
+        StringAssert.Contains(annotated, "→ maya");
         Assert.IsFalse(annotated.Contains("soft-linked"));
     }
 

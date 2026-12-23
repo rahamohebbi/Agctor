@@ -21,8 +21,8 @@ public class ProjectMemoryPersonaLlmRunnerPromptTests
 
         var prior = new List<SessionTurn>
         {
-            new() { Sequence = 1, Role = SessionRole.User, Content = "What is Ryan's relation to Raha?" },
-            new() { Sequence = 2, Role = SessionRole.Assistant, Content = "Ryan is their child.", AgentId = "person-query" }
+            new() { Sequence = 1, Role = SessionRole.User, Content = "What is Leo's relation to Maya?" },
+            new() { Sequence = 2, Role = SessionRole.Assistant, Content = "Leo is their child.", AgentId = "person-query" }
         };
 
         var prompt = ProjectMemoryPersonaLlmRunner.BuildPlaygroundPrompt(
@@ -31,7 +31,7 @@ public class ProjectMemoryPersonaLlmRunnerPromptTests
             "try again");
 
         prompt.Should().Contain("Conversation so far");
-        prompt.Should().Contain("What is Ryan's relation to Raha?");
+        prompt.Should().Contain("What is Leo's relation to Maya?");
         prompt.Should().Contain("Latest user message:");
         prompt.Should().Contain("try again");
     }

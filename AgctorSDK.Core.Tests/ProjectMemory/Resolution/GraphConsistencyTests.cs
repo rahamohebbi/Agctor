@@ -12,8 +12,8 @@ public sealed class GraphConsistencyTests
     {
         var ctx = new SignalContext
         {
-            Mention = new MentionRef { WithinEntityKey = "raha" },
-            CandidateEntityKey = "raha"
+            Mention = new MentionRef { WithinEntityKey = "maya" },
+            CandidateEntityKey = "maya"
         };
         var s = new GraphConsistency().Score(ctx, new ResolutionPolicy());
         Assert.IsNotNull(s);
@@ -25,8 +25,8 @@ public sealed class GraphConsistencyTests
     {
         var ctx = new SignalContext
         {
-            Mention = new MentionRef { WithinEntityKey = "ryan" },
-            CandidateEntityKey = "raha"
+            Mention = new MentionRef { WithinEntityKey = "leo" },
+            CandidateEntityKey = "maya"
         };
         var s = new GraphConsistency().Score(ctx, new ResolutionPolicy());
         Assert.IsNotNull(s);

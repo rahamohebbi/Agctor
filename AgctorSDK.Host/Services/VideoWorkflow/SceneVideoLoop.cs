@@ -1605,7 +1605,7 @@ public sealed partial class SceneVideoLoop(IAgentRunStore runs, ISceneMemoryStor
         choices.Add(new("matching", available ? "Recreate a closely matching instrumental" : "Recreate matching instrumental · setup needed", available ? null : true));
         choices.Add(new("matching-clean", "Cleaner recreation · allow more variation", available ? null : true));
         choices.Add(new("cancel", "Stop here"));
-        Ask(run, "narration-background", "Choose the background under your approved narration. Preserve keeps the original music as closely as voice removal allows. Recreate uses the actual background as an audio reference to retain its melody, rhythm, instruments and progression; you will compare the result before approval." +
+        Ask(run, "narration-background", "Choose the background under your approved narration. Preserve keeps the original music as closely as voice removal allows. Recreate uses the actual background as an audio reference to retain its nora, rhythm, instruments and progression; you will compare the result before approval." +
             (available ? "" : " Matching music needs the reference-audio music service to be configured first."), choices);
     }
 

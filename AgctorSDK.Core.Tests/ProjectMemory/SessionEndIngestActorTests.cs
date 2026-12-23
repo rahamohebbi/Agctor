@@ -56,7 +56,7 @@ public sealed class SessionEndIngestActorTests
             SessionId = session.SessionId,
             Sequence = 1,
             Role = SessionRole.User,
-            Content = "Ryan likes soccer"
+            Content = "Leo likes soccer"
         });
         await store.AppendTurnAsync(new SessionTurn
         {
@@ -78,7 +78,7 @@ public sealed class SessionEndIngestActorTests
         runner.LastRequest.Should().NotBeNull();
         runner.LastRequest!.Mode.Should().Be(ProjectMemoryPipelineMode.IngestOnly);
         runner.LastRequest.ScenarioId.Should().Be("person_3");
-        runner.LastRequest.UserMessage.Should().Contain("Ryan likes soccer");
+        runner.LastRequest.UserMessage.Should().Contain("Leo likes soccer");
 
         var summary = await store.GetSummaryAsync(session.SessionId);
         summary.Should().NotBeNull();
@@ -103,7 +103,7 @@ public sealed class SessionEndIngestActorTests
 
         var store = new FakeSessionStore();
         var session = await store.CreateSessionAsync(projectId: "proj-1");
-        await store.CreateProjectAsync("proj-1", "People", scenarioId, focusEntityKey: "raha");
+        await store.CreateProjectAsync("proj-1", "People", scenarioId, focusEntityKey: "maya");
         var attachJson = SessionAttachmentJson.Serialize(SessionAttachmentJson.FromAssetIds(["photo-a"]));
         await store.AppendTurnAsync(new SessionTurn
         {
@@ -122,7 +122,7 @@ public sealed class SessionEndIngestActorTests
 
         pipeline.QueuedAssetIds.Should().Contain("photo-a");
         pipeline.LastUserMessage.Should().Contain("remember");
-        pipeline.LastFocus.Should().Be("raha");
+        pipeline.LastFocus.Should().Be("maya");
 
         if (Directory.Exists(root))
             Directory.Delete(root, recursive: true);

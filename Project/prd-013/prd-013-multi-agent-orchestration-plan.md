@@ -23,7 +23,7 @@ This plan defines **phased** orchestration so implementation stays testable and 
 | --- | --- |
 | **Canonical truth on disk** | Agents **propose** changes; curator/projection **commits** under project root with existing guards. |
 | **Strict intent contract** | Extractor output must match what `IMemoryIntentProcessor` / routing expects (avoid arbitrary JSON shapes). |
-| **Separation of chat vs project** | Session transcript = conversation; **entity facts** live in project files; reasoners **read project** for “what we know about Raha.” |
+| **Separation of chat vs project** | Session transcript = conversation; **entity facts** live in project files; reasoners **read project** for “what we know about Maya.” |
 | **Actor-friendly handoffs** | Prefer **typed messages** between actors over one mega-prompt; enables tracing and replay. |
 | **Observable runs** | Each orchestrated run has a **correlation id** / trace: which agents ran, which files touched. |
 
@@ -88,7 +88,7 @@ flowchart LR
 - [ ] **Single entry API** for Dashboard or MCP: e.g. `POST /api/project-memory/orchestrator/run` (name TBD).
 - [ ] **Tests:** integration tests with temp `people-project` fixture; assert files change when ingest path runs.
 
-**Exit:** One end-to-end demo: paste “Raha is 45…”, see `people/…` updated, then second call answers using retrieved context.
+**Exit:** One end-to-end demo: paste “Maya is 45…”, see `people/…` updated, then second call answers using retrieved context.
 
 ### Phase 2 — UX: “Scenario” or “Agent group” in Dashboard
 

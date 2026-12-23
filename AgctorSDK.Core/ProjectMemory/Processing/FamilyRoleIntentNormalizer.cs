@@ -270,9 +270,9 @@ public static class FamilyRoleIntentNormalizer
             return fuzzy.EntityKey;
         }
 
-        // Brand-new folder slug (e.g. first mention of "Melody") — keep slug so ingest can bootstrap.
+        // Brand-new folder slug (e.g. first mention of "Nora") — keep slug so ingest can bootstrap.
         // If exactly one on-disk entity is within edit distance 1 of this slug and the user text does not
-        // corroborate that entity's display name, treat as an unresolved typo (e.g. rafa vs raha).
+        // corroborate that entity's display name, treat as an unresolved typo (e.g. maia vs maya).
         var near = NearNeighborEntities(leafNorm, discovered);
         if (near.Count >= 2)
         {

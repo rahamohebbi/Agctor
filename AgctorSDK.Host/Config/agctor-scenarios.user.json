@@ -267,7 +267,7 @@
             "mode": "sequential",
             "condition": null,
             "conditionMatch": null,
-            "llmRoutingHint": "Use when the user shares new facts about a person, or asks to save/persist/write what was said.\nExamples: Ryan is 12; his favorite color is blue; please save this; persist what we know.",
+            "llmRoutingHint": "Use when the user shares new facts about a person, or asks to save/persist/write what was said.\nExamples: Leo is 12; his favorite color is blue; please save this; persist what we know.",
             "loopConfig": null
           },
           {
@@ -277,7 +277,7 @@
             "mode": "sequential",
             "condition": null,
             "conditionMatch": null,
-            "llmRoutingHint": "Use when the user asks factual questions (who/what/when) without asking to save.\nExamples: Who is Ryan? What do we know about Mom? What is her favorite color?",
+            "llmRoutingHint": "Use when the user asks factual questions (who/what/when) without asking to save.\nExamples: Who is Leo? What do we know about Mom? What is her favorite color?",
             "loopConfig": null
           },
           {

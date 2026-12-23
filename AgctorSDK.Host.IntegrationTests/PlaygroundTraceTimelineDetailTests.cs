@@ -46,7 +46,7 @@ public sealed class PlaygroundTraceTimelineDetailTests
                 new OutOfSchemaFactProposal
                 {
                     ProposalId = "abc",
-                    EntityKey = "raha",
+                    EntityKey = "maya",
                     KnowledgeType = "pets",
                     Attribute = "dogs",
                     Value = "two",

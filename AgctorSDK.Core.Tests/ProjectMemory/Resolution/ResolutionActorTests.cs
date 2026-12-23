@@ -33,7 +33,7 @@ public sealed class ResolutionActorTests
     private static ResolveCandidate Candidate(string surface, int total = 1, string? negation = null) => new()
     {
         Mention = new MentionRef { SurfaceForm = surface, MentionId = $"mention:{surface}" },
-        CandidateEntityKey = "raha",
+        CandidateEntityKey = "maya",
         CandidateEntityPath = "ignored",
         TotalEntitiesMatchingSurface = total,
         SessionNegativeAssertions = negation == null ? new List<string>() : new List<string> { negation }
@@ -49,7 +49,7 @@ public sealed class ResolutionActorTests
             new SurfaceUniqueness(),
             new NegativeAssertions()
         };
-        return new ResolutionActor("res:test:raha", "raha", "Raha", new[] { "Raha Mohebbi" }, store, policy, producers);
+        return new ResolutionActor("res:test:maya", "maya", "Maya", new[] { "Maya Chen" }, store, policy, producers);
     }
 
     [TestMethod]
@@ -58,7 +58,7 @@ public sealed class ResolutionActorTests
         var actor = MakeActor();
         await actor.InitializeAsync();
 
-        var env = new MessageEnvelope(Candidate("Raha"));
+        var env = new MessageEnvelope(Candidate("Maya"));
         var resp = await actor.ReceiveAsync(env);
 
         var ev = (EvidenceAppended)resp.Payload;
@@ -74,7 +74,7 @@ public sealed class ResolutionActorTests
     {
         var actor = MakeActor();
         await actor.InitializeAsync();
-        var env = new MessageEnvelope(Candidate("Raha"));
+        var env = new MessageEnvelope(Candidate("Maya"));
 
         await actor.ReceiveAsync(env);
         await actor.ReceiveAsync(env);
@@ -91,7 +91,7 @@ public sealed class ResolutionActorTests
         var actor = MakeActor();
         await actor.InitializeAsync();
 
-        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Raha")));
+        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Maya")));
         var doc = new ResolutionEdgeStore(_root).Load();
         var edgeId = doc.Edges[0].EdgeId;
 
@@ -118,7 +118,7 @@ public sealed class ResolutionActorTests
         var actor = MakeActor(policy);
         await actor.InitializeAsync();
 
-        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Raha")));
+        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Maya")));
         var doc = new ResolutionEdgeStore(_root).Load();
         // Two families (alias + uniqueness) should both fire; confidence >= 0.90.
         Assert.IsTrue(doc.Edges[0].Confidence >= 0.90, $"got {doc.Edges[0].Confidence}");
@@ -136,7 +136,7 @@ public sealed class ResolutionActorTests
         var actor = MakeActor(policy);
         await actor.InitializeAsync();
 
-        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Raha", negation: "different Raha")));
+        await actor.ReceiveAsync(new MessageEnvelope(Candidate("Maya", negation: "different Maya")));
         var doc = new ResolutionEdgeStore(_root).Load();
         Assert.AreEqual(ResolutionEdgeState.Soft, doc.Edges[0].State);
         Assert.IsTrue(doc.Edges[0].Confidence < policy.HardThreshold, $"got {doc.Edges[0].Confidence}");

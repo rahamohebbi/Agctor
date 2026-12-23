@@ -39,11 +39,11 @@ public sealed class ResolutionScope
 /// </summary>
 public sealed class MentionRef
 {
-    public string MentionId { get; set; } = "";           // stable, e.g. "scenario:s1:ryan#relationships.family[0]"
+    public string MentionId { get; set; } = "";           // stable, e.g. "scenario:s1:leo#relationships.family[0]"
     public ResolutionScope Scope { get; set; } = ResolutionScope.Project();
-    public string SurfaceForm { get; set; } = "";         // raw text as seen, e.g. "Raha"
+    public string SurfaceForm { get; set; } = "";         // raw text as seen, e.g. "Maya"
     public string? WithinEntityKey { get; set; }          // host entity folder key if the mention lives inside another entity
-    public string? SourcePath { get; set; }               // relative path (e.g. "people/ryan/relationships.md")
+    public string? SourcePath { get; set; }               // relative path (e.g. "people/leo/relationships.md")
     public string? Field { get; set; }                    // logical field, e.g. "relationships.family[0]"
     public string? SessionId { get; set; }
     public string? TurnId { get; set; }

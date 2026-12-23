@@ -5,7 +5,7 @@
 # schemaVersion: 1
 # items:
 #   - proposalId: "ab12…"   # SHA-256 hex of canonical intent fields
-#     entityKey: "raha"
+#     entityKey: "maya"
 #     knowledgeType: "pets"
 #     attribute: "dogs"
 #     value: "two dogs"

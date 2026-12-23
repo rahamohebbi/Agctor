@@ -197,15 +197,15 @@ public sealed class ScenePromptTests : IDisposable
     }
 
     [Theory]
-    [InlineData("moves protectively beside Ryan", "Character", "Ryan")]
+    [InlineData("moves protectively beside Leo", "Character", "Leo")]
     [InlineData("tries to block the slime", "Object", "Slime")]
     public async Task Descriptive_action_preserves_verb_and_participant_without_inventing_effects(string action, string kind, string name)
     {
         var store = Store(); var workspace = await store.CreateAsync("Descriptive action");
-        workspace = await store.AddEntityAsync(workspace.Id, "Raha", "Character");
+        workspace = await store.AddEntityAsync(workspace.Id, "Maya", "Character");
         workspace = await store.AddEntityAsync(workspace.Id, name, kind);
         var actor = workspace.Entities[0]; var target = workspace.Entities[1];
-        var prompt = "Raha " + action;
+        var prompt = "Maya " + action;
         var preview = new ScenePromptPreview(Guid.NewGuid().ToString("N"), ScenePromptReducer.Revision(workspace), prompt, "", "test",
             new(Array.Empty<ScenePromptEntity>(), new[] { new ScenePromptChange(actor.Id, "action", action, target.Id, false, prompt) }, Array.Empty<string>()));
         await store.ApplyPromptAsync(workspace.Id, preview);
@@ -221,13 +221,13 @@ public sealed class ScenePromptTests : IDisposable
     public async Task Matching_props_with_distinct_refs_remain_separate_and_targeted_dialogue_is_preserved()
     {
         var store = Store(); var workspace = await store.CreateAsync("Matching swords");
-        const string prompt = "Raha and Ryan draw matching glowing swords. Raha says to Ryan: We fight together!";
+        const string prompt = "Maya and Leo draw matching glowing swords. Maya says to Leo: We fight together!";
         var preview = new ScenePromptPreview(Guid.NewGuid().ToString("N"), ScenePromptReducer.Revision(workspace), prompt, "", "test",
-            new(new[] { new ScenePromptEntity("raha", "Raha", "Character"), new("ryan", "Ryan", "Character"),
+            new(new[] { new ScenePromptEntity("maya", "Maya", "Character"), new("leo", "Leo", "Character"),
                 new("sword_a", "glowing sword", "Object"), new("sword_b", "glowing sword", "Object") },
-                new[] { new ScenePromptChange("sword_a", "held_by", "", "raha", false, "draw matching glowing swords"),
-                    new("sword_b", "held_by", "", "ryan", false, "draw matching glowing swords"),
-                    new("raha", "speech", "We fight together!", "ryan", false, "Raha says to Ryan: We fight together!") }, Array.Empty<string>()));
+                new[] { new ScenePromptChange("sword_a", "held_by", "", "maya", false, "draw matching glowing swords"),
+                    new("sword_b", "held_by", "", "leo", false, "draw matching glowing swords"),
+                    new("maya", "speech", "We fight together!", "leo", false, "Maya says to Leo: We fight together!") }, Array.Empty<string>()));
         await store.ApplyPromptAsync(workspace.Id, preview);
         var saved = await store.GetAsync(workspace.Id);
         var swords = saved.Entities.Where(e => e.Kind == "Object").ToArray();
@@ -238,11 +238,11 @@ public sealed class ScenePromptTests : IDisposable
         Assert.Equal(2, holders.Select(f => f.RelatedEntityId).Distinct().Count());
         var speech = Assert.Single(saved.History.Where(f => f.Property == "speech"));
         Assert.Equal("We fight together!", speech.Value);
-        Assert.Equal(saved.Entities.Single(e => e.Name == "Ryan").Id, speech.RelatedEntityId);
+        Assert.Equal(saved.Entities.Single(e => e.Name == "Leo").Id, speech.RelatedEntityId);
 
         // A shared display name cannot choose which prop a relationship refers to.
         var ambiguous = preview with { Id = "ambiguous", Extraction = preview.Extraction with {
-            Changes = new[] { new ScenePromptChange("raha", "facing", "", "glowing sword", false, "Raha") } } };
+            Changes = new[] { new ScenePromptChange("maya", "facing", "", "glowing sword", false, "Maya") } } };
         Assert.ThrowsAny<ArgumentException>(() => ScenePromptReducer.Apply(workspace, ambiguous));
     }
 

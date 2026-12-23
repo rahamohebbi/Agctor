@@ -36,9 +36,9 @@ public sealed class ScenePromptPipelineTests
     public void Continuity_reviews_require_all_facts_and_address_actual_legacy_properties()
     {
         var workspace = Empty() with {
-            Entities = [new("a", "Raha", "Character"), new("s", "Slime", "Object")],
-            History = [new(1, "a", "trapped_side_by_side", "Ryan", "initial", DateTimeOffset.UtcNow),
-                       new(2, "s", "sticks_feet_to", "Raha", "initial", DateTimeOffset.UtcNow, "a")]
+            Entities = [new("a", "Maya", "Character"), new("s", "Slime", "Object")],
+            History = [new(1, "a", "trapped_side_by_side", "Leo", "initial", DateTimeOffset.UtcNow),
+                       new(2, "s", "sticks_feet_to", "Maya", "initial", DateTimeOffset.UtcNow, "a")]
         };
         var check = new ScenePromptContinuity(workspace);
         var result = check.Attach("""
@@ -101,11 +101,11 @@ public sealed class ScenePromptPipelineTests
     [Fact]
     public void Compact_wire_plan_restores_exact_source_and_only_defaults_omitted_fields()
     {
-        const string prompt = "Raha says, “Now, Ryan!”";
+        const string prompt = "Maya says, “Now, Leo!”";
         var sources = new ScenePromptSources(prompt);
         var plan = OllamaScenePromptInterpreter.DeserializeExtraction("""
-            {"entities":[],"changes":[{"subject":"raha","property":"speech","value":"Now, Ryan!","evidence":"source_1"}],
-             "events":[{"description":"Raha calls to Ryan","participants":["raha","ryan"],"evidence":"source_1","mode":"occurred"}],"questions":[]}
+            {"entities":[],"changes":[{"subject":"maya","property":"speech","value":"Now, Leo!","evidence":"source_1"}],
+             "events":[{"description":"Maya calls to Leo","participants":["maya","leo"],"evidence":"source_1","mode":"occurred"}],"questions":[]}
             """);
         var restored = sources.Restore(plan);
         Assert.Equal(prompt, restored.Changes[0].Evidence);
@@ -122,7 +122,7 @@ public sealed class ScenePromptPipelineTests
     [Fact]
     public void Split_preserves_exact_source_offsets_and_keeps_dialogue_and_indivisible_sentences_intact()
     {
-        var quote = "Ryan says, “Wait. Don't go! Stay here.”";
+        var quote = "Leo says, “Wait. Don't go! Stay here.”";
         var longSentence = new string('x', 500) + ".";
         var text = "First scene.\n\n" + quote + "\n\n" + longSentence + "\n\nLast scene.";
         var parts = ScenePromptPipeline.Split(text, 80);
@@ -208,26 +208,26 @@ public sealed class ScenePromptPipelineTests
     [Fact]
     public async Task Identical_named_props_stay_distinct_when_later_sections_change_only_one()
     {
-        var first = "Raha and Ryan hold matching swords. " + new string('x', 210) + ".";
-        var second = "Raha drops his sword. " + new string('y', 225) + ".";
+        var first = "Maya and Leo hold matching swords. " + new string('x', 210) + ".";
+        var second = "Maya drops his sword. " + new string('y', 225) + ".";
         var prompt = first + "\n\n" + second;
         var original = Empty();
         var result = await ScenePromptPipeline.RunAsync(original, prompt, "test", new() { PartCharacters = 250 }, null,
             (state, part, previous, number, total, ct) => {
                 if (number == 1) return Task.FromResult(new ScenePromptExtraction(
-                    [new("a", "Raha", "Character"), new("b", "Ryan", "Character"),
+                    [new("a", "Maya", "Character"), new("b", "Leo", "Character"),
                      new("sa", "Glowing sword", "Object"), new("sb", "Glowing sword", "Object")],
-                    [new("sa", "held_by", "", "a", false, "Raha and Ryan hold matching swords"),
-                     new("sb", "held_by", "", "b", false, "Raha and Ryan hold matching swords")], []));
-                var raha = state.Entities.Single(e => e.Name == "Raha");
-                var sword = state.History.Single(f => f.Property == "held_by" && f.RelatedEntityId == raha.Id).EntityId;
-                return Task.FromResult(new ScenePromptExtraction([], [new(sword, "held_by", "", "", true, "Raha drops his sword")], []));
+                    [new("sa", "held_by", "", "a", false, "Maya and Leo hold matching swords"),
+                     new("sb", "held_by", "", "b", false, "Maya and Leo hold matching swords")], []));
+                var maya = state.Entities.Single(e => e.Name == "Maya");
+                var sword = state.History.Single(f => f.Property == "held_by" && f.RelatedEntityId == maya.Id).EntityId;
+                return Task.FromResult(new ScenePromptExtraction([], [new(sword, "held_by", "", "", true, "Maya drops his sword")], []));
             }, default);
         var proposed = ScenePromptReducer.Apply(original, Preview(original, prompt, result));
         Assert.Equal(2, proposed.Entities.Count(e => e.Kind == "Object"));
         var remaining = Assert.Single(proposed.History.Where(f => f.Property == "held_by")
             .GroupBy(f => f.EntityId).Select(g => g.Last()).Where(f => !f.Removed));
-        Assert.Equal(proposed.Entities.Single(e => e.Name == "Ryan").Id, remaining.RelatedEntityId);
+        Assert.Equal(proposed.Entities.Single(e => e.Name == "Leo").Id, remaining.RelatedEntityId);
         Assert.Empty(original.Entities);
     }
 
@@ -474,13 +474,13 @@ public sealed class ScenePromptPipelineTests
         var first = interpreter.InterpretAsync(Empty(), "Maya waves.", "test", default);
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         using var stop = new CancellationTokenSource();
-        var waiting = interpreter.InterpretAsync(Empty(), "Ryan waves.", "test", stop.Token);
+        var waiting = interpreter.InterpretAsync(Empty(), "Leo waves.", "test", stop.Token);
         Assert.Equal(1, handler.Calls);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         handler.Release.TrySetResult();
         await first.WaitAsync(TimeSpan.FromSeconds(3));
-        await interpreter.InterpretAsync(Empty(), "Raha waves.", "test", default);
+        await interpreter.InterpretAsync(Empty(), "Maya waves.", "test", default);
         Assert.Equal(4, handler.Calls);
     }
 

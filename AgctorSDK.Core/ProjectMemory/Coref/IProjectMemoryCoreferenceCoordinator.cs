@@ -43,7 +43,7 @@ public sealed class CoreferencePreprocessResult
     /// <summary>Message the extractor should consume (either the original or the resolver's rewrite).</summary>
     public string ResolvedUserMessage { get; init; } = "";
 
-    /// <summary>True when the resolver actually rewrote the message (e.g. "He" → "Raha").</summary>
+    /// <summary>True when the resolver actually rewrote the message (e.g. "He" → "Maya").</summary>
     public bool Changed { get; init; }
 
     /// <summary>Active subject slug for downstream hinting (focus-before + resolver fallback).</summary>

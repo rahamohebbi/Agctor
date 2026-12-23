@@ -29,7 +29,7 @@ public sealed class ResolutionChaosIntegrationTests
     public void Setup()
     {
         _root = Path.Combine(Path.GetTempPath(), "res-chaos-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(_root, "people", "raha"));
+        Directory.CreateDirectory(Path.Combine(_root, "people", "maya"));
     }
 
     [TestCleanup]
@@ -66,7 +66,7 @@ public sealed class ResolutionChaosIntegrationTests
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>());
 
-        var entities = new List<EntityRecord> { MakeEntity("raha", "Raha", "Raha Mohebbi") };
+        var entities = new List<EntityRecord> { MakeEntity("maya", "Maya", "Maya Chen") };
         var policy = new ResolutionPolicy { Enabled = true };
         var addressing = new DefaultResolutionAddressing();
 
@@ -74,13 +74,13 @@ public sealed class ResolutionChaosIntegrationTests
             id => new ResolutionSupervisorActor(id, "p1", _root, runtime, policy, DefaultProducers(), addressing));
         await sup1.SpawnAllAsync(entities);
 
-        var mention = new MentionRef { MentionId = "m-chaos", SurfaceForm = "Raha", WithinEntityKey = "ryan" };
+        var mention = new MentionRef { MentionId = "m-chaos", SurfaceForm = "Maya", WithinEntityKey = "leo" };
         for (int i = 0; i < 5; i++)
             await runtime.SendMessageAsync(addressing.ReconcilerIdFor("p1"), new MentionObserved { Mention = mention }, senderId: "chaos");
 
         // Wait until at least one edge is written, then kill the supervisor while more
         // coalesced candidates could still theoretically fire.
-        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "raha")), TimeSpan.FromSeconds(3));
+        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "maya")), TimeSpan.FromSeconds(3));
         await sup1.ShutdownAllAsync();
 
         // Rehydrate and send more duplicates to simulate the retry-after-restart case.
@@ -92,11 +92,11 @@ public sealed class ResolutionChaosIntegrationTests
 
         await Task.Delay(300);
 
-        var store = new ResolutionEdgeStore(Path.Combine(_root, "people", "raha"));
+        var store = new ResolutionEdgeStore(Path.Combine(_root, "people", "maya"));
         var doc = store.Load();
         // Same mention should never produce duplicate edges — the edgeId is deterministic.
         Assert.AreEqual(1, doc.Edges.Count);
-        Assert.AreEqual("m-chaos->entity:raha", doc.Edges[0].EdgeId);
+        Assert.AreEqual("m-chaos->entity:maya", doc.Edges[0].EdgeId);
 
         // Signal rows are deduped by (kind, inputsFingerprint) so count stays bounded.
         var aliasSignals = doc.Edges[0].Signals.Count(s => s.Kind == "aliasMatch");
@@ -111,7 +111,7 @@ public sealed class ResolutionChaosIntegrationTests
         using var runtime = new InMemoryActorRuntime();
         await runtime.InitializeAsync(new Dictionary<string, object>());
 
-        var entities = new List<EntityRecord> { MakeEntity("raha", "Raha") };
+        var entities = new List<EntityRecord> { MakeEntity("maya", "Maya") };
         var policy = new ResolutionPolicy { Enabled = true };
         policy.SoftThreshold = 0.95;    // too strict for the default signals to pass initially
         var addressing = new DefaultResolutionAddressing();
@@ -120,9 +120,9 @@ public sealed class ResolutionChaosIntegrationTests
             id => new ResolutionSupervisorActor(id, "p1", _root, runtime, policy, DefaultProducers(), addressing));
         await sup.SpawnAllAsync(entities);
 
-        var mention = new MentionRef { MentionId = "m-reload", SurfaceForm = "Raha", WithinEntityKey = "ryan" };
+        var mention = new MentionRef { MentionId = "m-reload", SurfaceForm = "Maya", WithinEntityKey = "leo" };
         await runtime.SendMessageAsync(addressing.ReconcilerIdFor("p1"), new MentionObserved { Mention = mention }, senderId: "t");
-        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "raha")), TimeSpan.FromSeconds(3));
+        await WaitForAsync(ResolutionPaths.IncomingPath(Path.Combine(_root, "people", "maya")), TimeSpan.FromSeconds(3));
 
         // Hot swap: lower the soft threshold so the next confidence recomputation is actionable.
         var relaxed = new ResolutionPolicy { Enabled = true };
@@ -130,11 +130,11 @@ public sealed class ResolutionChaosIntegrationTests
         await sup.ReloadPolicyAsync(relaxed, changedBy: "test");
 
         // A second mention after reload should land too — no restart needed.
-        var mention2 = new MentionRef { MentionId = "m-reload2", SurfaceForm = "Raha", WithinEntityKey = "ryan" };
+        var mention2 = new MentionRef { MentionId = "m-reload2", SurfaceForm = "Maya", WithinEntityKey = "leo" };
         await runtime.SendMessageAsync(addressing.ReconcilerIdFor("p1"), new MentionObserved { Mention = mention2 }, senderId: "t");
         await Task.Delay(300);
 
-        var doc = new ResolutionEdgeStore(Path.Combine(_root, "people", "raha")).Load();
+        var doc = new ResolutionEdgeStore(Path.Combine(_root, "people", "maya")).Load();
         Assert.IsTrue(doc.Edges.Count >= 2, $"expected >=2 edges after reload, got {doc.Edges.Count}");
 
         await sup.ShutdownAllAsync();

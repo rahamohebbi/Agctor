@@ -78,7 +78,7 @@ public class RagProviderAdapterFactoryTests
     {
         await using var sp = BuildServices();
         var adapter = sp.GetRequiredService<IRagProviderAdapterFactory>().CreateProvider(RagProviderIds.None);
-        var result = await adapter.QueryAsync(new RagQueryRequest("who is ryan?", null));
+        var result = await adapter.QueryAsync(new RagQueryRequest("who is leo?", null));
         result.Chunks.Should().BeEmpty();
     }
 }

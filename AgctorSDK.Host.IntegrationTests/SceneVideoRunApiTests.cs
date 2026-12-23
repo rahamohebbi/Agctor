@@ -86,7 +86,7 @@ public sealed class SceneVideoRunApiTests
         await using var factory = new Factory(); using var http = factory.CreateClient();
         var memory = factory.Services.GetRequiredService<ISceneMemoryStore>();
         var existing = await memory.ConnectAsync("Old story", new("cynelo", "test-owner", "old"));
-        existing = await memory.SyncStudioAsync(existing.Id, "chipmunk", new("asset", 1, "Ryan", "Character", new Dictionary<string, string>()));
+        existing = await memory.SyncStudioAsync(existing.Id, "chipmunk", new("asset", 1, "Leo", "Character", new Dictionary<string, string>()));
         var request = new { requestId = Guid.NewGuid().ToString(), prompt = "A woman walks along an empty beach.", reviewPlan = true };
         var response = await http.PostAsJsonAsync("/api/scenarios/scene-video-chain/runs", request);
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);

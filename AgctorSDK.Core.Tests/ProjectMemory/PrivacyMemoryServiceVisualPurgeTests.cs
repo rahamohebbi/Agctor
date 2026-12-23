@@ -34,7 +34,7 @@ public sealed class PrivacyMemoryServiceVisualPurgeTests
             ProjectId = "test",
             State = VisualAssetStates.InboxPending,
             Storage = new VisualAssetStorageRef { Bucket = "b", Key = "k", ContentType = "image/jpeg", Bytes = 10 },
-            Subjects = [new VisualAssetSubject { EntityKey = "ryan", Role = "primary" }]
+            Subjects = [new VisualAssetSubject { EntityKey = "leo", Role = "primary" }]
         };
         await catalog.SaveAsync(_root, scenarioId, record);
 
@@ -45,7 +45,7 @@ public sealed class PrivacyMemoryServiceVisualPurgeTests
         var purge = new VisualPersonPrivacyPurge(catalog, blobs);
         var svc = new PrivacyMemoryService(purge);
 
-        var ok = await svc.ForgetPersonAsync(_root, scenarioId, "ryan");
+        var ok = await svc.ForgetPersonAsync(_root, scenarioId, "leo");
         Assert.IsTrue(ok);
         Assert.IsFalse(File.Exists(yamlPath));
     }
@@ -55,9 +55,9 @@ public sealed class PrivacyMemoryServiceVisualPurgeTests
     {
         var scenarioId = "s1";
         var workspace = Path.Combine(_root, "scenarios", scenarioId);
-        var peopleDir = Path.Combine(workspace, "people", "ryan");
+        var peopleDir = Path.Combine(workspace, "people", "leo");
         Directory.CreateDirectory(peopleDir);
-        File.WriteAllText(Path.Combine(peopleDir, "profile.md"), "# Ryan");
+        File.WriteAllText(Path.Combine(peopleDir, "profile.md"), "# Leo");
 
         var visualDir = Path.Combine(workspace, "visual", "assets");
         Directory.CreateDirectory(visualDir);
@@ -67,7 +67,7 @@ public sealed class PrivacyMemoryServiceVisualPurgeTests
         await using var zip = await svc.ExportScenarioPeopleZipAsync(_root, scenarioId);
         using var archive = new System.IO.Compression.ZipArchive(zip, System.IO.Compression.ZipArchiveMode.Read);
         var names = archive.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
-        CollectionAssert.Contains(names, "people/ryan/profile.md");
+        CollectionAssert.Contains(names, "people/leo/profile.md");
         CollectionAssert.Contains(names, "visual/assets/photo-1.yaml");
     }
 }

@@ -6,10 +6,10 @@ namespace AgctorSDK.Host.IntegrationTests;
 public sealed class SceneLateLinkedDesignTests
 {
     [Theory]
-    [InlineData("Sword", "Object", "Raha and Ryan draw their matching glowing swords.")]
-    [InlineData("Box", "Object", "Raha opens the boxes.")]
-    [InlineData("Observatory", "Location", "Raha enters the observatories.")]
-    [InlineData("Captain", "Character", "Raha greets the Captain.")]
+    [InlineData("Sword", "Object", "Maya and Leo draw their matching glowing swords.")]
+    [InlineData("Box", "Object", "Maya opens the boxes.")]
+    [InlineData("Observatory", "Location", "Maya enters the observatories.")]
+    [InlineData("Captain", "Character", "Maya greets the Captain.")]
     public async Task A_later_link_named_in_saved_action_is_included_without_rewriting_history(string name, string kind, string prompt)
     {
         var directory = Path.Combine(Path.GetTempPath(), "late-scene-design-" + Guid.NewGuid().ToString("N"));
@@ -18,7 +18,7 @@ public sealed class SceneLateLinkedDesignTests
             var path = Path.Combine(directory, "scene.db");
             var store = new SqliteSceneMemoryStore(path);
             var w = await store.ConnectAsync("Story", new("cynelo", "project", "story"));
-            w = await store.SyncStudioAsync(w.Id, "raha", new("raha", 1, "Raha", "Character", new Dictionary<string, string>()));
+            w = await store.SyncStudioAsync(w.Id, "maya", new("maya", 1, "Maya", "Character", new Dictionary<string, string>()));
             var actor = w.Entities.Single();
             w = await store.ApplyPromptAsync(w.Id, new("one", ScenePromptReducer.Revision(w), prompt, "Shot", "test",
                 new([], [], [], [new(prompt, [actor.Id], prompt)])));

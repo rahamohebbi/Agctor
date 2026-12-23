@@ -10,7 +10,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace AgctorSDK.Host.IntegrationTests;
 
-/// <summary>relationship-coach must receive scenario markdown (Ryan is preschool in person_1, not a teen).</summary>
+/// <summary>relationship-coach must receive scenario markdown (Leo is preschool in person_1, not a teen).</summary>
 public sealed class RelationshipCoachContextIntegrationTests : IClassFixture<AgctorWebApplicationFactory>
 {
     private readonly HttpClient _client;
@@ -50,7 +50,7 @@ public sealed class RelationshipCoachContextIntegrationTests : IClassFixture<Agc
     }
 
     [Fact]
-    public async Task BuildAppendix_ForPerson1_IncludesRyanPreschoolProfile()
+    public async Task BuildAppendix_ForPerson1_IncludesLeoPreschoolProfile()
     {
         var root = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "samples", "people-project"));
@@ -65,12 +65,12 @@ public sealed class RelationshipCoachContextIntegrationTests : IClassFixture<Agc
             root,
             "person_1",
             "markdown_all",
-            "I am Ryan's dad what is important for a kid in his age?",
+            "I am Leo's dad what is important for a kid in his age?",
             CancellationToken.None);
 
         appendix.Should().Contain("Relationship coaching");
-        appendix.Should().Contain("ryan");
-        appendix.Should().Contain("Pre School", "Ryan's profile in person_1 names preschool, not teen coding");
-        appendix.Should().Contain("parent: user", "user is Ryan's parent in relationships.md");
+        appendix.Should().Contain("leo");
+        appendix.Should().Contain("Pre School", "Leo's profile in person_1 names preschool, not teen coding");
+        appendix.Should().Contain("parent: user", "user is Leo's parent in relationships.md");
     }
 }

@@ -13,8 +13,8 @@ public class IngestUserMessageFormatterTests
         var raw = """
                   {
                     "memoryIntents": [
-                      {"entityKey":"raha","knowledgeType":"skill","value":"Creates software products","confidence":0.95},
-                      {"entityKey":"raha","knowledgeType":"skill","value":"Builds with wood, plastic, and a 3D printer","confidence":0.9}
+                      {"entityKey":"maya","knowledgeType":"skill","value":"Creates software products","confidence":0.95},
+                      {"entityKey":"maya","knowledgeType":"skill","value":"Builds with wood, plastic, and a 3D printer","confidence":0.9}
                     ]
                   }
                   """;
@@ -23,15 +23,15 @@ public class IngestUserMessageFormatterTests
         {
             ParseSuccess = true,
             WroteAnyFile = true,
-            UpdatedFiles = new[] { @"C:\proj\scenarios\person_3\people\raha\skills.md" }
+            UpdatedFiles = new[] { @"C:\proj\scenarios\person_3\people\maya\skills.md" }
         };
 
         var text = IngestUserMessageFormatter.Format(ingest, raw, @"C:\proj");
 
-        StringAssert.Contains(text, "Saved for **Raha**:");
+        StringAssert.Contains(text, "Saved for **Maya**:");
         StringAssert.Contains(text, "**Skill:** Creates software products");
         StringAssert.Contains(text, "**Skill:** Builds with wood, plastic, and a 3D printer");
-        StringAssert.Contains(text, "scenarios/person_3/people/raha/skills.md");
+        StringAssert.Contains(text, "scenarios/person_3/people/maya/skills.md");
     }
 
     [TestMethod]
@@ -40,8 +40,8 @@ public class IngestUserMessageFormatterTests
         var raw = """
                   {
                     "memoryIntents": [
-                      {"entityKey":"raha","knowledgeType":"profile_fact","attribute":"name","value":"Raha Mohebbi","confidence":1},
-                      {"entityKey":"raha","knowledgeType":"occupation","value":"Software engineer","confidence":0.9}
+                      {"entityKey":"maya","knowledgeType":"profile_fact","attribute":"name","value":"Maya Chen","confidence":1},
+                      {"entityKey":"maya","knowledgeType":"occupation","value":"Software engineer","confidence":0.9}
                     ]
                   }
                   """;
@@ -50,12 +50,12 @@ public class IngestUserMessageFormatterTests
         {
             ParseSuccess = true,
             WroteAnyFile = true,
-            UpdatedFiles = new[] { "people/raha/profile.md" }
+            UpdatedFiles = new[] { "people/maya/profile.md" }
         };
 
         var text = IngestUserMessageFormatter.Format(ingest, raw, null);
 
-        StringAssert.Contains(text, "Saved for **Raha Mohebbi**:");
+        StringAssert.Contains(text, "Saved for **Maya Chen**:");
         StringAssert.Contains(text, "**Occupation:** Software engineer");
     }
 
@@ -88,7 +88,7 @@ public class IngestUserMessageFormatterTests
             {
                 new OutOfSchemaFactProposal
                 {
-                    UserPromptLine = "raha · pet = golden retriever named Max"
+                    UserPromptLine = "maya · pet = golden retriever named Max"
                 }
             }
         };

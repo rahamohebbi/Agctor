@@ -13,14 +13,14 @@ public sealed class SceneVideoPromptRewriteTests
     {
         var handler = new Reply();
         using var http = new HttpClient(handler);
-        var result = await SceneVideoPromptRewrite.RewriteAsync(new("Raha smiles for 12 seconds.", "Make Raha ten years younger.", "test-chat"), http, default);
-        Assert.Equal("Younger Raha smiles for 12 seconds.", result.Prompt);
+        var result = await SceneVideoPromptRewrite.RewriteAsync(new("Maya smiles for 12 seconds.", "Make Maya ten years younger.", "test-chat"), http, default);
+        Assert.Equal("Younger Maya smiles for 12 seconds.", result.Prompt);
         Assert.Equal("test-chat", result.Model);
         Assert.False(handler.Request.GetProperty("stream").GetBoolean());
         Assert.False(handler.Request.GetProperty("think").GetBoolean());
         using var input = JsonDocument.Parse(handler.Request.GetProperty("messages")[1].GetProperty("content").GetString()!);
-        Assert.Equal("Raha smiles for 12 seconds.", input.RootElement.GetProperty("prompt").GetString());
-        Assert.Equal("Make Raha ten years younger.", input.RootElement.GetProperty("instruction").GetString());
+        Assert.Equal("Maya smiles for 12 seconds.", input.RootElement.GetProperty("prompt").GetString());
+        Assert.Equal("Make Maya ten years younger.", input.RootElement.GetProperty("instruction").GetString());
     }
 
     [Theory]
@@ -61,7 +61,7 @@ public sealed class SceneVideoPromptRewriteTests
         {
             Request = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { message = new {
-                content = JsonSerializer.Serialize(new { prompt = "Younger Raha smiles for 12 seconds." }) } }) };
+                content = JsonSerializer.Serialize(new { prompt = "Younger Maya smiles for 12 seconds." }) } }) };
         }
     }
 }

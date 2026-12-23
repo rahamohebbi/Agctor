@@ -14,7 +14,7 @@ public class RagContextServiceTests
     {
         await using var sp = BuildServices(RagProviderIds.None);
         var svc = sp.GetRequiredService<RagContextService>();
-        var result = await svc.BuildAppendixAsync(new RagContextRequest("who is ryan?"));
+        var result = await svc.BuildAppendixAsync(new RagContextRequest("who is leo?"));
         result.UsedExternalRag.Should().BeFalse();
         result.Appendix.Should().BeEmpty();
     }

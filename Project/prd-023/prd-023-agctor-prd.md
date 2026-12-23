@@ -173,7 +173,7 @@ Extend session turns with **`AttachmentsJson`** (column or normalized table). Sc
       "fileName": "gym.jpg",
       "state": "uploaded",
       "subjects": [],
-      "inference": { "source": "prompt", "confidence": 0.82, "entityKeys": ["raha"] },
+      "inference": { "source": "prompt", "confidence": 0.82, "entityKeys": ["maya"] },
       "caption": null,
       "privacy": {
         "sensitivity": "normal",
@@ -203,7 +203,7 @@ When the user sends a message with attachments **without** manual tags, **`Visua
 
 | Signal | Use |
 | --- | --- |
-| User message (`payload`) | Primary — “this is me at the gym”, “Ryan’s school photo”, “compare to last week” |
+| User message (`payload`) | Primary — “this is me at the gym”, “Leo’s school photo”, “compare to last week” |
 | `SessionProject.FocusEntityKey` | Default primary subject when message uses “I/me/my” |
 | Last N transcript turns | Coref-style hints (“he” → focus entity) |
 | `search_entities` / known people list | Match spoken names to folder slugs |
@@ -215,8 +215,8 @@ Output on asset YAML:
 inference:
   source: prompt          # prompt | manual | mixed
   confidence: 0.82
-  entityKeys: [raha]
-  rationale: "User said 'my gym progress'; project focus raha"
+  entityKeys: [maya]
+  rationale: "User said 'my gym progress'; project focus maya"
 ```
 
 | Confidence | Behavior |
@@ -236,7 +236,7 @@ inference:
   "schemaVersion": "1.0",
   "memoryIntents": [
     {
-      "entityKey": "raha",
+      "entityKey": "maya",
       "knowledgeType": "physical_attribute",
       "attribute": "footwear",
       "value": "white running shoes",
@@ -342,8 +342,8 @@ First match wins on `routingContext` + message + attachments:
 hasAttachments: true
 attachmentCount: 1
 allAnnotated: true
-attachmentSummary: 1 image; subjects: raha(primary); captions: "leg day"
-projectFocusEntity: raha
+attachmentSummary: 1 image; subjects: maya(primary); captions: "leg day"
+projectFocusEntity: maya
 suggestedIntent: fitness
 ```
 
@@ -510,12 +510,12 @@ Extract and infer run **fully async** after the user message is accepted. The as
 
 ## 15. Acceptance criteria
 
-1. User attaches a photo **without tags**, sends “How’s my gym progress?” — assistant responds immediately; inference assigns **raha** from project focus + prompt; trace shows `pm-visual-retrieve` + async `pm-visual-extract`.
-2. Same flow produces **pending inbox** row asynchronously; user approves in chat with “yes” — fact appears in `people/raha/profile.md` or `timeline.md`.
+1. User attaches a photo **without tags**, sends “How’s my gym progress?” — assistant responds immediately; inference assigns **maya** from project focus + prompt; trace shows `pm-visual-retrieve` + async `pm-visual-extract`.
+2. Same flow produces **pending inbox** row asynchronously; user approves in chat with “yes” — fact appears in `people/maya/profile.md` or `timeline.md`.
 3. User optionally taps “Tag people” on the bubble later and corrects subject — asset updates to `inference.source: mixed`; re-extract optional.
 4. `gemma4:31b` completes extract via `/api/chat` + images (verified available locally).
 5. `GET` session transcript returns attachment metadata and working `viewUrl`.
-6. **Forget person** removes `people/raha/`, asset YAML, and S3 objects for assets where raha was primary subject.
+6. **Forget person** removes `people/maya/`, asset YAML, and S3 objects for assets where maya was primary subject.
 7. Text-only playground message behavior unchanged (no regression).
 8. UX acceptance: send with attachment in ≤2 clicks (attach + send); progress visible without leaving chat.
 9. `dotnet build`, Core unit tests, and relevant integration tests pass.

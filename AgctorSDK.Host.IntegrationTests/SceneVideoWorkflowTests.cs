@@ -327,9 +327,9 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         var workspace = await memory.ConnectAsync("Story with available designs", new("cynelo", "test", "story"));
         workspace = await memory.SyncStudioAsync(workspace.Id, "traveller", new("traveller", 1, "Traveller", "Character",
             new Dictionary<string, string> { ["appearance"] = "Red coat" }));
-        foreach (var name in new[] { "Ryan", "Raha", "Sword", "Magical Dragon" })
+        foreach (var name in new[] { "Leo", "Maya", "Sword", "Pipcal Dragon" })
             workspace = await memory.SyncStudioAsync(workspace.Id, name, new(name, 1, name,
-                name is "Ryan" or "Raha" ? "Character" : "Object", new Dictionary<string, string> { ["appearance"] = "Unrelated " + name }));
+                name is "Leo" or "Maya" ? "Character" : "Object", new Dictionary<string, string> { ["appearance"] = "Unrelated " + name }));
         var run = await runs.CreateAsync(new() { RequestId = Guid.NewGuid().ToString(), RequestHash = "scope", WorkspaceId = workspace.Id,
             Workflow = "scene-video", ScenarioId = "scene-video-chain", State = JsonSerializer.SerializeToElement(new SceneVideoState {
                 Input = new("test", workspace.Id, "The traveller walks through a forest toward a bridge.", 30, 15),
@@ -338,7 +338,7 @@ public sealed partial class SceneVideoWorkflowTests : IDisposable
         Assert.Equal("completed", run.Status); Assert.Equal(2, renderer.Requests.Count);
         Assert.All(renderer.Requests, request => {
             Assert.Contains("Red coat", request.Prompt);
-            foreach (var unrelated in new[] { "Ryan", "Raha", "Sword", "Magical Dragon" }) Assert.DoesNotContain(unrelated, request.Prompt);
+            foreach (var unrelated in new[] { "Leo", "Maya", "Sword", "Pipcal Dragon" }) Assert.DoesNotContain(unrelated, request.Prompt);
         });
         Assert.All(interpreter.ContextNames, names => Assert.Equal(new[] { "Traveller" }, names));
         Assert.Equal(new[] { "Traveller" }, planner.ContextNames);

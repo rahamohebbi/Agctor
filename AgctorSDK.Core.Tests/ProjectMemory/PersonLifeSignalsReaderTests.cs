@@ -12,17 +12,17 @@ public sealed class PersonLifeSignalsReaderTests
     public void Init()
     {
         _root = Path.Combine(Path.GetTempPath(), "agctor-life-signals-" + Guid.NewGuid().ToString("N"));
-        var people = Path.Combine(_root, "scenarios", "person_3", "people", "ryan");
+        var people = Path.Combine(_root, "scenarios", "person_3", "people", "leo");
         Directory.CreateDirectory(people);
         File.WriteAllText(Path.Combine(people, "profile.md"), """
-            # Ryan
+            # Leo
 
             ## Basic Info
-            - name: Ryan
-            - birthday: October 27
+            - name: Leo
+            - birthday: March 12
             """);
         File.WriteAllText(Path.Combine(people, "timeline.md"), """
-            # Ryan Timeline
+            # Leo Timeline
 
             ## Observations
             - 2020-01-15 - Had coffee and talked about school.
@@ -39,35 +39,35 @@ public sealed class PersonLifeSignalsReaderTests
     [TestMethod]
     public void Scan_FindsUpcomingBirthday_ForScenarioWorkspace()
     {
-        var signals = PersonLifeSignalsReader.Scan(_root, "person_3", new DateTime(2026, 10, 20), birthdayHorizonDays: 14);
-        Assert.IsTrue(signals.Any(s => s.Kind == "birthday_upcoming" && s.EntityKey == "ryan"));
+        var signals = PersonLifeSignalsReader.Scan(_root, "person_3", new DateTime(2026, 3, 5), birthdayHorizonDays: 14);
+        Assert.IsTrue(signals.Any(s => s.Kind == "birthday_upcoming" && s.EntityKey == "leo"));
     }
 
     [TestMethod]
     public void Scan_FlagsStaleContact_WhenTimelineIsOld()
     {
         var signals = PersonLifeSignalsReader.Scan(_root, "person_3", new DateTime(2026, 5, 17), staleContactDays: 30);
-        Assert.IsTrue(signals.Any(s => s.Kind == "stale_contact" && s.EntityKey == "ryan"));
+        Assert.IsTrue(signals.Any(s => s.Kind == "stale_contact" && s.EntityKey == "leo"));
     }
 
     [TestMethod]
     public void Scan_FindsUpcomingBirthday_ForCuratorDateOfBirthLine()
     {
-        var people = Path.Combine(_root, "scenarios", "person_3", "people", "raha");
+        var people = Path.Combine(_root, "scenarios", "person_3", "people", "maya");
         Directory.CreateDirectory(people);
         File.WriteAllText(Path.Combine(people, "profile.md"), """
-            # Raha Profile
+            # Maya Profile
             ## Basic Info
-            Name: Raha
-            Date of birth: 22nd May 1980
+            Name: Maya
+            Date of birth: 14th March 1988
             """);
         File.WriteAllText(Path.Combine(people, "timeline.md"), """
-            # Raha Timeline
+            # Maya Timeline
             ## Observations
             - 2026-05-01 - Checked in.
             """);
 
-        var signals = PersonLifeSignalsReader.Scan(_root, "person_3", new DateTime(2026, 5, 18), birthdayHorizonDays: 14);
-        Assert.IsTrue(signals.Any(s => s.Kind == "birthday_upcoming" && s.EntityKey == "raha" && s.DaysUntil == 4));
+        var signals = PersonLifeSignalsReader.Scan(_root, "person_3", new DateTime(2026, 3, 10), birthdayHorizonDays: 14);
+        Assert.IsTrue(signals.Any(s => s.Kind == "birthday_upcoming" && s.EntityKey == "maya" && s.DaysUntil == 4));
     }
 }

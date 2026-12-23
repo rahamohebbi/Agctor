@@ -223,15 +223,15 @@ public sealed class ProjectMemoryPersonaLlmRunner : IProjectMemoryPersonaLlmRunn
             sb.AppendLine(
                 "Canonical extractor shape: {\"schemaVersion\":\"1.0\",\"actionIntents\":[{\"intentType\":\"memory.persist\",\"payload\":{\"memoryIntents\":[...]}}]}");
             sb.AppendLine(
-                "Legacy shape still accepted: {\"memoryIntents\":[{\"entityKey\":\"melody\",\"knowledgeType\":\"profile_fact\",\"attribute\":\"name\",\"value\":\"Melody\",\"confidence\":1}]}");
-            sb.AppendLine("Use entityKey as a short folder slug (e.g. melody), not a match/ path.");
+                "Legacy shape still accepted: {\"memoryIntents\":[{\"entityKey\":\"nora\",\"knowledgeType\":\"profile_fact\",\"attribute\":\"name\",\"value\":\"Nora\",\"confidence\":1}]}");
+            sb.AppendLine("Use entityKey as a short folder slug (e.g. nora), not a match/ path.");
             return sb.ToString().TrimEnd();
         }
 
         if (ingest.WroteAnyFile && ingest.UpdatedFiles.Count > 0)
         {
             sb.AppendLine("Ingest: files written (AUTHORITATIVE list below).");
-            sb.AppendLine("Rules: copy paths verbatim. Do not add, paraphrase, pluralize, or invent paths. Do not replace entity keys (e.g. raha) with placeholders (e.g. person_1).");
+            sb.AppendLine("Rules: copy paths verbatim. Do not add, paraphrase, pluralize, or invent paths. Do not replace entity keys (e.g. maya) with placeholders (e.g. person_1).");
             foreach (var p in ingest.UpdatedFiles.Take(25))
                 sb.Append("- ").AppendLine(p);
             if (ingest.UpdatedFiles.Count > 25)
