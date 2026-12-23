@@ -14,9 +14,13 @@
         <div class="sg-stage">
             <canvas tabindex="0" aria-label="File network. Arrow keys pan, plus and minus zoom, 0 fits. Use search and the file list to explore connections."></canvas>
             <div class="sg-tools">
-                <button type="button" data-view="fit" title="Fit graph (0)">
+                <button type="button" data-view="back" aria-keyshortcuts="Escape" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+                    Back
+                </button>
+                <button type="button" data-view="fit" title="Fit graph (0)" aria-label="Fit graph">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/><circle cx="12" cy="12" r="3"/></svg>
-                    Fit
+                    <span>Fit</span>
                 </button>
                 <button type="button" data-view="focus" hidden aria-pressed="false">Focus connections</button>
                 <button type="button" data-view="expand" aria-label="Full screen" title="Full screen">

@@ -49,6 +49,8 @@ class SourceGraph extends HTMLElement {
         this.search = find('input');
         this.refresh = find('.sg-refresh');
         this.legend = find('.sg-legend');
+        this.backButton = find('[data-view="back"]');
+        this.backButton.onclick = () => this.goBack();
         this.focusButton = find('[data-view="focus"]');
         this.focusButton.onclick = () => {
             this.focused = !this.focused;
@@ -71,7 +73,7 @@ class SourceGraph extends HTMLElement {
                 (this.selected >= 0 || this.search.value || this.kind)) {
                 event.preventDefault();
                 event.stopPropagation();
-                this.browse();
+                if (!event.repeat) this.goBack();
             }
         };
         this.lifetime = new AbortController();
@@ -110,6 +112,7 @@ class SourceGraph extends HTMLElement {
         this.ranked = this.results = [];
         this.selected = -1;
         this.focused = false;
+        this.direction = 'All';
         this.search.value = this.kind = '';
         this.history = [];
         this.counts.replaceChildren();
@@ -204,20 +207,50 @@ class SourceGraph extends HTMLElement {
     }
 
     select(id) {
-        if (id < 0) return this.browse();
+        if (id < 0) return this.goBack();
         if (id === this.selected) return;
-        this.history.push({ id: this.selected, query: this.search.value, kind: this.kind, focused: this.focused });
+        this.history.push({
+            id: this.selected, query: this.search.value, kind: this.kind, focused: this.focused,
+            direction: this.direction, viewport: this.network.viewport(),
+            symbolsOpen: this.detail.querySelector('details')?.open,
+            rowCount: this.list.querySelectorAll('.sg-row').length,
+            listTop: this.list.scrollTop, panelTop: this.detail.parentElement.scrollTop
+        });
         const filtered = this.kind || this.search.value;
         this.search.value = this.kind = '';
         this.selected = id;
+        this.direction = 'All';
         if (filtered) this.focused = this.nodes[id].links.length > 0;
         this.update(filtered);
-        this.detail.querySelector('button').focus({ preventScroll: true });
+        this.backButton.focus({ preventScroll: true });
     }
 
-    update(refit) {
+    goBack() {
+        const previous = this.history.pop();
+        if (previous) {
+            this.kind = previous.kind;
+            this.search.value = previous.query;
+            this.selected = previous.id;
+            this.focused = previous.focused;
+            this.direction = previous.direction;
+            this.update(true, previous);
+            this.network.restoreViewport(previous.viewport);
+            this.list.scrollTop = previous.listTop;
+            this.detail.parentElement.scrollTop = previous.panelTop;
+        } else {
+            this.browse();
+        }
+        const target = this.selected >= 0 ? this.backButton : this.search.value ? this.search : this.network.canvas;
+        target.focus({ preventScroll: true });
+    }
+
+    update(refit, previous) {
         const active = this.nodes[this.selected], term = this.search.value.trim().toLowerCase();
         const filtered = term || this.kind;
+        const parent = this.history.at(-1);
+        const destination = this.nodes[parent?.id]?.path || (parent?.query || parent?.kind ? 'filtered files' : 'all files');
+        this.backButton.disabled = !active;
+        this.backButton.title = active ? 'Back to ' + destination + ' (Esc)' : 'No previous file';
         for (const toggle of this.legend.children) toggle.setAttribute('aria-pressed', toggle.dataset.kind === this.kind);
         this.focusButton.hidden = !active?.links.length;
         this.focusButton.setAttribute('aria-pressed', this.focused);
@@ -226,7 +259,7 @@ class SourceGraph extends HTMLElement {
         this.detail.parentElement.scrollTop = 0;
         if (active) {
             const linked = active.links.map(id => this.nodes[id]);
-            this.inspect(active, linked, refit);
+            this.inspect(active, linked, refit, previous);
         } else {
             const files = filtered ? this.ranked.filter(n => (!this.kind || n.kind === this.kind) && n.terms.includes(term)) : this.ranked;
             if (term) {
@@ -235,21 +268,13 @@ class SourceGraph extends HTMLElement {
                 files.sort((a, b) => score(b) - score(a));
             }
             this.network.show(files, -1, false, refit);
-            this.rows(filtered ? 'Matching files' : 'Most connected', files, term);
+            this.rows(filtered ? 'Matching files' : 'Most connected', files, term, previous?.rowCount);
         }
     }
 
-    inspect(file, linked, refit) {
+    inspect(file, linked, refit, previous) {
         const nav = element('div', '', 'sg-nav');
-        const back = button('← Back', () => {
-            const previous = this.history.pop();
-            if (!previous) return this.browse();
-            this.kind = previous.kind;
-            this.search.value = previous.query;
-            this.selected = previous.id;
-            this.focused = previous.focused;
-            this.update(true);
-        });
+        const back = button('← Back', () => this.goBack(), this.backButton.title);
         nav.append(back, button('All files', () => this.browse()));
         const name = element('strong', file.name);
         name.prepend(dot(file.color));
@@ -257,6 +282,7 @@ class SourceGraph extends HTMLElement {
             element('small', file.kind + ' · ' + fmt(file.links.length) + ' links · ' + fmt(file.chunks) + ' chunks'));
         if (file.symbols.length) {
             const symbols = element('details');
+            symbols.open = !!previous?.symbolsOpen;
             symbols.append(element('summary', 'Symbols (' + fmt(file.symbols.length) + ')'),
                 element('div', file.symbols.join('  ·  '), 'sg-symbols'));
             this.detail.append(symbols);
@@ -265,18 +291,19 @@ class SourceGraph extends HTMLElement {
         const outgoing = linked.filter(n => file.outgoing.has(n.id));
         const incoming = linked.filter(n => n.outgoing.has(file.id));
         const options = { All: linked, References: outgoing, 'Referenced by': incoming };
-        const choose = key => {
+        const choose = (key, rowCount) => {
+            this.direction = key;
             for (const tab of tabs.children) tab.setAttribute('aria-pressed', tab.textContent === key);
             const matches = options[key];
             this.network.show(this.focused ? matches : this.ranked, file.id, this.focused, refit, matches);
-            this.rows('Connections', matches);
+            this.rows('Connections', matches, '', rowCount);
         };
         for (const key of Object.keys(options)) tabs.append(button(key, () => choose(key)));
         this.detail.append(tabs);
-        choose('All');
+        choose(this.direction, previous?.rowCount);
     }
 
-    rows(title, files, term) {
+    rows(title, files, term, rowCount) {
         this.results = files;
         this.heading.replaceChildren(title, element('span', fmt(files.length)));
         this.list.replaceChildren();
@@ -286,8 +313,8 @@ class SourceGraph extends HTMLElement {
             if (this.selected < 0) this.list.append(button('Clear filters', () => this.browse()));
             return;
         }
-        const more = start => {
-            const group = files.slice(start, start + 50);
+        const more = (start, size = 50) => {
+            const group = files.slice(start, start + size);
             for (const file of group) {
                 const row = button('', () => this.select(file.id));
                 row.title = file.path;
@@ -314,7 +341,7 @@ class SourceGraph extends HTMLElement {
                 this.list.append(next);
             }
         };
-        more(0);
+        more(0, rowCount || 50);
     }
 }
 

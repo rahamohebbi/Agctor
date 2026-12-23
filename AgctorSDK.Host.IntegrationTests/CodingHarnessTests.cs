@@ -36,6 +36,7 @@ public sealed class CodingHarnessTests : IDisposable
         Assert.Contains("cc-graph-dialog", html);
         Assert.Contains("cc-memory-graph", html);
         Assert.Contains("<agctor-source-graph", html);
+        Assert.Contains("data-view=\"back\" aria-keyshortcuts=\"Escape\"", html);
         Assert.Contains("source-graph.js", html);
         Assert.Contains("source-graph.css", html);
         Assert.Contains("/api/coding/source-index", html);

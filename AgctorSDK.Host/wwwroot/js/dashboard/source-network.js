@@ -145,6 +145,24 @@ export class SourceNetwork {
         this.schedule();
     }
 
+    // Store the center in graph coordinates so Back also works across fullscreen changes.
+    viewport() {
+        if (!this.scale) return null;
+        return {
+            x: (this.width / 2 - this.tx) / this.scale,
+            y: (this.height / 2 - this.ty) / this.scale,
+            zoom: this.scale / this.base
+        };
+    }
+
+    restoreViewport(view) {
+        if (!view || !this.base) return;
+        this.scale = this.base * view.zoom;
+        this.tx = this.width / 2 - view.x * this.scale;
+        this.ty = this.height / 2 - view.y * this.scale;
+        this.schedule();
+    }
+
     zoom(amount, x = this.width / 2, y = this.height / 2) {
         const scale = Math.max(.2 * this.base, Math.min(this.base * 24, this.scale * amount));
         this.tx = x - (x - this.tx) * scale / this.scale;

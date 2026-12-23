@@ -38,9 +38,10 @@ agctor-source-graph .sg-refresh { border:1px solid var(--sg-border); color:inher
     background:#142239ec; color:inherit; border:1px solid #ffffff26; box-shadow:0 2px 8px #08112125;
 }
 .sg-stage button { min-height:34px; min-width:34px; padding:6px 10px }
-.sg-stage button:hover,.sg-stage button[aria-pressed=true] { color:#fff; border-color:#85b4ff; background:#2c4366 }
+.sg-stage button:enabled:hover,.sg-stage button[aria-pressed=true] { color:#fff; border-color:#85b4ff; background:#2c4366 }
 .sg-tools { position:absolute; inset:13px 13px auto; gap:7px; pointer-events:none }
 .sg-tools button { pointer-events:auto }
+.sg-tools [data-view=back]:enabled { background:#284570; border-color:#8bb8ff80; color:#fff }
 .sg-tools button:last-child { margin-left:auto }
 agctor-source-graph:fullscreen [data-view=expand] { background:#2c4366 }
 .sg-zoom { position:absolute; bottom:14px; right:13px; display:grid; text-align:center; border-radius:10px }
@@ -108,4 +109,9 @@ agctor-source-graph .sg-search input { all:unset; cursor:text; color:var(--sg-in
     .sg-zoom { bottom:7px; right:7px }
     .sg-zoom button { min-height:30px; min-width:30px; padding:5px }
     .sg-search input { font-size:16px }
+}
+@container (max-width:380px) {
+    .sg-tools { gap:4px }
+    .sg-tools button { padding:6px; gap:3px }
+    .sg-tools [data-view=fit] span { display:none }
 }
